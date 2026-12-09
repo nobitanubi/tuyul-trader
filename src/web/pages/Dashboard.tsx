@@ -19,29 +19,57 @@ function TestnetBalanceSection() {
   );
   // Saldo testnet asli diperbarui berkala tanpa refresh manual.
   useLivePolling(reload, 15_000);
+  // Default terlipat: daftar aset hanya tampil bila pengguna membuka.
+  // Keadaan ini state lokal komponen, jadi polling tidak meresetnya.
+  const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const balances = data?.balances ?? [];
   const shownBalances = showAll ? balances : balances.slice(0, 8);
+  const summary =
+    loading && !data
+      ? "Memuat…"
+      : error && !data
+        ? "Gagal dimuat"
+        : data && !data.configured
+          ? "Belum terhubung"
+          : data && data.configured && !data.ok
+            ? "Tidak tersedia"
+            : data
+              ? `${balances.length} aset`
+              : "";
 
   return (
     <div className="hero-testnet" aria-label="Saldo Testnet">
       <div className="section-head">
         <h2 className="hero-testnet-title">
           Saldo Testnet{" "}
-          <span className="badge badge-purple">Binance Testnet</span>
+          <span className="badge badge-purple">Binance Testnet</span>{" "}
+          <span className="muted small">{summary}</span>
         </h2>
         <button
           type="button"
           className="btn btn-ghost"
-          disabled={loading}
-          onClick={() => void reload()}
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
         >
-          Muat ulang
+          {open ? "Sembunyikan" : "Tampilkan"}
         </button>
       </div>
-      <p className="muted small testnet-note">
-        Dana uji Binance Testnet — bukan bagian ekuitas paper di atas.
-      </p>
+      {open && (
+        <>
+          <div className="section-head">
+            <p className="muted small testnet-note">
+              Dana uji Binance Testnet — bukan bagian ekuitas paper di atas.
+            </p>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={loading}
+              onClick={() => void reload()}
+            >
+              Muat ulang
+            </button>
+          </div>
 
       {loading && !data && <p className="muted small">Memuat saldo testnet…</p>}
 
@@ -96,6 +124,8 @@ function TestnetBalanceSection() {
                 : ""}
             {data.ts ? ` · Diperbarui ${dateTime(data.ts)}` : ""}
           </p>
+        </>
+      )}
         </>
       )}
     </div>
