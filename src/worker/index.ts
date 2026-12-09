@@ -17,7 +17,7 @@ import { initDb } from "../server/index.js";
 import { runEngineTick } from "../server/engine.js";
 
 const DB_PATH = process.env.DB_PATH || "data/tuyul.db";
-const INTERVAL_MS = Math.max(1_000, Number(process.env.WORKER_INTERVAL_MS) || 15_000);
+const INTERVAL_MS = Math.max(1_000, Number(process.env.WORKER_INTERVAL_MS) || 2_000);
 
 let db: DatabaseSync;
 let timer: NodeJS.Timeout | null = null;

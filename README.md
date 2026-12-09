@@ -138,14 +138,14 @@ Aturan keamanan:
   kartu tiap bot (halaman
   Bot dan Dashboard) punya grafik pergerakan bot itu sendiri:
   riwayat klines 1m Binance Testnet 60 candle, lalu harga kini
-  dipolling tiap 4 detik (hanya saat tab terlihat dan kartu masuk
+  dipolling tiap 1 detik (hanya saat tab terlihat dan kartu masuk
   layar) dan disambungkan ke garis, lengkap harga terakhir,
   perubahan % 60 menit, sumbu harga/waktu, penanda
   beli/jual/tahan/pause/stop darurat, dan aksi terakhir bot itu.
 - Semua angka terkait pergerakan bot ikut berubah realtime tanpa
   refresh manual: Dashboard (ekuitas, profit, P&L bot) dan halaman
-  Bot polling 5 detik, Transaksi dan Analitik 10 detik, Profil dan
-  saldo Testnet 15 detik. Polling hanya GET baca-saja (snapshot
+  Bot polling 1 detik, Transaksi dan Analitik 2 detik, Profil dan
+  saldo Testnet 5 detik. Polling hanya GET baca-saja (snapshot
   tidak dimutasi), berhenti saat tab tersembunyi, dan angka berubah
   di tempatnya tanpa flicker loading. Harga tidak tersedia =
   angka P&L ditandai basi, grafik menampilkan status tidak
@@ -201,7 +201,7 @@ Batasan deploy yang jujur:
 
 - Cron Vercel Hobby terbatas (jadwal di `vercel.json` harian
   `0 0 * * *` UTC). Di luar itu bot paper bergerak saat dashboard
-  dibuka (tick ter-throttle default 60 detik) — bukan bot 24 jam
+  dibuka (tick ter-throttle default 5 detik) — bukan bot 24 jam
   realtime. Untuk 24 jam sungguhan perlu VPS/worker terpisah.
 - Binance testnet bisa ter-geo-block dari region server Vercel
   tertentu; harga lalu tidak tersedia (engine tidak trading) dan

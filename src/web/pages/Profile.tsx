@@ -19,7 +19,7 @@ export default function Profile({
     api.get("/api/profile"),
   );
   // Ekuitas profil mengikuti pergerakan realtime.
-  useLivePolling(reload, 15_000);
+  useLivePolling(reload, 5_000);
   const health = useLoad<Health>(() => api.get("/api/health"));
   const { isLive, label } = useTradeMode();
   const [killSwitch, setKillSwitch] = useState<boolean | null>(null);

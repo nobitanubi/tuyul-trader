@@ -8,6 +8,8 @@ export interface Bot {
   pair: string;
   strategy: Strategy;
   capitalIdr: number;
+  /** Modal + P&L berjalan (termasuk posisi terbuka harga kini). */
+  balanceRealtimeIdr?: number;
   risk: Risk;
   status: BotStatus;
   emergencyStopped: boolean;
@@ -15,6 +17,15 @@ export interface Bot {
   pnlIdr: number;
   winRate: number;
   pnlRealtime?: boolean;
+  positionDirection?: "long" | "short" | null;
+  marketIndicators?: {
+    smaFast: number;
+    smaSlow: number;
+    rsi: number;
+    momentumPct: number;
+    volatilityPct: number;
+    trend: "naik" | "turun" | "sideways";
+  } | null;
 }
 
 export interface Activity {
@@ -28,7 +39,7 @@ export interface Activity {
 export interface Tx {
   id: number | string;
   pair: string;
-  side: "BUY" | "SELL" | "STOP_LOSS";
+  side: "BUY" | "SELL" | "STOP_LOSS" | "SHORT" | "COVER" | "COVER_STOP_LOSS";
   amountIdr: number;
   priceIdr: number;
   createdAt: string;
@@ -59,7 +70,23 @@ export interface DashboardData {
   winRate: number;
   totalTrades: number;
   activeBots: number;
-  performance: { label: string; valueIdr: number }[];
+  /** Profit terealisasi per jam, 24 jam terakhir (label "HH.00" Jakarta). */
+  performance: { label: string; valueIdr: number; startAt?: string }[];
+  performance24h: {
+    totalIdr: number;
+    totalPct: number;
+    best: { label: string; valueIdr: number };
+    worst: { label: string; valueIdr: number };
+    currentHourLabel: string;
+    /** Satu garis per bot: valuesIdr[24] sejajar bucket performance. */
+    bots: {
+      botId: number | null;
+      pair: string;
+      strategy: string | null;
+      totalIdr: number;
+      valuesIdr: number[];
+    }[];
+  };
   bots: Bot[];
   activity: Activity[];
 }
@@ -77,6 +104,7 @@ export interface TransactionsData {
     stopLossCount: number;
     openCount: number;
   };
+  assets: string[];
   items: Tx[];
 }
 

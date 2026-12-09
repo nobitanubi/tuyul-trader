@@ -188,10 +188,38 @@ describe('API Tuyul Trader', () => {
       assertNumber(body[field], `dashboard.${field}`);
     }
     assert.ok(Array.isArray(body.performance), 'performance harus array');
+    // Performa 1 Hari: 24 bucket per jam, label jam Jakarta "HH.00".
+    assert.equal(body.performance.length, 24, 'performance harus 24 bucket jam');
     for (const point of body.performance) {
-      assert.equal(typeof point.label, 'string');
+      assert.match(point.label, /^\d{2}\.00$/, 'label harus jam HH.00');
       assertNumber(point.valueIdr, 'performance[].valueIdr');
+      assert.ok(!Number.isNaN(Date.parse(point.startAt)), 'startAt harus ISO valid');
     }
+    for (let i = 1; i < body.performance.length; i++) {
+      assert.equal(
+        Date.parse(body.performance[i].startAt) - Date.parse(body.performance[i - 1].startAt),
+        3_600_000,
+        'bucket performance berurutan per 1 jam',
+      );
+    }
+    // Ringkasan 24 jam konsisten dengan deretnya.
+    const perfTotal = body.performance.reduce((sum: number, pt: any) => sum + pt.valueIdr, 0);
+    assert.equal(body.performance24h.totalIdr, perfTotal);
+    assertNumber(body.performance24h.totalPct, 'performance24h.totalPct');
+    assert.equal(
+      body.performance24h.best.valueIdr,
+      Math.max(...body.performance.map((pt: any) => pt.valueIdr)),
+    );
+    assert.equal(
+      body.performance24h.worst.valueIdr,
+      Math.min(...body.performance.map((pt: any) => pt.valueIdr)),
+    );
+    assert.equal(
+      body.performance24h.currentHourLabel,
+      body.performance[body.performance.length - 1].label,
+    );
+    // Garis per bot: akun bersih belum punya bot -> daftar kosong.
+    assert.deepEqual(body.performance24h.bots, []);
     assert.ok(Array.isArray(body.bots), 'bots harus array');
     // Tanpa dummy: akun awal bersih, statistik nol, grafik nol.
     assert.equal(body.user.balanceIdr, 10_000_000);
@@ -251,6 +279,15 @@ describe('API Tuyul Trader', () => {
     assert.equal(profit.status, 200);
     assert.ok(profit.body.items.every((tx: any) => tx.amountIdr > 0), 'filter profit hanya amountIdr > 0');
 
+    assert.ok(Array.isArray(all.body.assets), 'assets harus array aset nyata');
+    assert.deepEqual(all.body.assets, [...new Set(all.body.items.map((tx: any) => tx.pair))].sort());
+    if (all.body.assets.length) {
+      const asset = all.body.assets[0];
+      const byAsset = await api(`/api/transactions?filter=all&asset=${encodeURIComponent(asset)}`);
+      assert.equal(byAsset.status, 200);
+      assert.ok(byAsset.body.items.every((tx: any) => tx.pair === asset), 'filter aset hanya pair terpilih');
+      assert.deepEqual(byAsset.body.assets, all.body.assets, 'daftar aset tetap dari semua transaksi');
+    }
     const loss = await api('/api/transactions?filter=loss');
     assert.equal(loss.status, 200);
     assert.ok(loss.body.items.every((tx: any) => tx.amountIdr < 0), 'filter loss hanya amountIdr < 0');
@@ -272,6 +309,7 @@ describe('API Tuyul Trader', () => {
       assertNumber(bot.capitalIdr, 'bot.capitalIdr');
       assertNumber(bot.pnlPct, 'bot.pnlPct');
       assertNumber(bot.pnlIdr, 'bot.pnlIdr');
+      assert.equal(bot.balanceRealtimeIdr, bot.capitalIdr + bot.pnlIdr, 'saldo realtime = modal + P&L berjalan');
       assertNumber(bot.winRate, 'bot.winRate');
     }
     seedBotId = body.bots[0]?.id ?? null;

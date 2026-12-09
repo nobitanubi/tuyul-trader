@@ -27,7 +27,7 @@ import {
   type TestnetCredentials,
 } from "../shared/binance.js";
 import { resolveTestnetCredentials } from "../shared/credentials.js";
-import { decide, type StrategyKind } from "../shared/strategy.js";
+import { computeIndicators, decide, strategyExitLevels, type Direction, type StrategyKind } from "../shared/strategy.js";
 import { riskPreset, validateRisk } from "../shared/risk.js";
 
 export function ensureEngineTable(db: DatabaseSync): void {
@@ -36,8 +36,43 @@ export function ensureEngineTable(db: DatabaseSync): void {
       bot_id           INTEGER PRIMARY KEY,
       history_json     TEXT NOT NULL DEFAULT '[]',
       realized_pnl_idr REAL NOT NULL DEFAULT 0,
+      tick_count       INTEGER NOT NULL DEFAULT 0,
+      last_trade_tick  INTEGER NOT NULL DEFAULT -100,
       updated_at       TEXT NOT NULL
     );
+  `);
+  const cols = new Set(
+    (db.prepare("PRAGMA table_info(engine_state)").all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!cols.has("tick_count")) db.exec("ALTER TABLE engine_state ADD COLUMN tick_count INTEGER NOT NULL DEFAULT 0");
+  if (!cols.has("last_trade_tick")) db.exec("ALTER TABLE engine_state ADD COLUMN last_trade_tick INTEGER NOT NULL DEFAULT -100");
+}
+
+/**
+ * Perluas CHECK side transactions untuk short paper:
+ * SHORT = buka short, COVER = tutup short, COVER_STOP_LOSS = tutup
+ * short kena stop-loss. Migrasi tabel lama mempertahankan semua baris.
+ */
+export function ensureTransactionSides(db: DatabaseSync): void {
+  const row = db.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'transactions'",
+  ).get() as { sql: string } | undefined;
+  if (!row || row.sql.includes("'SHORT'")) return;
+  db.exec(`
+    CREATE TABLE transactions_new (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id    INTEGER NOT NULL REFERENCES users(id),
+      bot_id     INTEGER REFERENCES bots(id) ON DELETE SET NULL,
+      pair       TEXT    NOT NULL,
+      side       TEXT    NOT NULL CHECK (side IN ('BUY','SELL','STOP_LOSS','SHORT','COVER','COVER_STOP_LOSS')),
+      amount_idr INTEGER NOT NULL,
+      price_idr  INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT    NOT NULL
+    );
+    INSERT INTO transactions_new (id, user_id, bot_id, pair, side, amount_idr, price_idr, created_at)
+      SELECT id, user_id, bot_id, pair, side, amount_idr, price_idr, created_at FROM transactions;
+    DROP TABLE transactions;
+    ALTER TABLE transactions_new RENAME TO transactions;
   `);
 }
 
@@ -162,13 +197,16 @@ interface BotState {
   realizedPnlIdr: number;
   qty: number;
   avgPriceIdr: number;
+  direction: Direction;
+  tickCount: number;
+  lastTradeTick: number;
 }
 
 function loadState(db: DatabaseSync, bot: BotRow): BotState {
   ensureEngineTable(db);
   const row = db
-    .prepare("SELECT history_json, realized_pnl_idr FROM engine_state WHERE bot_id = ?")
-    .get(bot.id) as { history_json: string; realized_pnl_idr: number } | undefined;
+    .prepare("SELECT history_json, realized_pnl_idr, tick_count, last_trade_tick FROM engine_state WHERE bot_id = ?")
+    .get(bot.id) as { history_json: string; realized_pnl_idr: number; tick_count: number; last_trade_tick: number } | undefined;
   let history: number[] = [];
   if (row) {
     try {
@@ -184,29 +222,36 @@ function loadState(db: DatabaseSync, bot: BotRow): BotState {
   }
   const position = db
     .prepare(
-      "SELECT quantity, entry_price FROM positions WHERE bot_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1",
+      "SELECT quantity, entry_price, side FROM positions WHERE bot_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1",
     )
-    .get(bot.id) as { quantity: number; entry_price: number } | undefined;
+    .get(bot.id) as { quantity: number; entry_price: number; side: string } | undefined;
   return {
     history,
     realizedPnlIdr: row?.realized_pnl_idr ?? bot.pnl_idr,
     qty: position?.quantity ?? 0,
     avgPriceIdr: position?.entry_price ?? 0,
+    direction: position?.side === "SHORT" ? "short" : "long",
+    tickCount: row?.tick_count ?? 0,
+    lastTradeTick: row?.last_trade_tick ?? -100,
   };
 }
 
 function saveState(db: DatabaseSync, botId: number, state: BotState): void {
   db.prepare(
-    `INSERT INTO engine_state (bot_id, history_json, realized_pnl_idr, updated_at)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO engine_state (bot_id, history_json, realized_pnl_idr, tick_count, last_trade_tick, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(bot_id) DO UPDATE SET
        history_json = excluded.history_json,
        realized_pnl_idr = excluded.realized_pnl_idr,
+       tick_count = excluded.tick_count,
+       last_trade_tick = excluded.last_trade_tick,
        updated_at = excluded.updated_at`,
   ).run(
     botId,
     JSON.stringify(state.history.slice(-100)),
     state.realizedPnlIdr,
+    state.tickCount,
+    state.lastTradeTick,
     nowIso(),
   );
 }
@@ -218,10 +263,11 @@ function persistPosition(db: DatabaseSync, bot: BotRow, state: BotState): void {
   const status = state.qty > 0 ? "open" : "closed";
   if (existing) {
     db.prepare(
-      `UPDATE positions SET pair = ?, quantity = ?, entry_price = ?, status = ?,
+      `UPDATE positions SET pair = ?, side = ?, quantity = ?, entry_price = ?, status = ?,
          closed_at = ? WHERE id = ?`,
     ).run(
       bot.pair,
+      state.direction.toUpperCase(),
       state.qty,
       state.avgPriceIdr,
       status,
@@ -231,8 +277,8 @@ function persistPosition(db: DatabaseSync, bot: BotRow, state: BotState): void {
   } else if (state.qty > 0) {
     db.prepare(
       `INSERT INTO positions (bot_id, pair, side, quantity, entry_price, status, opened_at)
-       VALUES (?, ?, 'LONG', ?, ?, 'open', ?)`,
-    ).run(bot.id, bot.pair, state.qty, state.avgPriceIdr, nowIso());
+       VALUES (?, ?, ?, ?, ?, 'open', ?)`,
+    ).run(bot.id, bot.pair, state.direction.toUpperCase(), state.qty, state.avgPriceIdr, nowIso());
   }
 }
 
@@ -243,7 +289,9 @@ function persistBotPnl(
   priceIdr: number,
 ): void {
   const unrealized =
-    state.qty > 0 ? (priceIdr - state.avgPriceIdr) * state.qty : 0;
+    state.qty > 0
+      ? (state.direction === "long" ? priceIdr - state.avgPriceIdr : state.avgPriceIdr - priceIdr) * state.qty
+      : 0;
   const pnlIdr = state.realizedPnlIdr + unrealized;
   const pnlPct = bot.capital_idr > 0 ? (pnlIdr / bot.capital_idr) * 100 : 0;
   db.prepare("UPDATE bots SET pnl_idr = ?, pnl_pct = ?, updated_at = ? WHERE id = ?").run(
@@ -301,123 +349,107 @@ async function processBot(
     ? bot.strategy
     : "scalping") as StrategyKind;
 
+  state.tickCount += 1;
+  const cooldownTicksRemaining = Math.max(0, 3 - (state.tickCount - state.lastTradeTick));
+  const indicators = computeIndicators([...state.history, price]);
+  const exitLevels = strategyExitLevels(strategy, bot.risk);
   const decision = decide({
     strategy,
     price,
     history: state.history,
     position:
       state.qty > 0
-        ? { qty: state.qty, avgPrice: state.avgPriceIdr / rate }
+        ? { qty: state.qty, avgPrice: state.avgPriceIdr / rate, direction: state.direction }
         : null,
-    config: { stopLossPct: riskPreset(bot.risk).stopLossPct },
+    config: exitLevels,
+    cooldownTicksRemaining,
   });
   state.history.push(price);
   if (state.history.length > 100) state.history.shift();
 
-  if (decision.action === "hold") {
+  if (decision.action === "hold" || !decision.direction || !decision.intent) {
     summary.holds += 1;
-    auditDecision(db, bot, "hold", { price, priceIdr: Math.round(priceIdr), reason: decision.reason });
+    auditDecision(db, bot, "hold", { price, priceIdr: Math.round(priceIdr), reason: decision.reason, indicators });
     saveState(db, bot.id, state);
     persistBotPnl(db, bot, state, priceIdr);
     return;
   }
 
   const side = decision.action === "buy" ? "BUY" : "SELL";
+  const isOpen = decision.intent === "open";
+  const direction = decision.direction;
   const deployedIdr = state.qty * state.avgPriceIdr;
   const riskSettings = userRiskSettings(db, bot.user_id);
-  const orderAmountIdr =
-    decision.action === "buy"
-      ? Math.min(
-          (bot.capital_idr * decision.sizePct) / 100,
-          Math.max(0, bot.capital_idr - deployedIdr),
-          riskSettings.maxRiskPct !== null
-            ? (bot.capital_idr * riskSettings.maxRiskPct) / 100
-            : Number.POSITIVE_INFINITY,
-        )
-      : state.qty * priceIdr * (decision.sizePct / 100);
-  const positionPnlPct =
-    state.qty > 0
-      ? ((priceIdr - state.avgPriceIdr) / state.avgPriceIdr) * 100
-      : null;
+  const orderAmountIdr = isOpen
+    ? Math.min(
+        (bot.capital_idr * decision.sizePct) / 100,
+        Math.max(0, bot.capital_idr - deployedIdr),
+        riskSettings.maxRiskPct !== null
+          ? (bot.capital_idr * riskSettings.maxRiskPct) / 100
+          : Number.POSITIVE_INFINITY,
+      )
+    : state.qty * priceIdr * (decision.sizePct / 100);
+  const rawPnlPct = state.qty > 0 ? ((priceIdr - state.avgPriceIdr) / state.avgPriceIdr) * 100 : null;
+  const positionPnlPct = rawPnlPct === null ? null : state.direction === "long" ? rawPnlPct : -rawPnlPct;
   const unrealized =
-    state.qty > 0 ? (priceIdr - state.avgPriceIdr) * state.qty : 0;
+    state.qty > 0
+      ? (state.direction === "long" ? priceIdr - state.avgPriceIdr : state.avgPriceIdr - priceIdr) * state.qty
+      : 0;
 
+  // Risk manager: membuka posisi (long/short) diperlakukan sebagai
+  // buy (tambah eksposur), menutup sebagai sell (kurangi eksposur).
   const verdict = validateRisk({
-    action: decision.action,
-    killSwitch: false, // kill switch sudah dicek di runEngineTick
+    action: isOpen ? "buy" : "sell",
+    killSwitch: false,
     capitalIdr: bot.capital_idr,
     deployedIdr,
     orderAmountIdr,
-    botPnlPct:
-      bot.capital_idr > 0
-        ? ((state.realizedPnlIdr + unrealized) / bot.capital_idr) * 100
-        : 0,
+    botPnlPct: bot.capital_idr > 0 ? ((state.realizedPnlIdr + unrealized) / bot.capital_idr) * 100 : 0,
     positionPnlPct,
     config: {
       maxCapitalPerBotIdr: bot.capital_idr,
-      ...riskPreset(bot.risk),
-      ...(riskSettings.maxDrawdownPct !== null
-        ? { maxDrawdownPct: riskSettings.maxDrawdownPct }
-        : {}),
+      maxDrawdownPct: riskSettings.maxDrawdownPct ?? riskPreset(bot.risk).maxDrawdownPct,
+      stopLossPct: exitLevels.stopLossPct,
     },
   });
 
   if (!verdict.allowed) {
     summary.rejected += 1;
-    audit(db, "risk_rejected", `${side} ${bot.pair}: ${verdict.reason}`, bot.user_id);
-    auditDecision(db, bot, "risk_rejected", {
-      side,
-      price,
-      priceIdr: Math.round(priceIdr),
-      reason: verdict.reason,
-    });
+    audit(db, "risk_rejected", `${side} ${direction} ${bot.pair}: ${verdict.reason}`, bot.user_id);
+    auditDecision(db, bot, "risk_rejected", { side, direction, intent: decision.intent, price, priceIdr: Math.round(priceIdr), reason: verdict.reason, indicators });
     saveState(db, bot.id, state);
     persistBotPnl(db, bot, state, priceIdr);
     return;
   }
 
-  // Idempotency: satu order per bot + bucket waktu + side.
   const bucket = Math.floor(Date.now() / bucketMs);
-  const idempotencyKey = `${bot.id}:${bucket}:${side}`;
-  const dup = db
-    .prepare("SELECT id FROM orders WHERE idempotency_key = ?")
-    .get(idempotencyKey) as { id: number } | undefined;
+  const idempotencyKey = `${bot.id}:${bucket}:${side}:${direction}:${decision.intent}`;
+  const dup = db.prepare("SELECT id FROM orders WHERE idempotency_key = ?").get(idempotencyKey) as { id: number } | undefined;
   if (dup) {
     summary.holds += 1;
     saveState(db, bot.id, state);
     return;
   }
 
-  const qty =
-    decision.action === "buy"
-      ? orderAmountIdr / priceIdr
-      : state.qty * (decision.sizePct / 100);
+  const qty = isOpen ? orderAmountIdr / priceIdr : state.qty * (decision.sizePct / 100);
 
-  let orderSource = "paper";
-  if (testnet) {
+  // Spot testnet tidak bisa short: order nyata hanya untuk long.
+  // Short (buka/tutup) selalu paper dan dilabeli paper-short.
+  let orderSource = direction === "short" ? "paper-short" : "paper";
+  if (testnet && direction === "long") {
     try {
-      await placeTestnetOrder(
-        { symbol: bot.pair, side, quantity: qty },
-        testnet.credentials,
-      );
+      await placeTestnetOrder({ symbol: bot.pair, side, quantity: qty }, testnet.credentials);
       orderSource = "testnet";
     } catch (err) {
-      audit(
-        db,
-        "testnet_order_failed",
-        `${side} ${bot.pair}: ${err instanceof Error ? err.message : "gagal"} — lanjut paper`,
-        bot.user_id,
-      );
+      audit(db, "testnet_order_failed", `${side} ${bot.pair}: ${err instanceof Error ? err.message : "gagal"} — lanjut paper`, bot.user_id);
     }
   }
 
-  const inserted = db
-    .prepare(
-      `INSERT OR IGNORE INTO orders
-         (bot_id, pair, side, quantity, price, status, source, idempotency_key, created_at)
-       VALUES (?, ?, ?, ?, ?, 'filled', ?, ?, ?)`,
-    )
-    .run(bot.id, bot.pair, side, qty, price, orderSource, idempotencyKey, nowIso());
+  const inserted = db.prepare(
+    `INSERT OR IGNORE INTO orders
+       (bot_id, pair, side, quantity, price, status, source, idempotency_key, created_at)
+     VALUES (?, ?, ?, ?, ?, 'filled', ?, ?, ?)`,
+  ).run(bot.id, bot.pair, side, qty, price, orderSource, idempotencyKey, nowIso());
   if (Number(inserted.changes) === 0) {
     summary.holds += 1;
     saveState(db, bot.id, state);
@@ -425,22 +457,26 @@ async function processBot(
   }
 
   let realizedDelta = 0;
-  if (decision.action === "buy") {
+  if (isOpen) {
     const newQty = state.qty + qty;
-    state.avgPriceIdr =
-      newQty > 0
-        ? (state.avgPriceIdr * state.qty + priceIdr * qty) / newQty
-        : priceIdr;
+    state.avgPriceIdr = newQty > 0 ? (state.avgPriceIdr * state.qty + priceIdr * qty) / newQty : priceIdr;
     state.qty = newQty;
+    state.direction = direction;
   } else {
-    realizedDelta = (priceIdr - state.avgPriceIdr) * qty;
+    realizedDelta = (direction === "long" ? priceIdr - state.avgPriceIdr : state.avgPriceIdr - priceIdr) * qty;
     state.realizedPnlIdr += realizedDelta;
     const remaining = state.qty - qty;
     state.qty = remaining > 1e-12 ? remaining : 0;
     if (state.qty === 0) state.avgPriceIdr = 0;
   }
+  state.lastTradeTick = state.tickCount;
 
-  const txSide = side === "SELL" && verdict.stopLossTriggered ? "STOP_LOSS" : side;
+  ensureTransactionSides(db);
+  const txSide = isOpen
+    ? direction === "long" ? "BUY" : "SHORT"
+    : direction === "long"
+      ? verdict.stopLossTriggered ? "STOP_LOSS" : "SELL"
+      : verdict.stopLossTriggered ? "COVER_STOP_LOSS" : "COVER";
   db.prepare(
     `INSERT INTO transactions (user_id, bot_id, pair, side, amount_idr, price_idr, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -449,7 +485,7 @@ async function processBot(
     bot.id,
     bot.pair,
     txSide,
-    Math.round(side === "BUY" ? -orderAmountIdr : realizedDelta),
+    Math.round(isOpen ? -orderAmountIdr : realizedDelta),
     Math.round(priceIdr),
     nowIso(),
   );
@@ -466,12 +502,15 @@ async function processBot(
   );
   auditDecision(db, bot, decision.action, {
     side: txSide,
+    direction,
+    intent: decision.intent,
     qty,
     price,
     priceIdr: Math.round(priceIdr),
     orderSource,
     usdIdrRate: rate,
     reason: decision.reason,
+    indicators,
   });
   summary.orders += 1;
 }
@@ -487,6 +526,7 @@ export async function runEngineTick(
 ): Promise<TickSummary> {
   ensureEngineTable(db);
   ensureBotEmergencyStopColumn(db);
+  ensureTransactionSides(db);
   const scopedKill =
     options.userId !== undefined ? killSwitchOn(db, options.userId) : false;
   const summary: TickSummary = {
@@ -518,7 +558,7 @@ export async function runEngineTick(
           )
           .all()
   ) as unknown as BotRow[];
-  const bucketMs = Math.max(1_000, options.bucketMs ?? 60_000);
+  const bucketMs = Math.max(250, options.bucketMs ?? 5_000);
   // Kredensial per pemilik bot, dibaca sekali per akun per tick.
   const credentialsByUser = new Map<
     number,

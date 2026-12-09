@@ -16,13 +16,18 @@ const FILTERS: { key: TxFilter; label: string }[] = [
 ];
 
 const sideLabel: Record<string, string> = {
-  BUY: "BUY",
-  SELL: "SELL",
-  STOP_LOSS: "STOP LOSS",
+  BUY: "BUY · LONG",
+  SELL: "SELL · TUTUP LONG",
+  STOP_LOSS: "STOP LOSS LONG",
+  SHORT: "SELL · SHORT PAPER",
+  COVER: "BUY · TUTUP SHORT",
+  COVER_STOP_LOSS: "STOP LOSS SHORT",
 };
+const isOpenSide = (side: string) => side === "BUY" || side === "SHORT";
 
 export default function Transactions() {
   const [filter, setFilter] = useState<TxFilter>("all");
+  const [asset, setAsset] = useState("all");
   const [query, setQuery] = useState("");
   const [showSearch, setShowSearch] = useState(false);
   const [showFilter, setShowFilter] = useState(false);
@@ -30,11 +35,11 @@ export default function Transactions() {
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(10);
   const { data, error, loading, reload } = useLoad<TransactionsData>(
-    () => api.get(`/api/transactions?filter=${filter}`),
-    [filter],
+    () => api.get(`/api/transactions?filter=${filter}&asset=${encodeURIComponent(asset)}`),
+    [filter, asset],
   );
 
-  useLivePolling(reload, 10_000);
+  useLivePolling(reload, 2_000);
   const items = data
     ? data.items
         .filter((tx) => tx.pair.toLowerCase().includes(query.trim().toLowerCase()))
@@ -137,6 +142,13 @@ export default function Transactions() {
                 </button>
               ))}
             </div>
+            <p className="tx-filter-label">Aset</p>
+            <div className="chip-row" role="group" aria-label="Filter aset transaksi">
+              <button type="button" aria-pressed={asset === "all"} className={`chip chip-lg ${asset === "all" ? "chip-on" : ""}`} onClick={() => { setAsset("all"); setPage(1); }}>Semua aset</button>
+              {(data.assets ?? []).map((a) => (
+                <button key={a} type="button" aria-pressed={asset === a} className={`chip chip-lg ${asset === a ? "chip-on" : ""}`} onClick={() => { setAsset(a); setPage(1); }}>{a}</button>
+              ))}
+            </div>
             <p className="tx-filter-label">Urutan</p>
             <div className="chip-row" role="group" aria-label="Urutan transaksi">
               <button type="button" aria-pressed={!sortByAmount} className={`chip chip-lg ${!sortByAmount ? "chip-on" : ""}`} onClick={() => { setSortByAmount(false); setPage(1); }}>Terbaru</button>
@@ -157,7 +169,7 @@ export default function Transactions() {
                 <li key={tx.id} className="tx-card">
                   <span
                     className={`activity-icon ${
-                      tx.side !== "BUY" && tx.amountIdr >= 0
+                      !isOpenSide(tx.side) && tx.amountIdr >= 0
                         ? "icon-green"
                         : "icon-red"
                     }`}
@@ -176,10 +188,10 @@ export default function Transactions() {
                   </div>
                   <strong
                     className={`tx-amount ${
-                      tx.side !== "BUY" && tx.amountIdr >= 0 ? "pos" : "neg"
+                      !isOpenSide(tx.side) && tx.amountIdr >= 0 ? "pos" : "neg"
                     }`}
                   >
-                    {tx.side === "BUY"
+                    {isOpenSide(tx.side)
                       ? `—${rp(Math.abs(tx.amountIdr))}`
                       : rpSigned(tx.amountIdr)}
                   </strong>

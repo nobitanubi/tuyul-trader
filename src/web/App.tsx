@@ -48,7 +48,17 @@ export default function App() {
     setAuthState("in");
     if (!tickedRef.current) {
       tickedRef.current = true;
-      api.post("/api/engine/tick", {}).catch(() => undefined);
+      let inFlight = false;
+      const tick = () => {
+        if (document.hidden || inFlight) return;
+        inFlight = true;
+        api.post("/api/engine/tick", {}).catch(() => undefined).finally(() => { inFlight = false; });
+      };
+      tick();
+      // Tick engine tercepat yang aman: 5 detik (server juga
+      // men-throttle). Animasi tampilan jauh lebih halus dari ini,
+      // tapi fetch Binance/Vercel/Supabase tidak di-spam.
+      window.setInterval(tick, 5_000);
     }
   }, []);
 

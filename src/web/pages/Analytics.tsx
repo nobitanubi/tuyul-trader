@@ -50,7 +50,7 @@ export default function Analytics() {
     [period],
   );
 
-  useLivePolling(reload, 10_000);
+  useLivePolling(reload, 2_000);
   const maxPair = data
     ? Math.max(...data.profitByPair.map((p) => Math.abs(p.profitIdr)), 1)
     : 1;

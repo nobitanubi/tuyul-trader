@@ -4,8 +4,9 @@ import type { BotActionChartData } from "../types";
 import { relativeDateTime } from "../format";
 import { ChartMarkerIcon, ChartMarkerShape, TrendDownIcon, TrendUpIcon, type ChartAction } from "./icons";
 import { useTradeMode } from "./trade-mode";
+import { computeIndicators } from "../../shared/strategy";
 
-const POLL_MS = 4_000;
+const POLL_MS = 1_000;
 
 const MARKERS: Record<string, { action: ChartAction; className: string; label: string }> = {
   buy: { action: "buy", className: "marker-buy", label: "Beli" },
@@ -29,7 +30,9 @@ const fmtClock = (iso: string) =>
 /**
  * Grafik pergerakan satu bot, di dalam kartu bot itu sendiri.
  * Riwayat awal: klines 1m Binance Testnet (60 candle) dari server.
- * Live: polling harga kini tiap 4 detik (?live=1) dan titiknya
+ * Live: polling harga kini tiap 1 detik (?live=1, guard tumpang-tindih)
+ * dan interpolasi tampilan requestAnimationFrame (~16ms/frame)
+ * di antara fetch — animasi halus tanpa spam jaringan. Titiknya
  * disambungkan ke garis, jadi garis benar-benar bergerak. Polling
  * hanya saat tab terlihat DAN kartu masuk viewport. Penanda aksi
  * bot ini (beli/jual/tahan/pause/stop) di titik waktunya. Harga
@@ -45,7 +48,7 @@ export function BotActionChart({
   /**
    * Varian mini khusus beranda: grafik lebih pendek, tanpa sumbu
    * harga/waktu, legenda, dan detail aksi panjang. Polling live
-   * 4 detik dan penanda aksi tetap sama.
+   * 1 detik dan penanda aksi tetap sama.
    */
   mini?: boolean;
 }) {
@@ -55,8 +58,13 @@ export function BotActionChart({
   const { isLive, label } = useTradeMode();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const visibleRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const [displayPrice, setDisplayPrice] = useState<number | null>(null);
+  const displayRef = useRef<number | null>(null);
 
   const load = useCallback(async (liveOnly: boolean) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const next = await api.get<BotActionChartData>(
         `/api/bots/${botId}/activity-chart${liveOnly ? "?live=1" : ""}`,
@@ -79,6 +87,8 @@ export function BotActionChart({
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal memuat grafik bot.");
+    } finally {
+      inFlightRef.current = false;
     }
   }, [botId]);
 
@@ -109,6 +119,37 @@ export function BotActionChart({
       observer?.disconnect();
     };
   }, [load]);
+
+  // Interpolasi lokal antar-fetch: requestAnimationFrame mengikuti
+  // refresh layar (~16,7ms pada 60Hz). Ini hanya menghaluskan
+  // tampilan menuju harga terakhir yang benar-benar ter-fetch,
+  // bukan data harga baru.
+  useEffect(() => {
+    const target = data?.currentPrice ?? null;
+    if (target === null) {
+      displayRef.current = null;
+      setDisplayPrice(null);
+      return;
+    }
+    const from = displayRef.current ?? target;
+    if (from === target) {
+      displayRef.current = target;
+      setDisplayPrice(target);
+      return;
+    }
+    let raf = 0;
+    const start = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / 240);
+      const eased = 1 - (1 - t) ** 3;
+      const value = from + (target - from) * eased;
+      displayRef.current = value;
+      setDisplayPrice(value);
+      if (t < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [data?.currentPrice]);
 
   const candles = data?.candles ?? [];
   const series: LivePoint[] = [
@@ -150,6 +191,17 @@ export function BotActionChart({
   const area = series.length
     ? `${x(times[0])},${h - padB} ${line} ${x(times[times.length - 1])},${h - padB}`
     : "";
+  const smaLine = (period: number) =>
+    series
+      .map((pt, i) => {
+        if (i + 1 < Math.min(period, 3)) return null;
+        const slice = prices.slice(Math.max(0, i + 1 - period), i + 1);
+        const avg = slice.reduce((a, b) => a + b, 0) / slice.length;
+        return `${x(times[i])},${y(avg)}`;
+      })
+      .filter(Boolean)
+      .join(" ");
+  const indicators = computeIndicators(prices);
   const priceAt = (t: number): number | null => {
     if (!series.length) return null;
     let best = series[0];
@@ -178,7 +230,7 @@ export function BotActionChart({
         <div className="bot-chart-price">
           {!mini && <span className="kv-label">Harga {pair} · 1m</span>}
           <span className="bot-chart-now">
-            {currentPrice !== null ? `${fmtPrice(currentPrice)} USDT` : "Tidak tersedia"}
+            {(displayPrice ?? currentPrice) !== null ? `${fmtPrice(displayPrice ?? currentPrice as number)} USDT` : "Tidak tersedia"}
             {changePct !== null && (
               <span className={up ? "pos" : "neg"}>
                 {" "}{up ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />} {changePct >= 0 ? "+" : ""}
@@ -190,7 +242,7 @@ export function BotActionChart({
         </div>
         <span className="monitor-live">
           <span className={`online-dot ${currentPrice === null ? "dot-off" : ""}`} aria-hidden />
-          {currentPrice === null ? "Offline" : mini ? "Live" : "Live 4 dtk"}
+          {currentPrice === null ? "Offline" : mini ? "Live" : "Live 1 dtk"}
         </span>
       </div>
 
@@ -231,6 +283,17 @@ export function BotActionChart({
               strokeLinecap="round" strokeLinejoin="round"
             />
           )}
+          {series.length > 2 && (
+            <>
+              <polyline points={smaLine(20)} fill="none" className="chart-sma-slow" strokeWidth="1.4" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" opacity="0.85" />
+              <polyline points={smaLine(5)} fill="none" className="chart-sma-fast" strokeWidth="1.4" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" opacity="0.95" />
+            </>
+          )}
+          {indicators && (
+            <text x={padL + 2} y={padT + 2} className="chart-indicator-legend">
+              SMA5 · SMA20 · RSI {indicators.rsi.toLocaleString("id-ID", { maximumFractionDigits: 0 })} · Mom {indicators.momentumPct >= 0 ? "+" : ""}{indicators.momentumPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%
+            </text>
+          )}
           {markers.map(({ event, t, price }) => {
             const marker = MARKERS[event.action];
             return (
@@ -239,7 +302,7 @@ export function BotActionChart({
           })}
           {lastPrice !== null && series.length > 0 && (
             <circle
-              cx={x(times[times.length - 1])} cy={y(lastPrice)} r="4"
+              cx={x(times[times.length - 1])} cy={y(displayPrice ?? lastPrice)} r="4"
               className={`chart-live-dot ${up ? "marker-buy" : "marker-sell"}`}
             />
           )}

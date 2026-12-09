@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot } from "../types";
 import { pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
-import { RobotIcon, WarningIcon } from "./icons";
+import { RobotIcon, SwapIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
 import { useTradeMode } from "./trade-mode";
 
 export { RobotIcon };
@@ -184,6 +184,177 @@ export function LineChart({
   );
 }
 
+/**
+ * Grafik Performa 1 Hari (24 jam) beranda: satu garis per bot
+ * (warna berbeda per bot, legenda pair + total 24 jam bertanda +/−),
+ * profit terealisasi per jam 24 jam terakhir dari transaksi tertutup
+ * bot itu; bot tanpa transaksi garisnya di nol.
+ * Skala sumbu Y dua arah simetris terhadap garis nol tegas berlabel
+ * 0: plus naik di atas nol, minus turun di bawahnya — bukan
+ * normalisasi min-ke-bawah. Total akun 24 jam + persen di kepala
+ * kartu (basis modal disetor, dari API). Label jam tiap 3 jam
+ * (selaras jam dinding 00.00/03.00/…) teks kecil. Garis tipis
+ * seragam 1.4px, tanpa glow.
+ */
+const BOT_LINE_COLORS = [
+  "#2ee6a8", "#a78bfa", "#38bdf8", "#fbbf24",
+  "#fb7185", "#f472b6", "#34d399", "#818cf8",
+  "#facc15", "#22d3ee", "#e879f9", "#a3e635",
+];
+
+export function Performance24Chart({
+  series,
+  summary,
+  height = 138,
+}: {
+  series: { label: string; valueIdr: number }[];
+  summary: {
+    totalIdr: number;
+    totalPct: number;
+    best: { label: string; valueIdr: number };
+    worst: { label: string; valueIdr: number };
+    currentHourLabel: string;
+    bots: {
+      botId: number | null;
+      pair: string;
+      strategy: string | null;
+      totalIdr: number;
+      valuesIdr: number[];
+    }[];
+  };
+  height?: number;
+}) {
+  if (series.length === 0)
+    return <p className="muted center">Belum ada data grafik.</p>;
+  const w = 340;
+  const h = height;
+  const padL = 16;
+  const padR = 10;
+  const top = 16;
+  const bottom = h - 20;
+  // Garis yang digambar = per bot; tanpa bot, garis total (nol).
+  const lines = summary.bots.length
+    ? summary.bots.map((b, i) => ({
+        key: b.botId === null ? "lainnya" : `bot-${b.botId}`,
+        pair: b.pair,
+        strategy: b.strategy,
+        totalIdr: b.totalIdr,
+        values: b.valuesIdr,
+        color: b.botId === null ? "#a7aed6" : BOT_LINE_COLORS[i % BOT_LINE_COLORS.length],
+      }))
+    : [{
+        key: "total",
+        pair: "Semua bot",
+        strategy: null,
+        totalIdr: summary.totalIdr,
+        values: series.map((pt) => pt.valueIdr),
+        color: BOT_LINE_COLORS[0],
+      }];
+  const allValues = lines.flatMap((l) => l.values);
+  const rawMin = Math.min(...allValues, 0);
+  const rawMax = Math.max(...allValues, 0);
+  // Domain simetris [-batas, +batas]: 0 selalu di tengah, minus
+  // benar-benar di bawah garis nol, plus di atasnya.
+  const bound = Math.max(Math.abs(rawMin), Math.abs(rawMax)) * 1.18 || 1;
+  const min = -bound;
+  const range = bound * 2;
+  const x = (i: number) =>
+    series.length === 1 ? w / 2 : padL + (i * (w - padL - padR)) / (series.length - 1);
+  const y = (v: number) => bottom - ((v - min) / range) * (bottom - top);
+  const zeroY = y(0);
+  const lastIdx = series.length - 1;
+  const totalTone =
+    summary.totalIdr > 0 ? "pos" : summary.totalIdr < 0 ? "neg" : "balance-zero";
+  const hourOf = (label: string) => Number.parseInt(label, 10);
+  return (
+    <div className="perf24">
+      <div className="perf24-head">
+        <div>
+          <p className="perf24-total-label">Total 24 jam</p>
+          <p className={`perf24-total ${totalTone}`}>
+            {rpSigned(summary.totalIdr)}
+            <span className="perf24-pct">{pct(summary.totalPct)}</span>
+          </p>
+        </div>
+        <p className="perf24-now-label">
+          Jam ini
+          <span>{summary.currentHourLabel}</span>
+        </p>
+      </div>
+      <figure
+        className="chart"
+        aria-label={`Grafik performa 24 jam per bot, total ${rpSigned(summary.totalIdr)}. ${lines.map((l) => `${l.pair} ${rpSigned(l.totalIdr)}`).join(", ")}`}
+      >
+        <svg viewBox={`0 0 ${w} ${h}`} role="img">
+          {[0.25, 0.75].map((f) => (
+            <line key={f} x1={padL} x2={w - padR} y1={top + (bottom - top) * f} y2={top + (bottom - top) * f} className="chart-grid" />
+          ))}
+          {series.map((pt, i) =>
+            hourOf(pt.label) % 3 === 0 ? (
+              <line key={`v-${i}`} x1={x(i)} x2={x(i)} y1={top} y2={bottom} className="chart-grid" />
+            ) : null,
+          )}
+          {/* Penanda jam sekarang (bucket terakhir). */}
+          <line x1={x(lastIdx)} x2={x(lastIdx)} y1={top} y2={bottom} className="chart-now-line" />
+          <text x={x(lastIdx)} y={top - 5} textAnchor="end" className="chart-now-label">Sekarang</text>
+          {lines.map((line) => (
+            <g key={line.key}>
+              <polyline
+                points={line.values.map((v, i) => `${x(i)},${y(v)}`).join(" ")}
+                fill="none"
+                stroke={line.color}
+                strokeWidth="1.4"
+                vectorEffect="non-scaling-stroke"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {line.values.map((v, i) =>
+                v !== 0 || i === lastIdx ? (
+                  <circle key={`d-${i}`} cx={x(i)} cy={y(v)} r={i === lastIdx ? 2.6 : 1.7} fill={line.color} />
+                ) : null,
+              )}
+            </g>
+          ))}
+          {/* Garis nol tegas berlabel 0: plus di atas, minus di bawah. */}
+          <line x1={padL} x2={w - padR} y1={zeroY} y2={zeroY} className="chart-zero" />
+          <text x={padL - 3} y={zeroY + 2.5} textAnchor="end" className="chart-zero-label">0</text>
+          {series.map((pt, i) =>
+            hourOf(pt.label) % 3 === 0 ? (
+              <text key={`l-${i}`} x={x(i)} y={h - 6} textAnchor="middle" className="chart-label chart-label-hour">
+                {pt.label}
+              </text>
+            ) : null,
+          )}
+        </svg>
+      </figure>
+      <ul className="perf24-legend" aria-label="Legenda bot">
+        {lines.map((line) => (
+          <li key={line.key}>
+            <span className="perf24-swatch" style={{ background: line.color }} aria-hidden />
+            <span className="perf24-legend-pair">
+              {line.pair}
+              {line.strategy ? <span className="muted"> · {strategyLabel[line.strategy] ?? line.strategy}</span> : null}
+            </span>
+            <strong className={line.totalIdr > 0 ? "pos" : line.totalIdr < 0 ? "neg" : "balance-zero"}>
+              {rpSigned(line.totalIdr)}
+            </strong>
+          </li>
+        ))}
+      </ul>
+      <div className="perf24-indicators">
+        <span>
+          Jam tertinggi <strong className={summary.best.valueIdr > 0 ? "pos" : "balance-zero"}>{rpSigned(summary.best.valueIdr)}</strong>
+          <span className="muted"> · {summary.best.label}</span>
+        </span>
+        <span>
+          Jam terendah <strong className={summary.worst.valueIdr < 0 ? "neg" : "balance-zero"}>{rpSigned(summary.worst.valueIdr)}</strong>
+          <span className="muted"> · {summary.worst.label}</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function coinOf(pair: string): string {
   return pair.split("/")[0]?.slice(0, 4) ?? "?";
 }
@@ -324,6 +495,12 @@ export function BotCard({
         <div className="bot-title">
           <span className="bot-pair">{bot.pair}</span>
           {!simple && <span className="badge badge-strategy">{strategy}</span>}
+          {bot.positionDirection && (
+            <span className={`badge ${bot.positionDirection === "long" ? "badge-green" : "badge-red"}`}>
+              {bot.positionDirection === "long" ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />}
+              {bot.positionDirection === "long" ? " Long" : " Short paper"}
+            </span>
+          )}
           {simple && (
             <span className={`status-pill ${stopped ? "status-stop" : active ? "status-on" : "status-pause"}`}>
               <span className="status-dot" aria-hidden />
@@ -348,8 +525,11 @@ export function BotCard({
       ) : (
         <dl className="kv-grid kv-grid-4">
           <div className="kv">
-            <dt>Modal</dt>
-            <dd>{rp(bot.capitalIdr)}</dd>
+            <dt>Saldo Realtime{stale ? " (basi)" : ""}</dt>
+            <dd>
+              {rp(bot.balanceRealtimeIdr ?? bot.capitalIdr + bot.pnlIdr)}
+              <span className="kv-sub kv-sub-muted">Modal {rp(bot.capitalIdr)}</span>
+            </dd>
           </div>
           <div className="kv">
             <dt>P&amp;L{stale ? " (basi)" : ""}</dt>
@@ -368,12 +548,24 @@ export function BotCard({
           </div>
         </dl>
       )}
+      {bot.marketIndicators && (
+        <p className="bot-indicators" aria-label="Indikator pergerakan harga pasar">
+          <span className={bot.marketIndicators.trend === "naik" ? "pos" : bot.marketIndicators.trend === "turun" ? "neg" : "muted"}>
+            {bot.marketIndicators.trend === "naik" ? <TrendUpIcon className="inline-icon" /> : bot.marketIndicators.trend === "turun" ? <TrendDownIcon className="inline-icon" /> : <SwapIcon className="inline-icon" />}
+            {" "}{bot.marketIndicators.trend}
+          </span>
+          <span>RSI {bot.marketIndicators.rsi.toLocaleString("id-ID", { maximumFractionDigits: 0 })}</span>
+          <span>Momentum {bot.marketIndicators.momentumPct >= 0 ? "+" : ""}{bot.marketIndicators.momentumPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+          <span>Vol {bot.marketIndicators.volatilityPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+          {!simple && <span>SMA5/20 {bot.marketIndicators.smaFast.toLocaleString("id-ID", { maximumFractionDigits: 2 })}/{bot.marketIndicators.smaSlow.toLocaleString("id-ID", { maximumFractionDigits: 2 })}</span>}
+        </p>
+      )}
       {children}
       {!simple && (
       <div className="bot-card-actions">
         <button
           type="button"
-          className="btn btn-detail btn-bot-action"
+          className="btn btn-outline btn-bot-action"
           aria-expanded={panelOpen}
           disabled={busy || !onOpenPanel}
           onClick={() => onOpenPanel?.(bot)}
@@ -392,7 +584,7 @@ export function BotCard({
         ) : (
           <button
             type="button"
-            className="btn btn-outline btn-bot-action"
+            className="btn btn-detail btn-bot-action"
             disabled={busy}
             onClick={() => onToggle?.(bot)}
           >

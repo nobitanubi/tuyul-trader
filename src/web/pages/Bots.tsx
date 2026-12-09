@@ -21,7 +21,7 @@ export default function Bots({
     api.get("/api/bots"),
   );
   // Angka bot (P&L, status, ringkasan) mengikuti pergerakan realtime.
-  useLivePolling(reload, 5_000);
+  useLivePolling(reload, 1_000);
   const [busy, setBusy] = useState<string | number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);

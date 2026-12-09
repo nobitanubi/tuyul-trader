@@ -34,11 +34,11 @@ keduanya auto-login demo nobi. Mode deploy tanpa kata sandi awal nobi
 - POST /api/auth/logout -> {ok,authenticated:false} + cookie dihapus
 - POST /api/auth/change-password {currentPassword,newPassword} -> {ok} (sesi lain akun itu dicabut)
 - GET|POST /api/cron/tick (Authorization Bearer TUYUL_CRON_SECRET/CRON_SECRET atau x-cron-secret) -> TickSummary
-- POST /api/engine/tick {} (sesi; hanya bot akun login, throttle per akun TUYUL_TICK_MIN_INTERVAL_MS default 60 dtk) -> TickSummary+{skipped} | {ok,skipped:true,reason:"throttle",nextInMs}; cron tick menjalankan bot semua akun, kill switch/kredensial per pemilik
+- POST /api/engine/tick {} (sesi; hanya bot akun login, throttle per akun TUYUL_TICK_MIN_INTERVAL_MS default 5 dtk) -> TickSummary+{skipped} | {ok,skipped:true,reason:"throttle",nextInMs}; cron tick menjalankan bot semua akun, kill switch/kredensial per pemilik
 - GET /api/testnet-balance -> {configured,ok,source,balances:[{asset,free,locked,total}],message,ts} saldo testnet asli, terpisah dari paper; gagal = ok:false balances:[]
 - GET /api/health -> {ok:true, app:"Tuyul Trader", mode:"paper"|"testnet", killSwitch:boolean}
-- GET /api/dashboard -> {user:{name,balanceIdr}, profitTodayIdr, profitTodayPct, totalProfitIdr, totalProfitPct, winRate, totalTrades, activeBots, performance:[{label,valueIdr}], bots:[Bot], activity:[Activity]}
-- GET /api/transactions?filter=all|buy|sell|profit|loss -> {summary:{profitTodayIdr,count,profitCount,lossCount}, items:[Tx]}
+- GET /api/dashboard -> {user:{name,balanceIdr}, profitTodayIdr, profitTodayPct, totalProfitIdr, totalProfitPct, winRate, totalTrades, activeBots, performance:[{label,valueIdr,startAt}] (24 bucket profit terealisasi per jam, 24 jam terakhir Asia/Jakarta, label "HH.00"), performance24h:{totalIdr,totalPct,best:{label,valueIdr},worst:{label,valueIdr},currentHourLabel,bots:[{botId,pair,strategy,totalIdr,valuesIdr[24]}]}, bots:[Bot], activity:[Activity]}
+- GET /api/transactions?filter=all|buy|sell|stop_loss|profit|loss&asset=BTC/USDT -> {summary:{profitTodayIdr,count,profitCount,lossCount,buyCount,sellCount,stopLossCount,openCount}, assets:[pair nyata], items:[Tx]}
 - GET /api/bots -> {bots:[Bot], summary:{total,active,totalPnlIdr}}
 - POST /api/bots {pair,strategy:"scalping"|"dca"|"grid",capitalIdr,risk:"rendah"|"sedang"|"tinggi"} -> 201 {bot}
 - PATCH /api/bots/:id {capitalIdr?,risk?,strategy?} -> {bot}
@@ -60,12 +60,12 @@ CredentialStatus = {configured:boolean,source:'settings'|'env'|null,environment:
 - POST /api/topup {amountIdr} -> {balanceIdr}
 - POST /api/kill-switch {enabled:boolean} -> {killSwitch:boolean}
 - GET /api/market/:symbol -> {symbol,price:number|null,source:"binance-testnet"|"unavailable",ts} (realtime saja, tanpa mock)
-- GET /api/bots/:id/activity-chart[?live=1] -> {ts,bot,currentPrice:number|null,priceSource,candles:[{ts,open,high,low,close}],candlesSource,interval:"1m",windowMinutes:60,changePct:number|null,points,events} grafik pergerakan bot itu saja: klines 1m Binance Testnet 60 candle (cache server 15 dtk) + harga kini; ?live=1 polling ringan tanpa klines ulang (candles kosong). Bot akun lain 404. Web: grafik di tiap kartu bot polling harga 4 dtk saat tab terlihat & kartu di viewport, penanda beli/jual/tahan/pause/stop + aksi terakhir; tidak ada panel pantau terpisah.
-- GET /api/bot-activity -> {ts,bots:[{id,pair,strategy,status,emergencyStopped,price:number|null,priceSource,lastAction,lastActionAt}],events} pantau aksi bot realtime akun sesi. Tanpa panel pantau terpisah di web (pantau per kartu bot). Polling angka realtime web (semua GET baca-saja, berhenti saat tab tersembunyi, tanpa flicker): Dashboard & Bot 5 dtk, Transaksi & Analitik 10 dtk, Profil & saldo Testnet 15 dtk, grafik per bot 4 dtk. Kartu bot padat: identitas -> status -> grid angka kunci -> grafik -> aksi terakhir -> tepat 3 tombol sejajar (Atur & Detail satu blok, Pause/Lanjut atau Aktifkan lagi, Stop Darurat); tanpa font bold.
+- GET /api/bots/:id/activity-chart[?live=1] -> {ts,bot,currentPrice:number|null,priceSource,candles:[{ts,open,high,low,close}],candlesSource,interval:"1m",windowMinutes:60,changePct:number|null,points,events} grafik pergerakan bot itu saja: klines 1m Binance Testnet 60 candle (cache server 15 dtk) + harga kini; ?live=1 polling ringan tanpa klines ulang (candles kosong). Bot akun lain 404. Web: grafik di tiap kartu bot polling harga 1 dtk saat tab terlihat & kartu di viewport, penanda beli/jual/tahan/pause/stop + aksi terakhir; tidak ada panel pantau terpisah.
+- GET /api/bot-activity -> {ts,bots:[{id,pair,strategy,status,emergencyStopped,price:number|null,priceSource,lastAction,lastActionAt}],events} pantau aksi bot realtime akun sesi. Tanpa panel pantau terpisah di web (pantau per kartu bot). Polling angka realtime web (semua GET baca-saja, berhenti saat tab tersembunyi, tanpa flicker): Dashboard & Bot 1 dtk, Transaksi & Analitik 2 dtk, Profil & saldo Testnet 5 dtk, grafik per bot 1 dtk + interpolasi tampilan requestAnimationFrame (~16ms/frame, bukan data baru). Kartu bot padat: identitas -> status -> grid angka kunci -> grafik -> aksi terakhir -> tepat 3 tombol sejajar (Atur & Detail satu blok, Pause/Lanjut atau Aktifkan lagi, Stop Darurat); tanpa font bold.
 Error: {error:string} + status 4xx. Validasi input wajib.
 
-Bot = {id,pair,strategy,capitalIdr,risk,status:"aktif"|"jeda",emergencyStopped:boolean,pnlPct,pnlIdr,winRate,pnlRealtime} (modal persis capitalIdr tersimpan di semua tampilan tanpa pembulatan ringkas; pnlIdr = terealisasi transaksi tertutup bot itu + belum terealisasi posisi terbuka pada harga testnet kini, pnlPct basis capitalIdr terkini; winRate dari transaksi tertutup bot itu; 0 bila belum ada)
-Tx = {id,pair,side:"BUY"|"SELL"|"STOP_LOSS",amountIdr,priceIdr,createdAt}
+Bot = {id,pair,strategy,capitalIdr,risk,status:"aktif"|"jeda",emergencyStopped:boolean,pnlPct,pnlIdr,winRate,pnlRealtime,positionDirection:"long"|"short"|null,marketIndicators:{smaFast,smaSlow,rsi,momentumPct,volatilityPct,trend:"naik"|"turun"|"sideways"}|null} (modal persis capitalIdr tersimpan di semua tampilan tanpa pembulatan ringkas; pnlIdr = terealisasi transaksi tertutup bot itu + belum terealisasi posisi terbuka pada harga testnet kini, pnlPct basis capitalIdr terkini; winRate dari transaksi tertutup bot itu; 0 bila belum ada)
+Tx = {id,pair,side:"BUY"|"SELL"|"STOP_LOSS"|"SHORT"|"COVER"|"COVER_STOP_LOSS",amountIdr,priceIdr,createdAt} (SHORT buka short paper, COVER tutup short)
 Activity = {id,text,detail,amountIdr|null,createdAt}
 
 ## DB
@@ -92,14 +92,17 @@ hash/sesi/settings/kill switch/kredensial testnet.
 ## Worker / tick
 Lokal proses terpisah `npm run worker`; deploy endpoint tick cron/dashboard.
 Keduanya menjalankan runEngineTick yang sama (src/server/engine.ts).
-Loop lokal tiap WORKER_INTERVAL_MS (default 15000):
+Loop lokal tiap WORKER_INTERVAL_MS (default 2000):
 cek kill switch di settings -> berhenti trading; bot emergency_stopped
 dilewati; untuk tiap bot aktif ambil harga realtime Binance testnet
 public (gagal = tick bot dilewati, tanpa harga mock), strategi murni di
 src/shared/strategy.ts memutuskan buy/sell/hold, risk manager di
 src/shared/risk.ts memvalidasi (modal per bot, max drawdown, stop-loss),
-order paper dicatat idempotent (key unik per bot+interval+side), transaksi +
-audit log ditulis. Signed order testnet HANYA bila key testnet terisi —
+order paper dicatat idempotent (key unik per bot+interval+side+arah), transaksi +
+audit log ditulis. Scalping/grid dua arah (long + short) dengan konfirmasi
+tren SMA/RSI/momentum/volatilitas, TP > SL, cooldown 3 tick antar pembukaan;
+DCA tetap akumulasi long. Spot testnet tidak bisa short: short selalu
+paper (source paper-short), signed order testnet hanya long bila key terisi —
 prioritas dari Pengaturan (exchange_credentials terenkripsi, dibaca ulang
 tiap tick), fallback env BINANCE_TESTNET_API_KEY/SECRET; base URL dikunci
 https://testnet.binance.vision, guard menolak host live. Tanpa key: paper penuh.

@@ -54,7 +54,8 @@ import {
   serializeDb,
   supabaseConfig,
 } from './store.js';
-import { ensureBotEmergencyStopColumn, ensureEngineTable, runEngineTick } from './engine.js';
+import { ensureBotEmergencyStopColumn, ensureEngineTable, ensureTransactionSides, runEngineTick } from './engine.js';
+import { computeIndicators, type MarketIndicators } from '../shared/strategy.js';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -143,7 +144,7 @@ function createSchema(): void {
     user_id    INTEGER NOT NULL REFERENCES users(id),
     bot_id     INTEGER REFERENCES bots(id) ON DELETE SET NULL,
     pair       TEXT    NOT NULL,
-    side       TEXT    NOT NULL CHECK (side IN ('BUY','SELL','STOP_LOSS')),
+    side       TEXT    NOT NULL CHECK (side IN ('BUY','SELL','STOP_LOSS','SHORT','COVER','COVER_STOP_LOSS')),
     amount_idr INTEGER NOT NULL,
     price_idr  INTEGER NOT NULL DEFAULT 0,
     created_at TEXT    NOT NULL
@@ -339,6 +340,7 @@ export function initDb(
 ): void {
   db = target;
   createSchema();
+  ensureTransactionSides(db);
   ensureBotEmergencyStopColumn(db);
   ensureEngineTable(db);
   ensureAuthTables(db);
@@ -403,6 +405,8 @@ interface Bot {
   pnlPct: number;
   pnlIdr: number;
   winRate: number;
+  positionDirection: 'long' | 'short' | null;
+  marketIndicators: MarketIndicators | null;
 }
 const toBot = (r: BotRow): Bot => ({
   id: r.id,
@@ -415,11 +419,13 @@ const toBot = (r: BotRow): Bot => ({
   pnlPct: r.capital_idr > 0 ? round2((r.pnl_idr / r.capital_idr) * 100) : 0,
   pnlIdr: r.pnl_idr,
   winRate: round1(r.win_rate),
+  positionDirection: null,
+  marketIndicators: null,
 });
 const BOT_COLS =
   'id, pair, strategy, capital_idr, risk, status, emergency_stopped, pnl_idr, pnl_pct, ' +
   "(SELECT CASE WHEN COUNT(*) = 0 THEN 0 ELSE 100.0 * SUM(amount_idr > 0) / COUNT(*) END " +
-  "FROM transactions WHERE bot_id = bots.id AND side IN ('SELL', 'STOP_LOSS')) AS win_rate";
+  "FROM transactions WHERE bot_id = bots.id AND side IN ('SELL', 'STOP_LOSS', 'COVER', 'COVER_STOP_LOSS')) AS win_rate";
 function listBots(userId: number): Bot[] {
   return (
     db
@@ -449,18 +455,29 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
   const realized = new Map<number, number>(
     (db.prepare(
       `SELECT bot_id, COALESCE(SUM(amount_idr),0) AS total FROM transactions
-       WHERE user_id = ? AND bot_id IS NOT NULL AND side IN ('SELL','STOP_LOSS') GROUP BY bot_id`,
+       WHERE user_id = ? AND bot_id IS NOT NULL AND side IN ('SELL','STOP_LOSS','COVER','COVER_STOP_LOSS') GROUP BY bot_id`,
     ).all(userId) as { bot_id: number; total: number }[]).map((r) => [r.bot_id, r.total]),
   );
   const positions = db.prepare(
-    `SELECT p.bot_id, p.quantity, p.entry_price FROM positions p
+    `SELECT p.bot_id, p.quantity, p.entry_price, p.side FROM positions p
      JOIN bots b ON b.id = p.bot_id
      WHERE b.user_id = ? AND p.status = 'open' AND p.quantity > 0`,
-  ).all(userId) as { bot_id: number; quantity: number; entry_price: number }[];
+  ).all(userId) as { bot_id: number; quantity: number; entry_price: number; side: string }[];
   const posByBot = new Map(positions.map((r) => [r.bot_id, r]));
-  const pairs = [...new Set(bots.filter((b) => posByBot.has(b.id)).map((b) => b.pair))];
+  const pairs = [...new Set(bots.map((b) => b.pair))];
   const prices = new Map(await Promise.all(pairs.map(async (pair) => [pair, await getPrice(pair)] as const)));
-  const fx = pairs.length ? await getUsdIdrRate() : null;
+  const fx = positions.length ? await getUsdIdrRate() : null;
+  const histories = new Map<number, number[]>();
+  try {
+    for (const row of db.prepare(
+      `SELECT e.bot_id, e.history_json FROM engine_state e JOIN bots b ON b.id = e.bot_id WHERE b.user_id = ?`,
+    ).all(userId) as { bot_id: number; history_json: string }[]) {
+      try {
+        const parsed = JSON.parse(row.history_json) as unknown;
+        if (Array.isArray(parsed)) histories.set(row.bot_id, parsed.filter((v): v is number => typeof v === 'number' && v > 0));
+      } catch { /* riwayat rusak = indikator null */ }
+    }
+  } catch { /* engine_state belum ada */ }
   return bots.map((bot) => {
     const realizedIdr = realized.get(bot.id) ?? 0;
     const pos = posByBot.get(bot.id);
@@ -469,17 +486,25 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
     if (pos) {
       const price = prices.get(bot.pair)?.price ?? null;
       if (price !== null && fx) {
-        pnlIdr = realizedIdr + (price * fx.rate - pos.entry_price) * pos.quantity;
+        const currentIdr = price * fx.rate;
+        pnlIdr = realizedIdr + (pos.side === 'SHORT' ? pos.entry_price - currentIdr : currentIdr - pos.entry_price) * pos.quantity;
       } else {
         pnlRealtime = false;
       }
     }
     const rounded = Math.round(pnlIdr);
+    const currentPrice = prices.get(bot.pair)?.price ?? null;
+    const history = histories.get(bot.id) ?? [];
     return {
       ...bot,
       pnlIdr: rounded,
+      // Saldo realtime bot = modal + P&L berjalan (terealisasi +
+      // belum terealisasi posisi terbuka pada harga kini).
+      balanceRealtimeIdr: bot.capitalIdr + rounded,
       pnlPct: bot.capitalIdr > 0 ? round2((rounded / bot.capitalIdr) * 100) : 0,
       pnlRealtime,
+      positionDirection: pos ? (pos.side === 'SHORT' ? 'short' as const : 'long' as const) : null,
+      marketIndicators: currentPrice !== null ? computeIndicators([...history, currentPrice]) : computeIndicators(history),
     };
   });
 }
@@ -544,8 +569,8 @@ const toTx = (r: TxRow) => ({
   createdAt: r.created_at,
 });
 
-// P&L terealisasi = SELL + STOP_LOSS (BUY bukan profit/rugi).
-const isClosed = (side: string): boolean => side === 'SELL' || side === 'STOP_LOSS';
+// P&L terealisasi = penutupan long/short (BUY/SHORT membuka posisi).
+const isClosed = (side: string): boolean => ['SELL', 'STOP_LOSS', 'COVER', 'COVER_STOP_LOSS'].includes(side);
 
 function allTransactions(userId: number): TxRow[] {
   return db
@@ -566,6 +591,8 @@ const jakartaParts = (d: Date) => {
     month: shifted.getUTCMonth(),
     date: shifted.getUTCDate(),
     day: shifted.getUTCDay(),
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
   };
 };
 const localDateKey = (d: Date): string => {
@@ -585,6 +612,85 @@ function profitOn(txs: TxRow[], dateKey: string): number {
 }
 
 const DAY_LABELS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+
+/**
+ * Deret profit terealisasi per jam untuk 24 jam terakhir (bergulir,
+ * Asia/Jakarta): 24 bucket, bucket terakhir = jam berjalan saat ini
+ * (parsial sampai sekarang), bucket pertama mulai 23 jam sebelumnya.
+ * Hanya transaksi tertutup (SELL/STOP_LOSS); BUY bukan profit/rugi.
+ * Label jam awal bucket format "HH.00" waktu Jakarta.
+ */
+export function performance24hSeries(
+  txs: Pick<TxRow, 'side' | 'amount_idr' | 'created_at'>[],
+  now: Date = new Date(),
+): { label: string; valueIdr: number; startAt: string }[] {
+  const HOUR_MS = 3_600_000;
+  // Awal jam berjalan menurut Jakarta: geser +7 jam, floor ke jam,
+  // lalu geser balik ke instan UTC.
+  const currentHourStartMs =
+    Math.floor((now.getTime() + JAKARTA_OFFSET_MS) / HOUR_MS) * HOUR_MS -
+    JAKARTA_OFFSET_MS;
+  const firstStartMs = currentHourStartMs - 23 * HOUR_MS;
+  const series = Array.from({ length: 24 }, (_, i) => {
+    const start = new Date(firstStartMs + i * HOUR_MS);
+    return {
+      label: `${String(jakartaParts(start).hour).padStart(2, '0')}.00`,
+      valueIdr: 0,
+      startAt: start.toISOString(),
+    };
+  });
+  for (const t of txs) {
+    if (!isClosed(t.side)) continue;
+    const at = new Date(t.created_at).getTime();
+    if (!Number.isFinite(at) || at < firstStartMs || at > now.getTime()) continue;
+    const idx = Math.min(23, Math.floor((at - firstStartMs) / HOUR_MS));
+    series[idx].valueIdr += t.amount_idr;
+  }
+  return series;
+}
+/**
+ * Deret 24 jam per bot (satu garis per bot di beranda): nilai per jam
+ * sejajar bucket `performance24hSeries`, dari transaksi tertutup bot
+ * itu sendiri. Bot tanpa transaksi dalam jendela = garis nol.
+ * Transaksi tertutup milik bot yang sudah dihapus (bot_id NULL / bot
+ * tak ada lagi) dikumpulkan sebagai "Lainnya" hanya bila ada, supaya
+ * jumlah semua garis tetap sama dengan total akun.
+ */
+export function performance24hByBot(
+  txs: Pick<TxRow, 'side' | 'amount_idr' | 'created_at' | 'bot_id'>[],
+  bots: { id: number; pair: string; strategy: string }[],
+  now: Date = new Date(),
+): {
+  botId: number | null;
+  pair: string;
+  strategy: string | null;
+  totalIdr: number;
+  valuesIdr: number[];
+}[] {
+  const known = new Set(bots.map((b) => b.id));
+  const entries = bots.map((b) => ({
+    botId: b.id as number | null,
+    pair: b.pair,
+    strategy: b.strategy as string | null,
+    txs: txs.filter((t) => t.bot_id === b.id),
+  }));
+  const orphanTxs = txs.filter((t) => t.bot_id === null || !known.has(t.bot_id));
+  // "Lainnya" hanya tampil bila benar-benar ada profit/rugi terealisasi
+  // dalam jendela 24 jam, bukan garis nol tambahan yang membingungkan.
+  if (performance24hSeries(orphanTxs, now).some((pt) => pt.valueIdr !== 0)) {
+    entries.push({ botId: null, pair: 'Lainnya', strategy: null, txs: orphanTxs });
+  }
+  return entries.map((e) => {
+    const valuesIdr = performance24hSeries(e.txs, now).map((pt) => pt.valueIdr);
+    return {
+      botId: e.botId,
+      pair: e.pair,
+      strategy: e.strategy,
+      totalIdr: valuesIdr.reduce((sum, v) => sum + v, 0),
+      valuesIdr,
+    };
+  });
+}
 const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
 /** Deret profit per bucket mundur dari hari ini (bucket terakhir = hari ini). */
@@ -719,9 +825,15 @@ function parseAuditEvent(row: AuditRow, botById: Map<number, Bot>) {
     else if (typeof parsed.status === 'string') detail = `Status: ${parsed.status}`;
     else if (pair) detail = pair;
   }
+  const directionLabel =
+    parsed?.direction === 'short' && parsed?.intent === 'open' ? 'Sell · Short paper'
+    : parsed?.direction === 'short' && parsed?.intent === 'close' ? 'Buy · Tutup Short'
+    : parsed?.direction === 'long' && parsed?.intent === 'open' ? 'Buy · Long'
+    : parsed?.direction === 'long' && parsed?.intent === 'close' ? 'Sell · Tutup Long'
+    : null;
   return {
     id: row.id, botId, pair, action,
-    label: ACTIVITY_LABELS[action] ?? action,
+    label: directionLabel ?? ACTIVITY_LABELS[action] ?? action,
     detail,
     price: typeof parsed?.price === 'number' ? parsed.price : null,
     createdAt: row.created_at,
@@ -942,7 +1054,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         return a.length === b.length && timingSafeEqual(a, b);
       });
     if (!secretOk) throw new HttpError(401, 'Secret cron tidak valid.');
-    const summary = await runEngineTick(db, { bucketMs: 60_000 });
+    const summary = await runEngineTick(db, { bucketMs: 5_000 });
     audit('engine.tick', { source: 'cron', ...summary });
     return sendJson(res, 200, summary);
   }
@@ -969,12 +1081,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
 
   // POST /api/engine/tick — pemicu tick saat dashboard dibuka,
-  // di-throttle server agar tidak spam (default min 60 detik).
+  // di-throttle server agar tidak spam (default min 5 detik).
   if (method === 'POST' && path === '/api/engine/tick') {
     await readJsonBody(req);
     const minIntervalMs = Math.max(
-      5_000,
-      Number(process.env.TUYUL_TICK_MIN_INTERVAL_MS) || 60_000,
+      1_000,
+      Number(process.env.TUYUL_TICK_MIN_INTERVAL_MS) || 5_000,
     );
     const last = Number(getSetting(account.id, 'lastEngineTickAt')) || 0;
     const now = Date.now();
@@ -1013,10 +1125,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       id: t.id,
       text:
         t.side === 'BUY'
-          ? `Beli ${t.pair}`
-          : t.side === 'SELL'
-            ? `Jual ${t.pair}`
-            : `Stop loss ${t.pair}`,
+          ? `Beli (Long) ${t.pair}`
+          : t.side === 'SHORT'
+            ? `Sell (Short paper) ${t.pair}`
+            : t.side === 'COVER'
+              ? `Tutup Short ${t.pair}`
+              : t.side === 'SELL'
+                ? `Jual (Tutup Long) ${t.pair}`
+                : `Stop loss ${t.pair}`,
       detail:
         t.bot_id && botStrategy.has(t.bot_id)
           ? `Bot ${t.pair} • ${botStrategy.get(t.bot_id)}`
@@ -1042,13 +1158,36 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       winRate: s.winRate,
       totalTrades: s.totalTrades,
       activeBots: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped).length,
-      performance: profitSeries(txs, 7, 1, (start) => DAY_LABELS[jakartaParts(start).day]),
+      // Beranda: performa 1 hari = profit terealisasi per jam,
+      // 24 jam terakhir bergulir (Asia/Jakarta) + ringkasannya.
+      ...(() => {
+        const perfNow = new Date();
+        const performance = performance24hSeries(txs, perfNow);
+        const totalIdr = performance.reduce((sum, pt) => sum + pt.valueIdr, 0);
+        const best = performance.reduce((a, b) => (b.valueIdr > a.valueIdr ? b : a));
+        const worst = performance.reduce((a, b) => (b.valueIdr < a.valueIdr ? b : a));
+        return {
+          performance,
+          performance24h: {
+            totalIdr,
+            // Basis persen sama dengan profit hari ini: modal disetor.
+            totalPct:
+              equity.contributedIdr > 0
+                ? round2((totalIdr / equity.contributedIdr) * 100)
+                : 0,
+            best: { label: best.label, valueIdr: best.valueIdr },
+            worst: { label: worst.label, valueIdr: worst.valueIdr },
+            currentHourLabel: performance[performance.length - 1].label,
+            bots: performance24hByBot(txs, bots, perfNow),
+          },
+        };
+      })(),
       bots,
       activity,
     });
   }
 
-  // GET /api/transactions?filter=all|buy|sell|stop_loss|profit|loss
+  // GET /api/transactions?filter=all|buy|sell|stop_loss|profit|loss&asset=BTC/USDT
   if (method === 'GET' && path === '/api/transactions') {
     const filter = url.searchParams.get('filter') ?? 'all';
     if (!['all', 'buy', 'sell', 'stop_loss', 'profit', 'loss'].includes(filter)) {
@@ -1057,11 +1196,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const user = getUser(account.id);
     const txs = allTransactions(account.id);
     const s = stats(txs, user.balance_idr);
-    const items = txs.filter((t) => {
+    const asset = (url.searchParams.get('asset') ?? '').trim().toUpperCase();
+    const assets = [...new Set(txs.map((t) => t.pair))].sort((a, b) => a.localeCompare(b));
+    const items = txs.filter((t) => !asset || asset === 'ALL' || t.pair.toUpperCase() === asset).filter((t) => {
       switch (filter) {
-        case 'buy': return t.side === 'BUY';
-        case 'sell': return t.side === 'SELL';
-        case 'stop_loss': return t.side === 'STOP_LOSS';
+        case 'buy': return t.side === 'BUY' || t.side === 'COVER' || t.side === 'COVER_STOP_LOSS';
+        case 'sell': return t.side === 'SELL' || t.side === 'SHORT';
+        case 'stop_loss': return t.side === 'STOP_LOSS' || t.side === 'COVER_STOP_LOSS';
         case 'profit': return isClosed(t.side) && t.amount_idr > 0;
         case 'loss': return isClosed(t.side) && t.amount_idr < 0;
         default: return true;
@@ -1073,14 +1214,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         count: txs.length,
         profitCount: s.profitCount,
         lossCount: s.lossCount,
-        buyCount: txs.filter((t) => t.side === 'BUY').length,
-        sellCount: txs.filter((t) => t.side === 'SELL').length,
-        stopLossCount: txs.filter((t) => t.side === 'STOP_LOSS').length,
+        buyCount: txs.filter((t) => t.side === 'BUY' || t.side === 'COVER' || t.side === 'COVER_STOP_LOSS').length,
+        sellCount: txs.filter((t) => t.side === 'SELL' || t.side === 'SHORT').length,
+        stopLossCount: txs.filter((t) => t.side === 'STOP_LOSS' || t.side === 'COVER_STOP_LOSS').length,
         openCount: (db.prepare(
           `SELECT COUNT(*) AS c FROM positions p JOIN bots b ON b.id = p.bot_id
            WHERE b.user_id = ? AND p.status = 'open' AND p.quantity > 0`,
         ).get(account.id) as { c: number }).c,
       },
+      assets,
       items: items.map(toTx),
     });
   }

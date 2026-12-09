@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { DashboardData, TestnetBalance } from "../types";
 import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
-import { BotCard, ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
+import { BotCard, ErrorBox, Loading, Performance24Chart, useLivePolling, useLoad } from "../components/ui";
 import { CloseIcon, EyeIcon, PieIcon, PlusIcon, RefreshIcon, RobotIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { BotActionChart } from "../components/BotActionChart";
 import { ModeStrip, useTradeMode } from "../components/trade-mode";
@@ -25,7 +25,7 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
     api.get("/api/testnet-balance"),
   );
   // Saldo testnet asli diperbarui berkala tanpa refresh manual.
-  useLivePolling(reload, 15_000);
+  useLivePolling(reload, 5_000);
   // Default terlipat dikendalikan Dashboard (tombol teks di bawah Top Up).
   // Pilihan aset dari modal mata: null = belum memilih, perilaku default
   // (8 teratas + lihat semua). Array = hanya aset terpilih yang tampil.
@@ -330,7 +330,7 @@ export default function Dashboard({
     api.get("/api/dashboard"),
   );
   // Ekuitas, profit, P&L bot mengikuti pergerakan realtime.
-  useLivePolling(reload, 5_000);
+  useLivePolling(reload, 1_000);
   const [showTopup, setShowTopup] = useState(false);
   // Daftar Saldo Testnet default terlipat; polling tidak mereset keadaan ini.
   const [testnetOpen, setTestnetOpen] = useState(false);
@@ -466,9 +466,9 @@ export default function Dashboard({
       </section>
 
       <section>
-        <h2 className="section-title">Performa 7 Hari</h2>
+        <h2 className="section-title">Performa 1 Hari (24 Jam)</h2>
         <div className="card chart-card">
-          <LineChart series={data.performance} height={108} />
+          <Performance24Chart series={data.performance} summary={data.performance24h} />
         </div>
       </section>
 
