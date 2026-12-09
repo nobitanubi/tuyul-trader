@@ -26,6 +26,9 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
   const storageKey = `tuyul:testnet-assets:${accountKey}`;
   const [showAll, setShowAll] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Urutan modal dibekukan saat dibuka: aset terpilih di atas, lalu sisanya.
+  // Membeku supaya baris tidak melompat saat centang diubah/dipolling.
+  const [pickerOrder, setPickerOrder] = useState<string[]>([]);
   const [assetSearch, setAssetSearch] = useState("");
   const [selectedAssets, setSelectedAssets] = useState<string[] | null>(() => {
     try {
@@ -57,9 +60,23 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
   const checkedAssets =
     selectedAssets ?? balances.slice(0, 8).map((b) => b.asset);
   const search = assetSearch.trim().toUpperCase();
+  const orderedBalances = [
+    ...pickerOrder
+      .map((asset) => balances.find((b) => b.asset === asset))
+      .filter((b): b is (typeof balances)[number] => Boolean(b)),
+    ...balances.filter((b) => !pickerOrder.includes(b.asset)),
+  ];
   const pickerBalances = search
-    ? balances.filter((b) => b.asset.toUpperCase().includes(search))
-    : balances;
+    ? orderedBalances.filter((b) => b.asset.toUpperCase().includes(search))
+    : orderedBalances;
+  function openPicker() {
+    const checked = new Set(checkedAssets);
+    setPickerOrder([
+      ...balances.filter((b) => checked.has(b.asset)).map((b) => b.asset),
+      ...balances.filter((b) => !checked.has(b.asset)).map((b) => b.asset),
+    ]);
+    setPickerOpen(true);
+  }
   function toggleAsset(asset: string) {
     setSelectedAssets(
       checkedAssets.includes(asset)
@@ -88,6 +105,7 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
           <span className="badge badge-purple">Binance Testnet</span>{" "}
           <span className="muted small">{summary}</span>
         </h2>
+        {open && (
         <div className="testnet-icon-actions">
           <button
             type="button"
@@ -95,7 +113,7 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
             aria-label="Pilih aset yang ditampilkan"
             aria-haspopup="dialog"
             title="Pilih aset yang ditampilkan"
-            onClick={() => setPickerOpen(true)}
+            onClick={openPicker}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
               <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
@@ -116,6 +134,7 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
             </svg>
           </button>
         </div>
+        )}
       </div>
       {pickerOpen && (
         <div
@@ -382,7 +401,7 @@ export default function Dashboard({
               aria-expanded={testnetOpen}
               onClick={() => setTestnetOpen((v) => !v)}
             >
-              {testnetOpen ? "Sembunyikan" : "Tampilkan"}
+              {testnetOpen ? "Sembunyikan aset" : "Tampilkan aset"}
             </button>
           </div>
         </div>

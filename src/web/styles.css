@@ -233,6 +233,11 @@ section > .section-head { margin-bottom: 12px; }
   box-shadow: 0 10px 26px rgba(225,29,72,.4);
 }
 .link-btn { background: none; border: none; color: var(--mint); font-weight: 400; padding: 4px; }
+.link-button {
+  background: none; border: none; box-shadow: none;
+  color: var(--purple-soft); font-weight: 400; font-size: .9rem;
+  padding: 2px 0; cursor: pointer;
+}
 
 .chip-row { display: flex; gap: 10px; flex-wrap: wrap; }
 .chip-row.scroll-x { flex-wrap: nowrap; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: none; }
