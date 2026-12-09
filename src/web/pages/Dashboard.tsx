@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { DashboardData, Health, TestnetBalance } from "../types";
 import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
@@ -13,18 +13,60 @@ const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
  * testnet tidak memblokir dashboard; saat gagal hanya pesan yang
  * ditampilkan, tidak ada angka.
  */
-function TestnetBalanceSection({ open }: { open: boolean }) {
+function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey: string }) {
   const { data, error, loading, reload } = useLoad<TestnetBalance>(() =>
     api.get("/api/testnet-balance"),
   );
   // Saldo testnet asli diperbarui berkala tanpa refresh manual.
   useLivePolling(reload, 15_000);
   // Default terlipat dikendalikan Dashboard (tombol teks di bawah Top Up).
-  // Keadaan mata state lokal komponen, jadi polling tidak meresetnya.
+  // Pilihan aset dari modal mata: null = belum memilih, perilaku default
+  // (8 teratas + lihat semua). Array = hanya aset terpilih yang tampil.
+  // Tersimpan per akun di localStorage; polling tidak mereset pilihan/modal.
+  const storageKey = `tuyul:testnet-assets:${accountKey}`;
   const [showAll, setShowAll] = useState(false);
-  const [showAssets, setShowAssets] = useState(true);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [assetSearch, setAssetSearch] = useState("");
+  const [selectedAssets, setSelectedAssets] = useState<string[] | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (!raw) return null;
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((a): a is string => typeof a === "string")
+        : null;
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    try {
+      if (selectedAssets === null) window.localStorage.removeItem(storageKey);
+      else window.localStorage.setItem(storageKey, JSON.stringify(selectedAssets));
+    } catch {
+      // localStorage tidak tersedia: pilihan tetap berlaku selama sesi ini.
+    }
+  }, [selectedAssets, storageKey]);
   const balances = data?.balances ?? [];
-  const shownBalances = showAll ? balances : balances.slice(0, 8);
+  const visibleBalances =
+    selectedAssets === null
+      ? balances
+      : balances.filter((b) => selectedAssets.includes(b.asset));
+  const shownBalances = showAll ? visibleBalances : visibleBalances.slice(0, 8);
+  // Centang awal modal mengikuti yang sedang tampil di kartu.
+  const checkedAssets =
+    selectedAssets ?? balances.slice(0, 8).map((b) => b.asset);
+  const search = assetSearch.trim().toUpperCase();
+  const pickerBalances = search
+    ? balances.filter((b) => b.asset.toUpperCase().includes(search))
+    : balances;
+  function toggleAsset(asset: string) {
+    setSelectedAssets(
+      checkedAssets.includes(asset)
+        ? checkedAssets.filter((a) => a !== asset)
+        : [...checkedAssets, asset],
+    );
+  }
   const summary =
     loading && !data
       ? "Memuat…"
@@ -50,15 +92,14 @@ function TestnetBalanceSection({ open }: { open: boolean }) {
           <button
             type="button"
             className="icon-action"
-            aria-label={showAssets ? "Sembunyikan saldo aset" : "Tampilkan saldo aset"}
-            aria-pressed={!showAssets}
-            title={showAssets ? "Sembunyikan saldo aset" : "Tampilkan saldo aset"}
-            onClick={() => setShowAssets((v) => !v)}
+            aria-label="Pilih aset yang ditampilkan"
+            aria-haspopup="dialog"
+            title="Pilih aset yang ditampilkan"
+            onClick={() => setPickerOpen(true)}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
               <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
               <circle cx="12" cy="12" r="3" />
-              {!showAssets && <path d="M4 4l16 16" />}
             </svg>
           </button>
           <button
@@ -76,6 +117,102 @@ function TestnetBalanceSection({ open }: { open: boolean }) {
           </button>
         </div>
       </div>
+      {pickerOpen && (
+        <div
+          className="asset-modal-backdrop"
+          role="presentation"
+          onClick={() => setPickerOpen(false)}
+        >
+          <div
+            className="asset-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pilih aset yang ditampilkan"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="section-head">
+              <h2 className="asset-modal-title">Pilih Aset</h2>
+              <button
+                type="button"
+                className="icon-action"
+                aria-label="Tutup pilihan aset"
+                title="Tutup"
+                onClick={() => setPickerOpen(false)}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 5l14 14M19 5L5 19" />
+                </svg>
+              </button>
+            </div>
+            <p className="muted small">
+              Centang aset yang ingin ditampilkan di dashboard.{" "}
+              {checkedAssets.length} dari {balances.length} aset dipilih.
+            </p>
+            <label className="field asset-search">
+              <span>Cari aset</span>
+              <input
+                type="search"
+                value={assetSearch}
+                placeholder="mis. BTC"
+                onChange={(e) => setAssetSearch(e.target.value)}
+              />
+            </label>
+            <div className="asset-modal-actions">
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => setSelectedAssets(balances.map((b) => b.asset))}
+              >
+                Tampilkan semua
+              </button>
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => setSelectedAssets([])}
+              >
+                Sembunyikan semua
+              </button>
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => setSelectedAssets(null)}
+              >
+                Default
+              </button>
+            </div>
+            {balances.length === 0 ? (
+              <p className="muted small">
+                Belum ada aset testnet yang bisa dipilih.
+              </p>
+            ) : pickerBalances.length === 0 ? (
+              <p className="muted small">Tidak ada aset yang cocok dengan pencarian.</p>
+            ) : (
+              <ul className="asset-picker-list">
+                {pickerBalances.map((b) => (
+                  <li key={b.asset}>
+                    <label className="asset-picker-row">
+                      <input
+                        type="checkbox"
+                        checked={checkedAssets.includes(b.asset)}
+                        onChange={() => toggleAsset(b.asset)}
+                      />
+                      <span className="balance-asset">{b.asset}</span>
+                      <span className="muted small">{assetAmount(b.total)}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary btn-block"
+              onClick={() => setPickerOpen(false)}
+            >
+              Selesai
+            </button>
+          </div>
+        </div>
+      )}
       {open && (
         <>
           <p className="muted small testnet-note">
@@ -109,25 +246,27 @@ function TestnetBalanceSection({ open }: { open: boolean }) {
             <p className="muted small">
               Tidak ada saldo aset di akun testnet.
             </p>
+          ) : visibleBalances.length === 0 ? (
+            <p className="muted small">
+              Tidak ada aset yang dipilih untuk ditampilkan. Ketuk ikon mata
+              untuk memilih aset.
+            </p>
           ) : (
             <ul className="balance-grid">
               {shownBalances.map((b) => (
                 <li key={b.asset} className="balance-row">
                   <span className="balance-asset">{b.asset}</span>
-                  <span className="balance-amount">
-                    {showAssets ? assetAmount(b.total) : "••••"}
-                  </span>
+                  <span className="balance-amount">{assetAmount(b.total)}</span>
                   <span className="muted small balance-detail">
-                    Bebas {showAssets ? assetAmount(b.free) : "••••"} · Terkunci{" "}
-                    {showAssets ? assetAmount(b.locked) : "••••"}
+                    Bebas {assetAmount(b.free)} · Terkunci {assetAmount(b.locked)}
                   </span>
                 </li>
               ))}
             </ul>
           )}
-          {balances.length > 8 && (
+          {visibleBalances.length > 8 && (
             <button type="button" className="link-button" onClick={() => setShowAll(!showAll)}>
-              {showAll ? "Tampilkan lebih sedikit" : `Lihat semua ${balances.length} aset`}
+              {showAll ? "Tampilkan lebih sedikit" : `Lihat semua ${visibleBalances.length} aset`}
             </button>
           )}
           <p className="muted small">
@@ -276,7 +415,7 @@ export default function Dashboard({
             </button>
           </div>
         )}
-        <TestnetBalanceSection open={testnetOpen} />
+        <TestnetBalanceSection open={testnetOpen} accountKey={displayName} />
       </section>
 
       {notice && <p className="notice ok" role="status">{notice}</p>}
