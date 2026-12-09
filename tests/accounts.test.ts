@@ -239,6 +239,10 @@ describe('daftar akun multi-pengguna', () => {
     assert.deepEqual(bobBots.body.bots, []);
     for (const attempt of [
       () => post(`/api/bots/${aliceBotId}/toggle`, {}, bobCookie),
+      () => post(`/api/bots/${aliceBotId}/pause`, {}, bobCookie),
+      () => post(`/api/bots/${aliceBotId}/resume`, {}, bobCookie),
+      () => post(`/api/bots/${aliceBotId}/emergency-stop`, {}, bobCookie),
+      () => post(`/api/bots/${aliceBotId}/reactivate`, {}, bobCookie),
       () => patch(`/api/bots/${aliceBotId}`, { capitalIdr: 2_000_000 }, bobCookie),
       () => api(`/api/bots/${aliceBotId}`, { method: 'DELETE', cookie: bobCookie }),
     ]) {
@@ -293,7 +297,7 @@ describe('daftar akun multi-pengguna', () => {
     assert.equal(aliceStatus.body.configured, true);
   });
 
-  it('akun legacy nobi login username + data seed tetap miliknya', async () => {
+  it('akun legacy nobi login username + bersih tanpa dummy', async () => {
     const login = await post('/api/auth/login', {
       username: 'NOBI',
       password: LEGACY_PASSWORD,
@@ -302,11 +306,13 @@ describe('daftar akun multi-pengguna', () => {
     assert.equal(login.body.username, 'nobi');
     const nobiCookie = cookiePair(login.setCookie);
     const dashboard = await api('/api/dashboard', { cookie: nobiCookie });
-    assert.equal(dashboard.body.user.balanceIdr, 25_420_000);
-    assert.equal(dashboard.body.bots.length, 3);
+    assert.equal(dashboard.body.user.balanceIdr, 10_000_000);
+    assert.equal(dashboard.body.bots.length, 0);
+    assert.equal(dashboard.body.totalProfitIdr, 0);
+    assert.equal(dashboard.body.winRate, 0);
     assert.ok(!dashboard.body.bots.some((b: any) => b.id === aliceBotId));
     const txs = await api('/api/transactions?filter=all', { cookie: nobiCookie });
-    assert.equal(txs.body.items.length, 6);
+    assert.equal(txs.body.items.length, 0);
     const aliceTxs = await api('/api/transactions?filter=all', { cookie: aliceCookie });
     assert.deepEqual(aliceTxs.body.items, []);
   });
@@ -401,7 +407,7 @@ describe('migrasi state lama -> akun nobi', () => {
       const bots = target
         .prepare('SELECT COUNT(*) AS c FROM bots WHERE user_id = 7')
         .get() as { c: number };
-      assert.equal(bots.c, 3);
+      assert.equal(bots.c, 0, 'dummy lama dibersihkan');
       const kill = target
         .prepare("SELECT value FROM settings WHERE user_id = 7 AND key = 'killSwitch'")
         .get() as { value: string };
@@ -423,7 +429,7 @@ describe('migrasi state lama -> akun nobi', () => {
       .prepare('SELECT username, balance_idr FROM users ORDER BY id LIMIT 1')
       .get() as { username: string; balance_idr: number };
     assert.equal(user.username, 'nobi');
-    assert.equal(user.balance_idr, 25_420_000);
+    assert.equal(user.balance_idr, 10_000_000);
     db.close();
   });
 });

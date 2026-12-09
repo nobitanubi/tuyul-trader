@@ -162,62 +162,106 @@ export function RobotIcon({ className }: { className?: string }) {
 export function BotCard({
   bot,
   onToggle,
+  onEmergencyStop,
+  onReactivate,
   busy,
   compact = false,
   children,
 }: {
   bot: Bot;
   onToggle: (bot: Bot) => void;
+  onEmergencyStop: (bot: Bot) => void;
+  onReactivate: (bot: Bot) => void;
   busy?: boolean;
   /** Varian ringkas Dashboard ala konsep; default detail halaman Bot. */
   compact?: boolean;
   children?: React.ReactNode;
 }) {
-  const active = bot.status === "aktif";
+  const stopped = Boolean(bot.emergencyStopped);
+  const active = bot.status === "aktif" && !stopped;
   const strategy = strategyLabel[bot.strategy] ?? bot.strategy;
+  const statusText = stopped ? "Stop Darurat" : active ? "Aktif" : "Jeda";
+  const actions = (
+    <div className="bot-card-actions">
+      {stopped ? (
+        <button
+          type="button"
+          className="btn btn-primary btn-bot-action"
+          disabled={busy}
+          onClick={() => onReactivate(bot)}
+        >
+          Aktifkan lagi
+        </button>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="btn btn-outline btn-bot-action"
+            disabled={busy}
+            onClick={() => onToggle(bot)}
+          >
+            {active ? "Pause" : "Lanjut"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger btn-bot-action"
+            disabled={busy}
+            onClick={() => onEmergencyStop(bot)}
+          >
+            Stop Darurat
+          </button>
+        </>
+      )}
+    </div>
+  );
   if (compact) {
     return (
       <article className="bot-row">
-        <div className="bot-info">
-          <div className="bot-title">
-            <strong>{bot.pair}</strong>
-            <span className="badge badge-strategy">{strategy}</span>
+        <div className="bot-row-main">
+          <div className="bot-info">
+            <div className="bot-title">
+              <strong>{bot.pair}</strong>
+              <span className="badge badge-strategy">{strategy}</span>
+              {stopped && <span className="badge badge-red">Stop Darurat</span>}
+            </div>
+            <p className="bot-meta">
+              Strategi: <strong>{strategy}</strong>
+            </p>
+            <p className="bot-meta">
+              Modal: <strong>{rpCompact(bot.capitalIdr)}</strong>
+            </p>
           </div>
-          <p className="bot-meta">
-            Strategi: <strong>{strategy}</strong>
-          </p>
-          <p className="bot-meta">
-            Modal: <strong>{rpCompact(bot.capitalIdr)}</strong>
-          </p>
+          <div className="bot-side">
+            <span className={stopped ? "neg bot-status" : active ? "pos bot-status" : "muted bot-status"}>
+              {statusText}
+            </span>
+            <Toggle
+              checked={active}
+              disabled={busy || stopped}
+              label={`${active ? "Jeda" : "Aktifkan"} bot ${bot.pair}`}
+              onChange={() => onToggle(bot)}
+            />
+          </div>
         </div>
-        <div className="bot-side">
-          <span className={active ? "pos bot-status" : "muted bot-status"}>
-            {active ? "Aktif" : "Jeda"}
-          </span>
-          <Toggle
-            checked={active}
-            disabled={busy}
-            label={`${active ? "Jeda" : "Aktifkan"} bot ${bot.pair}`}
-            onChange={() => onToggle(bot)}
-          />
-        </div>
+        {actions}
       </article>
     );
   }
   return (
-    <article className={`bot-card ${active ? "active" : ""}`}>
+    <article className={`bot-card ${active ? "active" : ""} ${stopped ? "emergency-stopped" : ""}`}>
       <div className="bot-head">
         <div className="bot-title">
           <strong>{bot.pair}</strong>
           <span className="badge badge-strategy">{strategy}</span>
+          {stopped && <span className="badge badge-red">Stop Darurat</span>}
         </div>
         <div className="bot-head-right">
-          <span className={active ? "pos bot-status" : "muted bot-status"}>
-            {active ? "Aktif" : "Jeda"}
+          <span className={stopped ? "neg bot-status" : active ? "pos bot-status" : "muted bot-status"}>
+            {statusText}
           </span>
           <Toggle
             checked={active}
-            disabled={busy}
+            disabled={busy || stopped}
             label={`${active ? "Jeda" : "Aktifkan"} bot ${bot.pair}`}
             onChange={() => onToggle(bot)}
           />
@@ -252,6 +296,7 @@ export function BotCard({
           </div>
         </div>
       </div>
+      {actions}
       {children}
     </article>
   );

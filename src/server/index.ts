@@ -52,7 +52,7 @@ import {
   serializeDb,
   supabaseConfig,
 } from './store.js';
-import { ensureEngineTable, runEngineTick } from './engine.js';
+import { ensureBotEmergencyStopColumn, ensureEngineTable, runEngineTick } from './engine.js';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -103,6 +103,7 @@ function createSchema(): void {
     capital_idr INTEGER NOT NULL CHECK (capital_idr > 0),
     risk        TEXT    NOT NULL CHECK (risk IN ('rendah','sedang','tinggi')),
     status      TEXT    NOT NULL DEFAULT 'aktif' CHECK (status IN ('aktif','jeda')),
+    emergency_stopped INTEGER NOT NULL DEFAULT 0,
     pnl_idr     INTEGER NOT NULL DEFAULT 0,
     pnl_pct     REAL    NOT NULL DEFAULT 0,
     win_rate    REAL    NOT NULL DEFAULT 0,
@@ -237,57 +238,48 @@ function readSettings(userId: number): Settings {
 function seedIfEmpty(): void {
   const row = db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number };
   if (row.c > 0) return;
+  // Akun awal nobi saja: modal simulasi (paper) Rp10.000.000, TANPA
+  // bot/transaksi/angka contoh. Statistik mulai 0 dari trade nyata.
+  db.prepare(
+    'INSERT INTO users (name, username, tier, balance_idr, created_at) VALUES (?, ?, ?, ?, ?)',
+  ).run('nobi', 'nobi', 'Premium', 10_000_000, nowIso());
+}
 
-  const now = new Date();
-  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const elapsed = now.getTime() - startOfDay.getTime();
-  // Hari ini: pecahan dari waktu yang sudah lewat hari ini (selalu lampau, selalu hari ini).
-  const todayAt = (frac: number): string =>
-    new Date(startOfDay.getTime() + Math.max(60_000, elapsed * frac)).toISOString();
-  // Kemarin: jam tetap waktu lokal.
-  const yesterdayAt = (hour: number, minute = 0): string =>
-    new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, hour, minute).toISOString();
-
+/**
+ * Bersihkan dummy lama akun nobi SATU KALI (idempoten via penanda
+ * settings dummyCleanedV1): hapus bot/transaksi/posisi/order/engine
+ * state milik nobi dan reset modal simulasi ke Rp10.000.000.
+ * Akun, username, hash kata sandi, sesi, settings lain, kill switch,
+ * dan kredensial testnet terenkripsi TIDAK disentuh. Setelah penanda
+ * terpasang, data nyata nobi tidak pernah dihapus migrasi ini lagi.
+ */
+function cleanLegacyDummy(): void {
+  const legacy = legacyAccount(db);
+  if (!legacy) return;
+  const marker = db
+    .prepare("SELECT value FROM settings WHERE user_id = ? AND key = 'dummyCleanedV1'")
+    .get(legacy.id) as { value: string } | undefined;
+  if (marker?.value === 'true') return;
   db.exec('BEGIN');
   try {
-    const user = db
-      .prepare(
-        'INSERT INTO users (name, username, tier, balance_idr, created_at) VALUES (?, ?, ?, ?, ?)',
-      )
-      .run('nobi', 'nobi', 'Premium', 25_420_000, nowIso());
-    const userId = Number(user.lastInsertRowid);
-
-    const insertBot = db.prepare(
-      `INSERT INTO bots (user_id, pair, strategy, capital_idr, risk, status, pnl_idr, pnl_pct, win_rate, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const btcBot = Number(
-      insertBot.run(userId, 'BTC/USDT', 'scalping', 5_000_000, 'rendah', 'aktif', 412_500, 8.25, 68, nowIso(), nowIso())
-        .lastInsertRowid,
-    );
-    const ethBot = Number(
-      insertBot.run(userId, 'ETH/USDT', 'dca', 3_000_000, 'sedang', 'aktif', 186_000, 6.2, 61, nowIso(), nowIso())
-        .lastInsertRowid,
-    );
-    const solBot = Number(
-      insertBot.run(userId, 'SOL/USDT', 'grid', 2_000_000, 'tinggi', 'jeda', -74_000, -3.7, 47, nowIso(), nowIso())
-        .lastInsertRowid,
-    );
-
-    // amount_idr: SELL/STOP_LOSS = P&L terealisasi (+ untung / - rugi);
-    // BUY = dana keluar (negatif). Filter profit/loss mengecualikan BUY.
-    const insertTx = db.prepare(
-      `INSERT INTO transactions (user_id, bot_id, pair, side, amount_idr, price_idr, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    );
-    insertTx.run(userId, ethBot, 'ETH/USDT', 'SELL', 340_000, 55_120_000, todayAt(0.75));
-    insertTx.run(userId, btcBot, 'BTC/USDT', 'BUY', -1_250_000, 1_548_000_000, todayAt(0.5));
-    insertTx.run(userId, solBot, 'SOL/USDT', 'SELL', 215_000, 3_425_000, todayAt(0.25));
-    insertTx.run(userId, ethBot, 'ETH/USDT', 'BUY', -900_000, 53_800_000, yesterdayAt(16, 40));
-    insertTx.run(userId, null, 'XRP/USDT', 'STOP_LOSS', -120_000, 37_600, yesterdayAt(13, 15));
-    insertTx.run(userId, null, 'BNB/USDT', 'SELL', 98_000, 11_120_000, yesterdayAt(9, 30));
-
-    audit('seed', { note: 'Seed demo/paper: user nobi, 3 bot, 6 transaksi contoh' }, userId);
+    const botIds = (
+      db.prepare('SELECT id FROM bots WHERE user_id = ?').all(legacy.id) as { id: number }[]
+    ).map((b) => b.id);
+    for (const botId of botIds) {
+      db.prepare('DELETE FROM positions WHERE bot_id = ?').run(botId);
+      db.prepare('DELETE FROM orders WHERE bot_id = ?').run(botId);
+      try {
+        db.prepare('DELETE FROM engine_state WHERE bot_id = ?').run(botId);
+      } catch { /* tabel engine belum ada di DB sangat lama */ }
+    }
+    db.prepare('DELETE FROM transactions WHERE user_id = ?').run(legacy.id);
+    db.prepare('DELETE FROM bots WHERE user_id = ?').run(legacy.id);
+    db.prepare('UPDATE users SET balance_idr = ? WHERE id = ?').run(10_000_000, legacy.id);
+    db.prepare(
+      `INSERT INTO settings (user_id, key, value) VALUES (?, 'dummyCleanedV1', 'true')
+       ON CONFLICT(user_id, key) DO UPDATE SET value = 'true'`,
+    ).run(legacy.id);
+    audit('dummy_cleanup', { note: 'Data contoh lama dibersihkan; modal simulasi direset Rp10.000.000' }, legacy.id);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -345,12 +337,14 @@ export function initDb(
 ): void {
   db = target;
   createSchema();
+  ensureBotEmergencyStopColumn(db);
   ensureEngineTable(db);
   ensureAuthTables(db);
   ensureAccountColumns(db);
   if (snapshot) hydrateDb(db, snapshot);
   seedIfEmpty();
   migrateLegacyState();
+  cleanLegacyDummy();
   initAuth(db);
 }
 
@@ -391,6 +385,7 @@ interface BotRow {
   capital_idr: number;
   risk: string;
   status: string;
+  emergency_stopped: number;
   pnl_idr: number;
   pnl_pct: number;
   win_rate: number;
@@ -402,6 +397,7 @@ interface Bot {
   capitalIdr: number;
   risk: string;
   status: string;
+  emergencyStopped: boolean;
   pnlPct: number;
   pnlIdr: number;
   winRate: number;
@@ -413,11 +409,15 @@ const toBot = (r: BotRow): Bot => ({
   capitalIdr: r.capital_idr,
   risk: r.risk,
   status: r.status,
+  emergencyStopped: Boolean(r.emergency_stopped),
   pnlPct: round2(r.pnl_pct),
   pnlIdr: r.pnl_idr,
   winRate: round1(r.win_rate),
 });
-const BOT_COLS = 'id, pair, strategy, capital_idr, risk, status, pnl_idr, pnl_pct, win_rate';
+const BOT_COLS =
+  'id, pair, strategy, capital_idr, risk, status, emergency_stopped, pnl_idr, pnl_pct, ' +
+  "(SELECT CASE WHEN COUNT(*) = 0 THEN 0 ELSE 100.0 * SUM(amount_idr > 0) / COUNT(*) END " +
+  "FROM transactions WHERE bot_id = bots.id AND side IN ('SELL', 'STOP_LOSS')) AS win_rate";
 function listBots(userId: number): Bot[] {
   return (
     db
@@ -565,8 +565,8 @@ function validPct(value: unknown, field: string): number {
 }
 
 // --------------------------------------------------------------------- market
-// Harga publik Binance testnet via src/shared/binance.ts; fallback mock
-// deterministik berlabel source:"mock" bila jaringan/geo-block gagal.
+// Harga publik Binance testnet via src/shared/binance.ts. Tanpa
+// fallback mock: gagal ambil = source "unavailable", price null.
 
 async function getMarketPrice(rawSymbol: string) {
   const symbol = rawSymbol.trim().toUpperCase().replace(/[-_/]/g, '');
@@ -643,7 +643,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const url = new URL(req.url ?? '/', 'http://localhost');
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const method = req.method ?? 'GET';
-  const botMatch = path.match(/^\/api\/bots\/(\d+)(\/toggle)?$/);
+  const botMatch = path.match(/^\/api\/bots\/(\d+)(\/(toggle|pause|resume|emergency-stop|reactivate))?$/);
   const marketMatch = path.match(/^\/api\/market\/([^/]+)$/);
 
   // ------------------------------------------------------------- auth
@@ -942,18 +942,47 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return sendJson(res, 201, { bot });
   }
 
-  // PATCH /api/bots/:id · POST /api/bots/:id/toggle · DELETE /api/bots/:id
+  // PATCH /api/bots/:id · POST /api/bots/:id/{toggle,pause,resume,
+  // emergency-stop,reactivate} · DELETE /api/bots/:id
+  // Stop darurat per bot mengunci bot (emergency_stopped=1, status
+  // jeda): toggle/pause/resume ditolak 409, hanya reactivate
+  // ("Aktifkan lagi") yang membuka kunci. Posisi TIDAK ditutup/dijual
+  // otomatis. Kill switch global akun di Pengaturan tidak berubah.
   if (botMatch) {
     const id = Number(botMatch[1]);
-    const isToggle = Boolean(botMatch[2]);
+    const action = botMatch[3] ?? null;
+    const isToggle = action !== null;
 
-    if (method === 'POST' && isToggle) {
+    if (method === 'POST' && action) {
       await readJsonBody(req); // body opsional, tetap divalidasi bila ada
-      const row = getBotRow(id, account.id);
-      const status = row.status === 'aktif' ? 'jeda' : 'aktif';
-      db.prepare('UPDATE bots SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(status, nowIso(), id, account.id);
+      const row = getBotRow(id, account.id); // bot akun lain = 404
+      const stopped = Boolean(row.emergency_stopped);
+      const lockedError = () =>
+        new HttpError(
+          409,
+          `Bot ${row.pair} dalam stop darurat dan terkunci. Tekan "Aktifkan lagi" di kartu bot untuk membukanya.`,
+        );
+      if (action === 'emergency-stop') {
+        db.prepare(
+          'UPDATE bots SET emergency_stopped = 1, status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+        ).run('jeda', nowIso(), id, account.id);
+        audit('bot.emergency_stop', { id, pair: row.pair }, account.id);
+      } else if (action === 'reactivate') {
+        db.prepare(
+          'UPDATE bots SET emergency_stopped = 0, status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+        ).run('aktif', nowIso(), id, account.id);
+        audit('bot.reactivate', { id, pair: row.pair }, account.id);
+      } else if (action === 'pause' || action === 'resume' || action === 'toggle') {
+        if (stopped) {
+          audit('bot.action_rejected_locked', { id, pair: row.pair, action }, account.id);
+          throw lockedError();
+        }
+        const status =
+          action === 'pause' ? 'jeda' : action === 'resume' ? 'aktif' : row.status === 'aktif' ? 'jeda' : 'aktif';
+        db.prepare('UPDATE bots SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(status, nowIso(), id, account.id);
+        audit(action === 'toggle' ? 'bot.toggle' : `bot.${action}`, { id, pair: row.pair, status }, account.id);
+      }
       const bot = toBot(getBotRow(id, account.id));
-      audit('bot.toggle', { id, status }, account.id);
       return sendJson(res, 200, { bot });
     }
 

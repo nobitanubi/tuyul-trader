@@ -243,7 +243,7 @@ export default function Profile({
         <div className="profile-info">
           <strong className="profile-name">{data.username ?? data.name}</strong>
           <span className="tier-pill">♛ {data.tier}</span>
-          <p className="profile-balance-label">Saldo</p>
+          <p className="profile-balance-label">Modal Simulasi (Paper)</p>
           <p className="profile-balance">{rp(data.balanceIdr)}</p>
           <p className={data.exchangeConnected ? "pos small" : "muted small"}>
             ● {data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"}
@@ -529,10 +529,10 @@ export default function Profile({
           "?",
           "Bantuan",
           <div className="help-text muted small">
-            <p>• Saldo &amp; profit dashboard adalah paper/simulasi, terpisah dari saldo Binance Testnet.</p>
+            <p>• Modal &amp; profit dashboard adalah simulasi/paper (bukan uang asli), terpisah dari saldo Binance Testnet asli.</p>
             <p>• Isi API key testnet di menu API Key, lalu Tes koneksi untuk melihat saldo testnet asli.</p>
-            <p>• Tombol Bot di tengah membuka halaman bot; toggle Aktif/Jeda menghidupkan atau menjeda bot.</p>
-            <p>• Stop darurat di menu Batas Risiko menghentikan semua bot akun kamu.</p>
+            <p>• Tiap kartu bot punya Pause/Lanjut dan Stop Darurat per bot; bot yang kena stop darurat terkunci sampai tombol Aktifkan lagi ditekan.</p>
+            <p>• Stop darurat global di menu Batas Risiko menghentikan semua bot akun kamu.</p>
             <p>• Mode live belum diaktifkan — hanya paper dan Binance Testnet.</p>
           </div>,
         )}

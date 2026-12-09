@@ -10,6 +10,7 @@ export interface Bot {
   capitalIdr: number;
   risk: Risk;
   status: BotStatus;
+  emergencyStopped: boolean;
   pnlPct: number;
   pnlIdr: number;
   winRate: number;

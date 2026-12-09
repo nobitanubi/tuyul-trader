@@ -37,9 +37,9 @@ npm run dev        # terminal 3: web di http://localhost:5173
 ```
 
 Buka `http://localhost:5173` di browser HP/desktop. Web mem-proxy `/api`
-ke API lokal. Database dibuat dan di-seed otomatis saat API pertama jalan
-(user demo `nobi`, saldo contoh Rp25.420.000, 3 bot contoh, transaksi contoh —
-semua paper/demo, bukan uang asli).
+ke API lokal. Database dibuat otomatis saat API pertama jalan (akun awal `nobi`,
+modal simulasi/paper Rp10.000.000, tanpa bot/transaksi contoh —
+statistik mulai 0 dari trade yang benar-benar terjadi).
 
 Akun & login: daftar terbuka dari layar login (username unik
 case-insensitive + kata sandi min. 8 + konfirmasi); tiap akun data
@@ -49,7 +49,11 @@ bot/transaksi contoh. `TUYUL_LOGIN_PASSWORD` adalah kata sandi awal
 akun legacy **nobi** (di-hash scrypt, sesi cookie httpOnly; ganti
 kata sandi dari Profil, sesi lain akun itu dicabut). State lama
 satu-pengguna termigrasi otomatis & idempoten menjadi akun nobi
-dengan hash kata sandi yang sama — data lama tidak direset. Tanpa
+dengan hash kata sandi yang sama. Data dummy lama akun nobi
+dibersihkan satu kali oleh migrasi idempoten (bot/transaksi/posisi/
+order contoh dihapus, modal simulasi direset Rp10.000.000) tanpa
+menghapus akun, hash kata sandi, sesi, settings, kill switch, atau
+kredensial testnet terenkripsi. Tanpa
 env itu dan belum ada akun terdaftar, mode lokal jalan tanpa login
 (auto-login demo nobi); di mode deploy login wajib dan server
 menolak jalan tanpa kata sandi awal akun nobi.
@@ -64,9 +68,9 @@ npx vite preview   # sajikan hasil build (proxy /api tetap ke :8787)
 ## Mode paper vs testnet
 
 - **Paper (bawaan):** tanpa API key, worker mensimulasikan order dari harga
-  publik testnet; bila jaringan testnet tidak terjangkau (mis. geo-block),
-  harga mock deterministik dipakai dan selalu berlabel `source: "mock"` di
-  API/log. Semua order tercatat `source: "paper"`.
+  realtime publik testnet; bila harga gagal diambil, engine tidak
+  trading (tidak ada harga mock/karangan). Semua order tercatat
+  `source: "paper"`.
 - **Testnet:** isi kredensial Binance **testnet** — cara paling gampang
   dari halaman **Profil → API key Binance Testnet** di aplikasi (tempel
   API Key + Secret Key testnet, Simpan, lalu Tes Koneksi). Key dikirim
@@ -88,16 +92,17 @@ cp .env.example .env
 
 Soal angka realtime vs mockup, apa adanya:
 
-- Saldo/portofolio, statistik, dan transaksi di dashboard adalah
-  **paper/simulasi** (seed demo + pembukuan bot paper), bukan saldo
-  exchange asli — label mode Paper/Testnet selalu tampil.
+- Modal, statistik, dan transaksi di dashboard adalah
+  **simulasi/paper** (modal simulasi Rp10.000.000 + pembukuan trade
+  bot yang benar-benar terjadi), bukan uang/saldo exchange asli.
 - Setelah key testnet tersimpan, kartu **Saldo Testnet** membaca saldo
   akun Binance Testnet asli lewat signed `GET /api/v3/account`,
   terpisah dari statistik paper. Bila jaringan/geo-block gagal, kartu
   menampilkan status gagal — tidak ada angka palsu yang ditampilkan
   sebagai realtime.
-- Harga pasar dari publik testnet bila terjangkau; bila tidak, fallback
-  mock deterministik berlabel `source: "mock"` di API/log.
+- Harga pasar realtime dari publik Binance Testnet; bila gagal,
+  `source: "unavailable"` + `price: null` dan engine melewati tick
+  bot itu — tidak ada fallback mock.
 
 Master key enkripsi: env `TUYUL_MASTER_KEY` (hex 64 char / base64 32
 byte) bila diisi; bila kosong, server membuat file master key lokal
@@ -121,8 +126,12 @@ Aturan keamanan:
 - `.env` hanya di server/worker, tidak pernah di frontend, tidak di-commit
   (sudah di `.gitignore`). Jangan tempel secret ke chat/log/screenshot.
 - Pakai key **testnet saja**. Jangan pernah mengisi key akun Binance live.
-- Tombol **Stop Darurat** (kill switch) di halaman Profil menghentikan
-  worker mengambil keputusan trading sampai dimatikan lagi.
+- Setiap kartu bot (Dashboard & halaman Bot) punya tombol
+  **Pause/Lanjut** dan **Stop Darurat** per bot. Stop darurat per bot
+  mengunci bot itu (toggle/pause/resume ditolak) sampai tombol
+  **Aktifkan lagi** di kartu yang sama ditekan; posisi tidak dijual
+  otomatis. Kill switch global akun di Profil tetap menghentikan
+  semua bot akun.
 
 Variabel env lengkap ada di `.env.example`.
 
@@ -174,9 +183,9 @@ Batasan deploy yang jujur:
   dibuka (tick ter-throttle default 60 detik) — bukan bot 24 jam
   realtime. Untuk 24 jam sungguhan perlu VPS/worker terpisah.
 - Binance testnet bisa ter-geo-block dari region server Vercel
-  tertentu; harga lalu fallback mock berlabel dan saldo/tes koneksi
-  testnet melaporkan gagal apa adanya. Region fungsi bisa diganti di
-  pengaturan Vercel bila itu terjadi.
+  tertentu; harga lalu tidak tersedia (engine tidak trading) dan
+  saldo/tes koneksi testnet melaporkan gagal apa adanya. Region
+  fungsi bisa diganti di pengaturan Vercel bila itu terjadi.
 - State satu baris JSONB, tulis-menang-terakhir: memuat semua akun,
   request bersamaan persis di detik yang sama bisa saling menimpa.
   Cukup untuk MVP; skala besar perlu PostgreSQL relasional per baris.
@@ -194,11 +203,11 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
 
 - Multi-akun username + kata sandi, data terisolasi per akun; belum
   ada role/admin, verifikasi email, atau reset kata sandi mandiri.
-  Seed demo/paper (saldo contoh, 3 bot contoh) hanya milik akun nobi;
-  akun baru bersih Rp10.000.000. Key testnet dari env server hanya
+  Tidak ada seed dummy untuk akun mana pun; semua akun mulai modal
+  simulasi bersih Rp10.000.000 tanpa bot/transaksi. Key testnet dari env server hanya
   fallback akun nobi — akun lain wajib key sendiri dari Profil.
-- Harga publik testnet bisa ter-geo-block dari sebagian jaringan; fallback
-  mock berlabel dipakai apa adanya. Signed order + tes koneksi testnet
+- Harga publik testnet bisa ter-geo-block dari sebagian jaringan; saat
+  itu harga tidak tersedia dan engine tidak trading. Signed order + tes koneksi testnet
   belum teruji live sampai key testnet diisi (Pengaturan/`.env`) dan
   jaringan mengizinkan — dari VM pengembangan, testnet.binance.vision
   ter-geo-block sehingga tes koneksi melaporkan gagal apa adanya.

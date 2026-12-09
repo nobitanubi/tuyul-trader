@@ -636,3 +636,11 @@ section > .section-head { margin-bottom: 12px; }
   .app { max-width: 640px; }
   .bottom-nav { width: min(624px, calc(100% - 16px)); }
 }
+
+/* Aksi per kartu bot: Pause/Lanjut, Stop Darurat, Aktifkan lagi */
+.bot-card-actions { display: flex; gap: 10px; margin-top: 14px; }
+.btn-bot-action { flex: 1; padding: 11px 12px; }
+.bot-card.emergency-stopped { border-color: rgba(251,113,133,.65); }
+.bot-row { flex-direction: column; align-items: stretch; }
+.bot-row-main { display: flex; align-items: center; gap: 12px; }
+.bot-row .bot-card-actions { margin-top: 10px; }

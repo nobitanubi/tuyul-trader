@@ -116,12 +116,19 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
   const [actionError, setActionError] = useState<string | null>(null);
   const [topping, setTopping] = useState(false);
 
-  async function toggleBot(bot: Bot) {
+  async function botAction(bot: Bot, action: "toggle" | "emergency-stop" | "reactivate") {
+    if (
+      action === "emergency-stop" &&
+      !window.confirm(
+        `Stop darurat bot ${bot.pair}? Bot langsung berhenti dan terkunci sampai kamu menekan "Aktifkan lagi". Posisi tidak dijual otomatis.`,
+      )
+    )
+      return;
     setBusyBot(bot.id);
     setActionError(null);
     try {
       const { bot: updated } = await api.post<{ bot: Bot }>(
-        `/api/bots/${bot.id}/toggle`,
+        `/api/bots/${bot.id}/${action}`,
       );
       setData((prev) =>
         prev
@@ -130,16 +137,20 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
               bots: prev.bots.map((b) => (b.id === updated.id ? updated : b)),
               activeBots: prev.bots
                 .map((b) => (b.id === updated.id ? updated : b))
-                .filter((b) => b.status === "aktif").length,
+                .filter((b) => b.status === "aktif" && !b.emergencyStopped).length,
             }
           : prev,
       );
+      if (action === "emergency-stop")
+        setNotice(`Bot ${updated.pair} kena stop darurat dan terkunci.`);
+      if (action === "reactivate") setNotice(`Bot ${updated.pair} diaktifkan lagi.`);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Gagal mengubah status bot.");
     } finally {
       setBusyBot(null);
     }
   }
+  const toggleBot = (bot: Bot) => void botAction(bot, "toggle");
 
   async function topup() {
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -168,7 +179,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
   if (error && !data) return <ErrorBox message={error} onRetry={reload} />;
   if (!data) return null;
 
-  const activeBots = data.bots.filter((b) => b.status === "aktif");
+  const activeBots = data.bots; // semua bot: jeda/stop darurat tetap bisa dilanjut/diaktifkan dari kartu ini
   const displayName = data.user.username ?? data.user.name;
 
   return (
@@ -187,7 +198,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
       <p className="greeting">Halo {displayName}</p>
 
       <section className="hero card">
-        <p className="hero-label">Saldo Total</p>
+        <p className="hero-label">Modal Simulasi (Paper) — bukan uang asli</p>
         <div className="hero-main">
           <p className="hero-balance">{rp(data.user.balanceIdr)}</p>
           <div className={`hero-profit ${data.profitTodayIdr >= 0 ? "pos" : "neg"}`}>
@@ -270,12 +281,12 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
         </div>
         {activeBots.length === 0 ? (
           <p className="card muted center">
-            Belum ada bot aktif. Buka halaman Bot untuk mengaktifkan atau membuat bot baru.
+            Belum ada bot. Buka halaman Bot untuk membuat bot baru.
           </p>
         ) : (
           <div className="card bot-list-card">
             {activeBots.map((bot) => (
-              <BotCard key={bot.id} bot={bot} compact busy={busyBot === bot.id} onToggle={toggleBot} />
+              <BotCard key={bot.id} bot={bot} compact busy={busyBot === bot.id} onToggle={toggleBot} onEmergencyStop={(b) => void botAction(b, "emergency-stop")} onReactivate={(b) => void botAction(b, "reactivate")} />
             ))}
           </div>
         )}

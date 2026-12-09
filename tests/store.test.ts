@@ -41,7 +41,7 @@ describe('snapshot state deploy', () => {
     assert.equal(user.name, 'nobi');
     assert.equal(user.balance_idr, 12345678);
     const bots = target.prepare('SELECT COUNT(*) AS c FROM bots').get() as { c: number };
-    assert.equal(bots.c, 3);
+    assert.equal(bots.c, 0, 'tidak ada bot dummy');
     const auth = target
       .prepare('SELECT password_hash FROM auth_user WHERE id = 1')
       .get() as { password_hash: string };
@@ -50,11 +50,11 @@ describe('snapshot state deploy', () => {
     target.close();
   });
 
-  it('hydrate snapshot kosong tidak mengarang bot seed dobel', () => {
+  it('hydrate snapshot kosong tidak mengarang bot dummy', () => {
     const db = new DatabaseSync(':memory:');
     initDb(db, { users: [], bots: [], transactions: [] });
     const bots = db.prepare('SELECT COUNT(*) AS c FROM bots').get() as { c: number };
-    assert.equal(bots.c, 3, 'seed demo sekali saja');
+    assert.equal(bots.c, 0, 'akun awal bersih tanpa bot contoh');
     db.close();
   });
 

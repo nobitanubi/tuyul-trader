@@ -40,6 +40,24 @@ export function ensureEngineTable(db: DatabaseSync): void {
   `);
 }
 
+/**
+ * Kolom kunci stop darurat per bot (migrasi idempoten): DB/snapshot
+ * lama yang belum punya kolom ini ditambah dengan default 0 (tidak
+ * terkunci), data lama tidak diubah/direset.
+ */
+export function ensureBotEmergencyStopColumn(db: DatabaseSync): void {
+  const cols = new Set(
+    (db.prepare("PRAGMA table_info(bots)").all() as { name: string }[]).map(
+      (c) => c.name,
+    ),
+  );
+  if (cols.size > 0 && !cols.has("emergency_stopped")) {
+    db.exec(
+      "ALTER TABLE bots ADD COLUMN emergency_stopped INTEGER NOT NULL DEFAULT 0",
+    );
+  }
+}
+
 export interface TickSummary {
   ok: true;
   killSwitch: boolean;
@@ -238,6 +256,12 @@ async function processBot(
   const rate = usdIdrRate();
   const state = loadState(db, bot);
   const { price, source } = await getPrice(bot.pair);
+  if (price === null) {
+    // Tanpa harga realtime testnet: jangan trading memakai harga karangan.
+    summary.holds += 1;
+    audit(db, "price_unavailable", `harga ${bot.pair} tidak tersedia dari Binance Testnet, tick dilewati`, bot.user_id);
+    return;
+  }
   const priceIdr = price * rate;
   const strategy = (["scalping", "dca", "grid"].includes(bot.strategy)
     ? bot.strategy
@@ -402,6 +426,7 @@ export async function runEngineTick(
   options: { bucketMs?: number; userId?: number } = {},
 ): Promise<TickSummary> {
   ensureEngineTable(db);
+  ensureBotEmergencyStopColumn(db);
   const scopedKill =
     options.userId !== undefined ? killSwitchOn(db, options.userId) : false;
   const summary: TickSummary = {
@@ -423,13 +448,13 @@ export async function runEngineTick(
       ? db
           .prepare(
             `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr
-             FROM bots WHERE status = 'aktif' AND user_id = ? ORDER BY id`,
+             FROM bots WHERE status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0 AND user_id = ? ORDER BY id`,
           )
           .all(options.userId)
       : db
           .prepare(
             `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr
-             FROM bots WHERE status = 'aktif' ORDER BY id`,
+             FROM bots WHERE status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0 ORDER BY id`,
           )
           .all()
   ) as unknown as BotRow[];

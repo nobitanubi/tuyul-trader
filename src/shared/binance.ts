@@ -2,22 +2,22 @@
 // guard menolak host live (api.binance.com dll). Tanpa API key testnet,
 // tidak ada order yang dikirim — mode paper penuh.
 //
-// Catatan lingkungan: dari VM ini testnet.binance.vision ter-geo-block,
-// jadi getPrice() akan jatuh ke fallback mock deterministik berlabel
-// source:"mock". Itu perilaku yang memang dirancang, bukan error diam-diam.
+// Harga pasar selalu realtime dari testnet; tidak ada fallback mock.
+// Bila harga gagal diambil, getPrice mengembalikan source
+// "unavailable" + price null dan engine tidak trading.
 
 import { createHmac } from "node:crypto";
 
 export const TESTNET_BASE_URL = "https://testnet.binance.vision";
 const TESTNET_HOST = "testnet.binance.vision";
 
-export type PriceSource = "binance-testnet" | "mock";
+export type PriceSource = "binance-testnet" | "unavailable";
 
 export interface PriceResult {
   /** Simbol persis seperti yang diminta pemanggil (mis. "BTC/USDT"). */
   symbol: string;
-  /** Harga dalam USDT (quote asset), bukan IDR. */
-  price: number;
+  /** Harga USDT realtime; null bila tidak tersedia (tanpa harga karangan). */
+  price: number | null;
   source: PriceSource;
   /** ISO timestamp saat harga diambil/dihitung. */
   ts: string;
@@ -95,50 +95,13 @@ function sign(params: URLSearchParams, apiSecret: string): void {
   params.set("signature", signature);
 }
 
-// --- Fallback mock deterministik -------------------------------------------
-// Harga dasar kasar per aset + gelombang sinus halus dari bucket waktu 5 detik.
-// Fungsi murni dari (simbol, bucket): input sama -> harga sama, dan harga
-// bergerak mulus antar-bucket supaya strategi punya tren untuk dibaca.
-// Selalu berlabel source:"mock" — tidak pernah menyamar sebagai harga asli.
-
-const MOCK_BASE_USDT: Record<string, number> = {
-  BTCUSDT: 97_000,
-  ETHUSDT: 3_400,
-  SOLUSDT: 210,
-  BNBUSDT: 690,
-  XRPUSDT: 2.4,
-  ADAUSDT: 0.95,
-  DOGEUSDT: 0.32,
-};
-
-function hashString(s: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-export function mockPrice(symbol: string, now: number = Date.now()): number {
-  const ticker = normalizeSymbol(symbol);
-  const base = MOCK_BASE_USDT[ticker] ?? 100;
-  const bucket = Math.floor(now / 5_000);
-  const phase = (hashString(ticker) % 628) / 100; // 0..6.28
-  const wave =
-    0.004 * Math.sin(bucket / 6 + phase) +
-    0.002 * Math.sin(bucket / 17 + phase * 2) +
-    0.001 * Math.sin(bucket / 2.3 + phase * 3);
-  return base * (1 + wave);
-}
-
 // --- Harga publik testnet ----------------------------------------------------
 
 /**
- * Ambil harga dari public REST Binance Spot testnet
- * (GET /api/v3/ticker/price). Timeout singkat; bila gagal karena jaringan,
- * geo-block, status non-200, atau payload tidak valid -> fallback mock
- * deterministik berlabel source:"mock". Tidak pernah throw karena jaringan.
+ * Ambil harga realtime dari public REST Binance Spot testnet
+ * (GET /api/v3/ticker/price). Timeout singkat; bila gagal karena
+ * jaringan/geo-block/status non-200/payload tidak valid ->
+ * {price:null, source:"unavailable"}. Tidak ada harga mock.
  */
 export async function getPrice(
   symbol: string,
@@ -156,7 +119,7 @@ export async function getPrice(
     }
     return { symbol, price, source: "binance-testnet", ts: new Date(now).toISOString() };
   } catch {
-    return { symbol, price: mockPrice(symbol, now), source: "mock", ts: new Date(now).toISOString() };
+    return { symbol, price: null, source: "unavailable", ts: new Date(now).toISOString() };
   }
 }
 

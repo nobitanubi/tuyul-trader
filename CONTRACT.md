@@ -42,7 +42,12 @@ keduanya auto-login demo nobi. Mode deploy tanpa kata sandi awal nobi
 - GET /api/bots -> {bots:[Bot], summary:{total,active,totalPnlIdr}}
 - POST /api/bots {pair,strategy:"scalping"|"dca"|"grid",capitalIdr,risk:"rendah"|"sedang"|"tinggi"} -> 201 {bot}
 - PATCH /api/bots/:id {capitalIdr?,risk?,strategy?} -> {bot}
-- POST /api/bots/:id/toggle -> {bot}
+- POST /api/bots/:id/toggle -> {bot} (409 bila bot stop darurat terkunci)
+- POST /api/bots/:id/pause -> {bot} status jeda (409 bila terkunci)
+- POST /api/bots/:id/resume -> {bot} status aktif (409 bila terkunci)
+- POST /api/bots/:id/emergency-stop -> {bot} emergencyStopped:true, status jeda, terkunci; posisi tidak ditutup otomatis
+- POST /api/bots/:id/reactivate -> {bot} emergencyStopped:false, status aktif (satu-satunya pembuka kunci stop darurat)
+  Semua aksi bot ter-scope akun (bot akun lain 404) + audit log.
 - DELETE /api/bots/:id -> {ok:true}
 - GET /api/analytics?period=7d|1m|3m -> {period,totalProfitIdr,totalProfitPct,series:[{label,valueIdr}],winRate,totalTrades,maxDrawdownPct,profitFactor,profitByPair:[{pair,profitIdr}],allocation:[{pair,pct}]}
 - GET /api/profile -> {name,tier,balanceIdr,exchangeConnected:boolean,exchangeCredentials:CredentialStatus,mode,settings:{notifications:boolean,maxRiskPct,maxDrawdownPct}}
@@ -54,10 +59,10 @@ CredentialStatus = {configured:boolean,source:'settings'|'env'|null,environment:
 - PATCH /api/settings {notifications?,maxRiskPct?,maxDrawdownPct?} -> {settings}
 - POST /api/topup {amountIdr} -> {balanceIdr}
 - POST /api/kill-switch {enabled:boolean} -> {killSwitch:boolean}
-- GET /api/market/:symbol -> {symbol,price,source:"binance-testnet"|"mock",ts}
+- GET /api/market/:symbol -> {symbol,price:number|null,source:"binance-testnet"|"unavailable",ts} (realtime saja, tanpa mock)
 Error: {error:string} + status 4xx. Validasi input wajib.
 
-Bot = {id,pair,strategy,capitalIdr,risk,status:"aktif"|"jeda",pnlPct,pnlIdr,winRate}
+Bot = {id,pair,strategy,capitalIdr,risk,status:"aktif"|"jeda",emergencyStopped:boolean,pnlPct,pnlIdr,winRate} (winRate dari transaksi tertutup bot itu; 0 bila belum ada)
 Tx = {id,pair,side:"BUY"|"SELL"|"STOP_LOSS",amountIdr,priceIdr,createdAt}
 Activity = {id,text,detail,amountIdr|null,createdAt}
 
@@ -68,23 +73,27 @@ service-role (SUPABASE_URL+SUPABASE_SERVICE_ROLE_KEY server-only, RLS
 aktif tanpa policy publik, migrasi supabase/migrations/0001_tuyul.sql);
 tiap request hidrasi SQLite in-memory -> handler sama -> simpan snapshot
 bila mutasi. Master key di deploy wajib env TUYUL_MASTER_KEY.
-Tabel: users(username unik lower, password_hash scrypt), bots(user_id),
+Tabel: users(username unik lower, password_hash scrypt), bots(user_id, emergency_stopped),
 positions, orders(idempotency_key UNIQUE), transactions(user_id),
 settings(PK user_id+key), audit_log(user_id), exchange_credentials
 (PK user_id+environment 'testnet'|'live', api_key_enc, secret_enc,
 api_key_last4 — AES-256-GCM; hanya 'testnet' dipakai, live belum
 diaktifkan), auth_user(cermin legacy nobi), sessions(token_hash,user_id),
 login_attempts(ip_hash), register_attempts(ip_hash), engine_state
-(history_json, realized_pnl_idr). Seed demo/paper jelas hanya akun
-nobi: saldo Rp25.420.000, 3 bot, transaksi contoh; seed hanya bila DB
-kosong. Akun terdaftar: saldo paper Rp10.000.000, tanpa bot/transaksi.
+(history_json, realized_pnl_idr). Tidak ada seed dummy: akun awal
+nobi & akun terdaftar sama-sama modal simulasi Rp10.000.000 tanpa
+bot/transaksi, statistik 0. Migrasi bersih dummy satu kali
+(penanda settings dummyCleanedV1) menghapus bot/transaksi/posisi/
+order/engine_state lama nobi + reset modal, mempertahankan akun/
+hash/sesi/settings/kill switch/kredensial testnet.
 
 ## Worker / tick
 Lokal proses terpisah `npm run worker`; deploy endpoint tick cron/dashboard.
 Keduanya menjalankan runEngineTick yang sama (src/server/engine.ts).
 Loop lokal tiap WORKER_INTERVAL_MS (default 15000):
-cek kill switch di settings -> berhenti trading; untuk tiap bot aktif ambil harga
-(Binance testnet public, fallback mock berlabel), strategi murni di
+cek kill switch di settings -> berhenti trading; bot emergency_stopped
+dilewati; untuk tiap bot aktif ambil harga realtime Binance testnet
+public (gagal = tick bot dilewati, tanpa harga mock), strategi murni di
 src/shared/strategy.ts memutuskan buy/sell/hold, risk manager di
 src/shared/risk.ts memvalidasi (modal per bot, max drawdown, stop-loss),
 order paper dicatat idempotent (key unik per bot+interval+side), transaksi +

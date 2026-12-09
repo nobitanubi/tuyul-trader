@@ -254,6 +254,19 @@ async function main(): Promise<void> {
       return `status=${body.bot.status}`;
     });
 
+    await check('POST /api/bots/:id/pause+emergency-stop+reactivate', async () => {
+      expect(createdBotId !== null, 'bot smoke belum tercipta');
+      const paused = await post(`/api/bots/${createdBotId}/pause`, {});
+      expect(paused.body.bot?.status === 'jeda', `pause ${paused.status}`);
+      const stopped = await post(`/api/bots/${createdBotId}/emergency-stop`, {});
+      expect(stopped.body.bot?.emergencyStopped === true, `stop ${stopped.status}`);
+      const rejected = await post(`/api/bots/${createdBotId}/toggle`, {});
+      expect(rejected.status === 409, `toggle terkunci harus 409, dapat ${rejected.status}`);
+      const back = await post(`/api/bots/${createdBotId}/reactivate`, {});
+      expect(back.body.bot?.emergencyStopped === false && back.body.bot?.status === 'aktif', `reactivate ${back.status}`);
+      return 'pause/stop terkunci/aktifkan lagi jalan';
+    });
+
     await check('DELETE /api/bots/:id', async () => {
       expect(createdBotId !== null, 'bot smoke belum tercipta');
       const { status, body } = await api(`/api/bots/${createdBotId}`, { method: 'DELETE' });
@@ -303,8 +316,9 @@ async function main(): Promise<void> {
 
     await check('GET /api/market/BTCUSDT', async () => {
       const { status, body } = await api('/api/market/BTCUSDT');
-      expect(status === 200 && typeof body.price === 'number' && body.price > 0, `status ${status} ${JSON.stringify(body)}`);
-      expect(['binance-testnet', 'mock'].includes(body.source), `source=${body.source}`);
+      expect(status === 200, `status ${status} ${JSON.stringify(body)}`);
+      expect(['binance-testnet', 'unavailable'].includes(body.source), `source=${body.source}`);
+      expect(body.source === 'unavailable' ? body.price === null : body.price > 0, 'harga realtime atau null');
       return `harga=${body.price} sumber=${body.source}`;
     });
 

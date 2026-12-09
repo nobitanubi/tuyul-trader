@@ -34,7 +34,7 @@ export default function Bots() {
       bots,
       summary: {
         total: bots.length,
-        active: bots.filter((b) => b.status === "aktif").length,
+        active: bots.filter((b) => b.status === "aktif" && !b.emergencyStopped).length,
         totalPnlIdr: bots.reduce((s, b) => s + b.pnlIdr, 0),
       },
     });
@@ -60,6 +60,31 @@ export default function Bots() {
           updated.status === "aktif"
             ? `Bot ${updated.pair} diaktifkan.`
             : `Bot ${updated.pair} dijeda.`,
+        );
+      } finally {
+        setBusy(null);
+      }
+    });
+
+  const botAction = (bot: Bot, action: "emergency-stop" | "reactivate") =>
+    run(async () => {
+      if (
+        action === "emergency-stop" &&
+        !window.confirm(
+          `Stop darurat bot ${bot.pair}? Bot langsung berhenti dan terkunci sampai kamu menekan "Aktifkan lagi". Posisi tidak dijual otomatis.`,
+        )
+      )
+        return;
+      setBusy(bot.id);
+      try {
+        const { bot: updated } = await api.post<{ bot: Bot }>(
+          `/api/bots/${bot.id}/${action}`,
+        );
+        if (data) applyBots(data.bots.map((b) => (b.id === updated.id ? updated : b)));
+        setNotice(
+          action === "emergency-stop"
+            ? `Bot ${updated.pair} kena stop darurat dan terkunci.`
+            : `Bot ${updated.pair} diaktifkan lagi.`,
         );
       } finally {
         setBusy(null);
@@ -218,7 +243,7 @@ export default function Bots() {
       ) : (
         <div className="stack">
           {data.bots.map((bot) => (
-            <BotCard key={bot.id} bot={bot} busy={busy === bot.id} onToggle={(b) => void toggle(b)}>
+            <BotCard key={bot.id} bot={bot} busy={busy === bot.id} onToggle={(b) => void toggle(b)} onEmergencyStop={(b) => void botAction(b, "emergency-stop")} onReactivate={(b) => void botAction(b, "reactivate")}>
               <div className="bot-actions bot-actions-2">
                 <button
                   type="button"
@@ -249,7 +274,7 @@ export default function Bots() {
                 <div className="bot-detail">
                   <p>
                     <span className="muted small">Status</span>
-                    <strong>{bot.status === "aktif" ? "Aktif" : "Jeda"}</strong>
+                    <strong>{bot.emergencyStopped ? "Stop Darurat" : bot.status === "aktif" ? "Aktif" : "Jeda"}</strong>
                   </p>
                   <p>
                     <span className="muted small">Strategi</span>

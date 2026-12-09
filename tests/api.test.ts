@@ -193,6 +193,13 @@ describe('API Tuyul Trader', () => {
       assertNumber(point.valueIdr, 'performance[].valueIdr');
     }
     assert.ok(Array.isArray(body.bots), 'bots harus array');
+    // Tanpa dummy: akun awal bersih, statistik nol, grafik nol.
+    assert.equal(body.user.balanceIdr, 10_000_000);
+    assert.deepEqual(body.bots, []);
+    assert.equal(body.totalProfitIdr, 0);
+    assert.equal(body.winRate, 0);
+    assert.equal(body.totalTrades, 0);
+    assert.ok(body.performance.every((pt: any) => pt.valueIdr === 0));
     assert.ok(Array.isArray(body.activity), 'activity harus array');
     for (const item of body.activity) {
       assert.ok('id' in item && typeof item.text === 'string', 'activity[] butuh id + text');
@@ -282,6 +289,34 @@ describe('API Tuyul Trader', () => {
     assert.notEqual(toggled.body.bot.status, statusBefore, 'toggle harus membalik status');
     const toggledBack = await post(`/api/bots/${createdBotId}/toggle`, {});
     assert.equal(toggledBack.body.bot.status, statusBefore, 'toggle kedua harus kembali ke status awal');
+
+    // Pause -> Lanjut (resume) dari kartu yang sama.
+    const paused = await post(`/api/bots/${createdBotId}/pause`, {});
+    assert.equal(paused.status, 200, JSON.stringify(paused.body));
+    assert.equal(paused.body.bot.status, 'jeda');
+    assert.equal(paused.body.bot.emergencyStopped, false);
+    const resumed = await post(`/api/bots/${createdBotId}/resume`, {});
+    assert.equal(resumed.body.bot.status, 'aktif');
+
+    // Stop darurat mengunci: toggle/pause/resume ditolak 409.
+    const stopped = await post(`/api/bots/${createdBotId}/emergency-stop`, {});
+    assert.equal(stopped.status, 200, JSON.stringify(stopped.body));
+    assert.equal(stopped.body.bot.emergencyStopped, true);
+    assert.equal(stopped.body.bot.status, 'jeda');
+    for (const action of ['toggle', 'pause', 'resume']) {
+      const rejected = await post(`/api/bots/${createdBotId}/${action}`, {});
+      assert.equal(rejected.status, 409, `${action} saat stop darurat harus 409`);
+    }
+    const stillStopped = await api('/api/bots');
+    const lockedBot = stillStopped.body.bots.find((b: any) => b.id === createdBotId);
+    assert.equal(lockedBot.emergencyStopped, true);
+    assert.equal(lockedBot.status, 'jeda');
+
+    // Hanya Aktifkan lagi yang membuka kunci.
+    const reactivated = await post(`/api/bots/${createdBotId}/reactivate`, {});
+    assert.equal(reactivated.status, 200, JSON.stringify(reactivated.body));
+    assert.equal(reactivated.body.bot.emergencyStopped, false);
+    assert.equal(reactivated.body.bot.status, 'aktif');
 
     const deleted = await api(`/api/bots/${createdBotId}`, { method: 'DELETE' });
     assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
@@ -396,12 +431,17 @@ describe('API Tuyul Trader', () => {
     const { status, body } = await api('/api/market/BTCUSDT');
     assert.equal(status, 200, JSON.stringify(body));
     assert.equal(typeof body.symbol, 'string');
-    assertNumber(body.price, 'market.price');
-    assert.ok(body.price > 0, 'harga harus positif');
+    // Realtime saja, tanpa mock: harga testnet asli atau tidak tersedia.
     assert.ok(
-      ['binance-testnet', 'mock'].includes(body.source),
-      `source harus berlabel jujur, dapat: ${body.source}`,
+      ['binance-testnet', 'unavailable'].includes(body.source),
+      `source harus realtime/unavailable, dapat: ${body.source}`,
     );
+    if (body.source === 'binance-testnet') {
+      assertNumber(body.price, 'market.price');
+      assert.ok(body.price > 0, 'harga harus positif');
+    } else {
+      assert.equal(body.price, null, 'harga tidak tersedia harus null, bukan karangan');
+    }
     assert.ok(body.ts, 'market.ts wajib ada');
   });
 
