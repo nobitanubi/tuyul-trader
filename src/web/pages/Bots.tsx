@@ -4,7 +4,7 @@ import type { Bot, BotsData, Risk, Strategy, StrategyRecommendationData } from "
 import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
-import { CloseIcon, PlusIcon, RobotIcon, TargetIcon } from "../components/icons";
+import { CloseIcon, PlusIcon, TargetIcon } from "../components/icons";
 
 const PAIRS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"];
 
@@ -34,7 +34,40 @@ export default function Bots({
   // tidak terlihat di layar, mis. setelah halaman discroll ke bawah.
   const topCreateButtonRef = useRef<HTMLButtonElement | null>(null);
   const [showCreateFab, setShowCreateFab] = useState(false);
+  // Mode swap mobile: satu kartu bot penuh per layar, geser
+  // kiri-kanan (scroll-snap). Desktop tetap daftar vertikal biasa.
+  const swapRef = useRef<HTMLDivElement | null>(null);
+  const [activeBotIndex, setActiveBotIndex] = useState(0);
   const hasData = Boolean(data);
+
+  const scrollToBotIndex = (index: number, behavior: ScrollBehavior = "smooth") => {
+    const track = swapRef.current;
+    const slide = track?.children[index] as HTMLElement | undefined;
+    if (!track || !slide) return;
+    track.scrollTo({ left: slide.offsetLeft, behavior });
+    setActiveBotIndex(index);
+  };
+
+  const onSwapScroll = () => {
+    const track = swapRef.current;
+    if (!track || track.children.length === 0) return;
+    let nearest = 0;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    Array.from(track.children).forEach((child, index) => {
+      const distance = Math.abs((child as HTMLElement).offsetLeft - track.scrollLeft);
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = index;
+      }
+    });
+    setActiveBotIndex((prev) => (prev === nearest ? prev : nearest));
+  };
+
+  // Indeks aktif tidak boleh melewati jumlah bot (mis. setelah hapus).
+  useEffect(() => {
+    const count = data?.bots.length ?? 0;
+    if (count > 0 && activeBotIndex > count - 1) setActiveBotIndex(count - 1);
+  }, [data, activeBotIndex]);
 
   useEffect(() => {
     const target = topCreateButtonRef.current;
@@ -63,13 +96,21 @@ export default function Bots({
     // menarik scroll/highlight berulang.
     if (focusHandledRef.current === focusBotId || !data) return;
     focusHandledRef.current = focusBotId;
-    if (data.bots.some((b) => b.id === focusBotId)) {
+    const focusIndex = data.bots.findIndex((b) => b.id === focusBotId);
+    if (focusIndex >= 0) {
       setHighlightBotId(focusBotId);
-      requestAnimationFrame(() =>
-        document
-          .getElementById(`bot-card-${focusBotId}`)
-          ?.scrollIntoView({ behavior: "smooth", block: "center" }),
-      );
+      requestAnimationFrame(() => {
+        if (window.matchMedia("(max-width: 640px)").matches && swapRef.current) {
+          // Mobile mode swap: geser trek ke kartu bot itu, lalu
+          // pastikan treknya terlihat di layar.
+          scrollToBotIndex(focusIndex);
+          swapRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+        } else {
+          document
+            .getElementById(`bot-card-${focusBotId}`)
+            ?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      });
     }
     onFocusConsumed?.();
   }, [focusBotId, data, onFocusConsumed]);
@@ -213,6 +254,9 @@ export default function Bots({
           risk,
         });
         applyBots((prev) => [bot, ...prev]);
+        // Bot baru di posisi pertama: mode swap mobile langsung
+        // menunjukkannya.
+        requestAnimationFrame(() => scrollToBotIndex(0));
         setShowForm(false);
         setNotice(`Bot ${bot.pair} berhasil dibuat.`);
       } finally {
@@ -404,10 +448,24 @@ export default function Bots({
       {data.bots.length === 0 ? (
         <p className="card muted center">Belum ada bot. Tekan “Buat Bot Baru” untuk mulai.</p>
       ) : (
-        <div className="stack">
-          {data.bots.map((bot) => (
-            <BotCard
+        <>
+        <div
+          ref={swapRef}
+          className="bot-swap"
+          role="region"
+          aria-roledescription="carousel"
+          aria-label="Daftar bot"
+          onScroll={onSwapScroll}
+        >
+          {data.bots.map((bot, index) => (
+            <div
               key={bot.id}
+              className="bot-swap-slide"
+              role="group"
+              aria-roledescription="slide"
+              aria-label={`Bot ${index + 1} dari ${data.bots.length}: ${bot.pair}`}
+            >
+            <BotCard
               bot={bot}
               highlighted={highlightBotId === bot.id}
               busy={busy === bot.id}
@@ -483,10 +541,29 @@ export default function Bots({
                 </div>
               ) : undefined}
             >
-              <BotActionChart botId={bot.id} pair={bot.pair} botStatus={bot.status} emergencyStopped={bot.emergencyStopped} />
+              <BotActionChart key={`${bot.id}-${bot.pair}`} botId={bot.id} pair={bot.pair} botStatus={bot.status} emergencyStopped={bot.emergencyStopped} />
             </BotCard>
+            </div>
           ))}
         </div>
+        {data.bots.length > 1 && (
+          <div className="bot-swap-dots" role="tablist" aria-label="Posisi bot">
+            {data.bots.map((bot, index) => (
+              <button
+                key={bot.id}
+                type="button"
+                role="tab"
+                aria-selected={activeBotIndex === index}
+                aria-label={`Lihat bot ${index + 1}: ${bot.pair}`}
+                className={`bot-swap-dot${activeBotIndex === index ? " is-active" : ""}`}
+                onClick={() => scrollToBotIndex(index)}
+              >
+                <span aria-hidden />
+              </button>
+            ))}
+          </div>
+        )}
+        </>
       )}
       {showCreateFab && !showForm && (
         <button
@@ -496,10 +573,7 @@ export default function Bots({
           title="Buat Bot Baru"
           onClick={openCreateForm}
         >
-          <span className="fab-icon-wrap" aria-hidden>
-            <RobotIcon className="fab-robot-icon" />
-            <span className="fab-plus-badge"><PlusIcon /></span>
-          </span>
+          <PlusIcon className="fab-plus-icon" />
         </button>
       )}
     </div>

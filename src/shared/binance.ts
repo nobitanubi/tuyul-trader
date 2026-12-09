@@ -252,6 +252,57 @@ export interface TestnetOrderResult {
   [key: string]: unknown;
 }
 
+// --- Filter order per pair (exchangeInfo) -----------------------------------
+// Tiap pair punya LOT_SIZE (stepSize/minQty) dan NOTIONAL
+// (minNotional) sendiri. Qty mentah dari sizing IDR (mis. ETH
+// 0,00523456) ditolak Binance "Filter failure: LOT_SIZE", dan
+// order kecil (modal Rp500rb x 25% ≈ 7,8 USDT) ditolak
+// "Filter failure: NOTIONAL" bila minimum pair 10 USDT. Karena
+// itu qty dinormalisasi ke stepSize pair dan nilai order dicek
+// terhadap minNotional pair sebelum order ditandatangani.
+export interface SymbolFilters {
+  stepSize: number;
+  minQty: number;
+  maxQty: number;
+  minNotional: number;
+}
+const symbolFiltersCache = new Map<string, { value: SymbolFilters; expiresAt: number }>();
+
+export async function getSymbolFilters(
+  symbol: string,
+  now: number = Date.now(),
+): Promise<SymbolFilters> {
+  const ticker = normalizeSymbol(symbol);
+  const cached = symbolFiltersCache.get(ticker);
+  if (cached && cached.expiresAt > now) return cached.value;
+  const url = `${testnetBaseUrl()}/api/v3/exchangeInfo?symbol=${ticker}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(3_000) });
+  if (!res.ok) throw new Error(`Filter pair ${symbol} tidak bisa dibaca (HTTP ${res.status}).`);
+  const data = (await res.json()) as {
+    symbols?: { filters?: { filterType?: string; stepSize?: string; minQty?: string; maxQty?: string; minNotional?: string }[] }[];
+  };
+  const list = data.symbols?.[0]?.filters ?? [];
+  const lot = list.find((f) => f.filterType === "LOT_SIZE");
+  const notional = list.find((f) => f.filterType === "NOTIONAL" || f.filterType === "MIN_NOTIONAL");
+  const value: SymbolFilters = {
+    stepSize: Number(lot?.stepSize) || 0,
+    minQty: Number(lot?.minQty) || 0,
+    maxQty: Number(lot?.maxQty) || Number.POSITIVE_INFINITY,
+    minNotional: Number(notional?.minNotional) || 0,
+  };
+  symbolFiltersCache.set(ticker, { value, expiresAt: now + 60 * 60_000 });
+  return value;
+}
+
+/** Bulatkan qty ke bawah ke kelipatan stepSize pair (presisi aman). */
+export function normalizeOrderQuantity(quantity: number, filters: SymbolFilters): number {
+  if (!Number.isFinite(quantity) || quantity <= 0) return 0;
+  if (!(filters.stepSize > 0)) return quantity;
+  const steps = Math.floor(quantity / filters.stepSize + 1e-9);
+  const decimals = Math.min(12, Math.max(0, Math.ceil(-Math.log10(filters.stepSize))));
+  return Number((steps * filters.stepSize).toFixed(decimals));
+}
+
 /**
  * Kirim signed MARKET order ke Binance Spot testnet (HMAC-SHA256).
  * Kredensial: argumen eksplisit (dari halaman Pengaturan, terdekripsi di
@@ -280,6 +331,44 @@ export async function placeTestnetOrder(
     throw new Error("Isi tepat satu dari quantity / quoteOrderQty (> 0).");
   }
 
+  // Validasi per pair: normalisasi qty ke stepSize LOT_SIZE dan
+  // cek minQty + minNotional pair ini sebelum order dikirim.
+  const filters = await getSymbolFilters(input.symbol);
+  let quantityText: string | null = null;
+  let quoteText: string | null = null;
+  if (hasQty) {
+    const qty = normalizeOrderQuantity(input.quantity as number, filters);
+    if (qty <= 0 || qty < filters.minQty) {
+      throw new Error(
+        `Order ${input.symbol} di bawah qty minimum pair (${filters.minQty}); qty ternormalisasi ${qty}. Naikkan modal bot.`,
+      );
+    }
+    if (qty > filters.maxQty) {
+      throw new Error(`Order ${input.symbol} melewati qty maksimum pair (${filters.maxQty}).`);
+    }
+    if (filters.minNotional > 0) {
+      const { price } = await getPrice(input.symbol);
+      if (price === null) {
+        throw new Error(`Nilai order ${input.symbol} tidak bisa divalidasi: harga testnet tidak tersedia.`);
+      }
+      const notional = qty * price;
+      if (notional < filters.minNotional) {
+        throw new Error(
+          `Nilai order ${input.symbol} ${notional.toFixed(2)} USDT di bawah minimum pair ${filters.minNotional} USDT. Naikkan modal bot.`,
+        );
+      }
+    }
+    quantityText = String(qty);
+  } else {
+    const quote = Math.floor((input.quoteOrderQty as number) * 100) / 100;
+    if (quote <= 0 || quote < filters.minNotional) {
+      throw new Error(
+        `Nilai order ${input.symbol} ${quote.toFixed(2)} USDT di bawah minimum pair ${filters.minNotional} USDT. Naikkan modal bot.`,
+      );
+    }
+    quoteText = quote.toFixed(2);
+  }
+
   const params = new URLSearchParams({
     symbol: normalizeSymbol(input.symbol),
     side: input.side,
@@ -287,8 +376,8 @@ export async function placeTestnetOrder(
     timestamp: String(Date.now()),
     recvWindow: "5000",
   });
-  if (hasQty) params.set("quantity", String(input.quantity));
-  if (hasQuote) params.set("quoteOrderQty", String(input.quoteOrderQty));
+  if (quantityText !== null) params.set("quantity", quantityText);
+  if (quoteText !== null) params.set("quoteOrderQty", quoteText);
 
   sign(params, credentials.apiSecret);
 

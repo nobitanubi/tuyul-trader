@@ -59,9 +59,10 @@ describe("FAB Buat Bot Baru", () => {
     );
   });
 
-  it("FAB ikon saja robot + plus, rasio 1:1 tanpa teks", () => {
-    assert.match(bots, /<RobotIcon className="fab-robot-icon" \/>/);
-    assert.match(bots, /<span className="fab-plus-badge"><PlusIcon \/><\/span>/);
+  it("FAB ikon plus saja, bulat simetris rasio 1:1 tanpa teks", () => {
+    assert.match(bots, /<PlusIcon className="fab-plus-icon" \/>/);
+    assert.doesNotMatch(bots, /fab-robot-icon|fab-plus-badge|fab-icon-wrap/);
+    assert.match(css, /\.fab-plus-icon \{ width: 32px; height: 32px;/);
     assert.match(bots, /aria-label="Buat Bot Baru"\s*\n\s*title="Buat Bot Baru"/);
     // Tidak ada teks terlihat di dalam FAB.
     assert.doesNotMatch(bots, /fab-create-bot"[\s\S]*?>\s*Buat Bot Baru\s*<\/button>/);

@@ -130,7 +130,11 @@ export interface StrategyRecommendationData {
   pair: string;
   message?: string;
   price?: number | null;
+  changePct?: number | null;
+  candleCount?: number;
   indicators?: {
+    smaFast: number;
+    smaSlow: number;
     rsi: number;
     momentumPct: number;
     volatilityPct: number;

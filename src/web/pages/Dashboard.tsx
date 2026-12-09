@@ -498,7 +498,7 @@ export default function Dashboard({
           <div className="stack">
             {activeBots.map((bot) => (
               <BotCard key={bot.id} bot={bot} simple onSelect={(b) => goBots(b.id)}>
-                <BotActionChart botId={bot.id} pair={bot.pair} mini botStatus={bot.status} emergencyStopped={bot.emergencyStopped} />
+                <BotActionChart key={`${bot.id}-${bot.pair}`} botId={bot.id} pair={bot.pair} mini botStatus={bot.status} emergencyStopped={bot.emergencyStopped} />
               </BotCard>
             ))}
           </div>

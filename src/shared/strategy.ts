@@ -202,17 +202,40 @@ export interface StrategyRecommendation {
  * 1 menit 60 terakhir, jadi ambang volatilitasnya per menit.
  * Risiko tidak pernah direkomendasikan "tinggi".
  */
+export interface RecommendationContext {
+  /** Pair aset yang dianalisis, mis. "ETH/USDT". */
+  pair: string;
+  /** Harga kini aset itu (USDT) dari testnet. */
+  price: number | null;
+  /** Perubahan harga aset itu selama jendela candle (%). */
+  changePct: number | null;
+  /** Jumlah candle 1m yang benar-benar dipakai. */
+  candleCount: number;
+}
+
 export function recommendStrategy(
   ind: MarketIndicators,
   balanceIdr: number,
+  context?: RecommendationContext,
 ): StrategyRecommendation {
   const vol = ind.volatilityPct;
   const profileLabel: AssetProfileLabel =
     vol < 0.03 ? "tenang" : vol < 0.08 ? "normal" : vol < 0.18 ? "volatil" : "sangat volatil";
   const fmt = (v: number, d = 2) => v.toFixed(d).replace(".", ",");
-  const base = [
-    `Tren ${ind.trend}, momentum ${ind.momentumPct >= 0 ? "+" : ""}${fmt(ind.momentumPct)}%, RSI ${fmt(ind.rsi, 0)}, volatilitas ${profileLabel} (${fmt(vol, 3)}%/menit).`,
-  ];
+  const smaGapPct = ind.smaSlow > 0 ? ((ind.smaFast - ind.smaSlow) / ind.smaSlow) * 100 : 0;
+  const base: string[] = [];
+  if (context) {
+    const priceText = context.price !== null && context.price > 0
+      ? `${context.price.toLocaleString("id-ID", { maximumFractionDigits: context.price >= 100 ? 2 : 6 })} USDT`
+      : "harga kini tidak tersedia";
+    const changeText = context.changePct !== null
+      ? `berubah ${context.changePct >= 0 ? "+" : ""}${fmt(context.changePct)}% dalam ${context.candleCount} candle 1 menit terakhir`
+      : `dari ${context.candleCount} candle 1 menit terakhir`;
+    base.push(`${context.pair} kini ${priceText}, ${changeText}.`);
+  }
+  base.push(
+    `Tren ${ind.trend}, SMA5 ${smaGapPct >= 0 ? "di atas" : "di bawah"} SMA20 (${smaGapPct >= 0 ? "+" : ""}${fmt(smaGapPct)}%), momentum ${ind.momentumPct >= 0 ? "+" : ""}${fmt(ind.momentumPct)}%, RSI ${fmt(ind.rsi, 0)}, volatilitas ${profileLabel} (${fmt(vol, 3)}%/menit).`,
+  );
   let strategy: StrategyKind;
   let risk: "rendah" | "sedang";
   let capitalPct: number;

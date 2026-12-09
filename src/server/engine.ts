@@ -409,6 +409,19 @@ async function processBot(
           : Number.POSITIVE_INFINITY,
       )
     : state.qty * priceIdr * (decision.sizePct / 100);
+  if (isOpen && !(orderAmountIdr > 0)) {
+    // Modal bot sudah terpakai penuh di posisi (mis. DCA sudah
+    // mengakumulasi 100% modal): ini hold, bukan order tidak valid.
+    summary.holds += 1;
+    auditDecision(db, bot, "hold", {
+      price, priceIdr: Math.round(priceIdr),
+      reason: `${strategy}: modal bot sudah terpakai penuh di posisi terbuka, tidak menambah order`,
+      indicators,
+    });
+    saveState(db, bot.id, state);
+    persistBotPnl(db, bot, state, priceIdr);
+    return;
+  }
   const rawPnlPct = state.qty > 0 ? ((priceIdr - state.avgPriceIdr) / state.avgPriceIdr) * 100 : null;
   const positionPnlPct = rawPnlPct === null ? null : state.direction === "long" ? rawPnlPct : -rawPnlPct;
   const unrealized =

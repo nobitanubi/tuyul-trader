@@ -244,7 +244,7 @@ section > .section-head { margin-bottom: 12px; }
   background: linear-gradient(100deg, #8b5cf6 5%, #6366f1 38%, #14b8a6 78%, #22c55e 105%);
   box-shadow: 0 6px 18px rgba(3,5,24,.35);
 }
-/* FAB Buat Bot Baru: ikon saja (robot + plus), rasio 1:1, melayang
+/* FAB Buat Bot Baru: ikon plus saja, bulat simetris rasio 1:1, melayang
    di atas nav bawah sejajar tepi kanan konten aplikasi (maks 560px,
    padding 16px). Muncul/hilang diatur IntersectionObserver pada
    tombol Tambah Bot di atas. */
@@ -258,32 +258,12 @@ section > .section-head { margin-bottom: 12px; }
   aspect-ratio: 1 / 1;
   padding: 0;
   border-radius: 50%;
+  display: grid;
+  place-items: center;
   box-shadow: 0 14px 34px rgba(2, 4, 18, .55);
   animation: fab-in .25s ease both;
 }
-.fab-icon-wrap {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-}
-.fab-robot-icon { width: 38px; height: 38px; color: #fff; }
-.fab-plus-badge {
-  position: absolute;
-  right: -5px;
-  bottom: -3px;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  aspect-ratio: 1 / 1;
-  border-radius: 50%;
-  background: rgba(255,255,255,.95);
-  color: #7c3aed;
-  box-shadow: 0 2px 8px rgba(2, 4, 18, .35);
-}
-.fab-plus-badge svg { width: 14px; height: 14px; }
+.fab-plus-icon { width: 32px; height: 32px; color: #fff; display: block; }
 @keyframes fab-in {
   from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1408,8 +1388,16 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
 .bot-actions-pager .icon-btn svg { width: 18px; height: 18px; }
 .bot-actions-pager .icon-btn:disabled { opacity: .4; cursor: not-allowed; }
 
-/* Zoom grafik kartu bot (halaman Bot) */
+/* Zoom grafik kartu bot (halaman Bot). Tinggi kolom kontrol:
+   5 tombol 24px + level 16px + pemisah 7px + 6 gap 2px +
+   padding 8px = 163px; tinggi plot grafik disamakan (simetris). */
+:root { --chart-controls-h: 163px; }
 .bot-chart-plot { position: relative; }
+@media (max-width: 640px) {
+  .bot-chart:not(.bot-chart-mini) .bot-chart-plot { height: var(--chart-controls-h); }
+  .bot-chart:not(.bot-chart-mini) .bot-chart-svg { height: 100%; margin-top: 0; }
+  .bot-chart:not(.bot-chart-mini) .chart-zoom-controls { top: 0; transform: none; height: var(--chart-controls-h); justify-content: space-between; }
+}
 .bot-chart-plot .bot-chart-svg { touch-action: none; cursor: grab; }
 .bot-chart-mini .bot-chart-svg { touch-action: auto; cursor: default; }
 .chart-zoom-controls {
@@ -1426,7 +1414,7 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
 }
 .chart-zoom-btn svg { width: 15px; height: 15px; display: block; }
 .chart-zoom-btn:disabled { opacity: .35; cursor: not-allowed; }
-.chart-zoom-level { font-size: .7rem; color: var(--muted); min-width: 24px; text-align: center; font-variant-numeric: tabular-nums; }
+.chart-zoom-level { font-size: .7rem; line-height: 16px; height: 16px; color: var(--muted); min-width: 24px; text-align: center; font-variant-numeric: tabular-nums; }
 .chart-controls-divider { width: 18px; height: 1px; margin: 3px 0; background: rgba(124,108,240,.4); }
 .chart-mode-btn.is-active { background: linear-gradient(135deg, #8b5cf6, #6d28d9); color: #fff; }
 .bot-chart-mini .bot-chart-plot { display: contents; }
@@ -1471,4 +1459,74 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
   .kpi-label { overflow-wrap: anywhere; }
   .bot-indicators { gap: 4px 9px; font-size: .78rem; }
   .chart-indicator-row, .bot-chart-foot { flex-wrap: wrap; }
+}
+
+/* Mode swap kartu bot halaman Bot (mobile): satu kartu penuh per
+   layar, geser kiri-kanan dengan scroll-snap + titik indikator.
+   Desktop tetap daftar vertikal biasa, titik disembunyikan.
+   Gestur geser kartu dimulai dari luar grafik: area grafik hanya
+   mengizinkan scroll vertikal halaman (pan-y), sedangkan plot SVG
+   tetap touch-action none untuk pan/zoom grafik itu sendiri. */
+.bot-swap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bot-swap-slide { min-width: 0; }
+.bot-swap-dots { display: none; }
+@media (max-width: 640px) {
+  .bot-swap {
+    flex-direction: row;
+    align-items: flex-start;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x mandatory;
+    scroll-behavior: smooth;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    /* Ruang bayangan kartu agar tidak terpotong tepi trek. */
+    padding: 2px 2px 10px;
+    margin: -2px -2px -10px;
+  }
+  .bot-swap::-webkit-scrollbar { display: none; }
+  .bot-swap-slide {
+    flex: 0 0 100%;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+  }
+  .bot-swap-dots {
+    display: flex;
+    justify-content: center;
+    gap: 2px;
+    margin-top: -4px;
+  }
+  .bot-swap-dot {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    background: none;
+    cursor: pointer;
+  }
+  .bot-swap-dot span {
+    display: block;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(167, 174, 214, .45);
+    transition: width .2s ease, background .2s ease;
+  }
+  .bot-swap-dot.is-active span {
+    width: 20px;
+    background: linear-gradient(90deg, var(--purple-soft), var(--mint));
+  }
+  .bot-chart:not(.bot-chart-mini) { touch-action: pan-y; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-swap { scroll-behavior: auto; }
+  .bot-swap-dot span { transition: none; }
 }

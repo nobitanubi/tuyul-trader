@@ -50,7 +50,7 @@ describe("rekomendasi strategi berbasis indikator", () => {
     assert.match(server, /path === '\/api\/strategy-recommendation'/);
     assert.match(server, /getKlines\(pair, '1m', 60\)/);
     assert.match(server, /computeIndicators\(series\)/);
-    assert.match(server, /recommendStrategy\(indicators, user\.balance_idr\)/);
+    assert.match(server, /recommendStrategy\(indicators, user\.balance_idr, \{/);
   });
 
   it("modal menampilkan rekomendasi jujur + tombol pakai", () => {

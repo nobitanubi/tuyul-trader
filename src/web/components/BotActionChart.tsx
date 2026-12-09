@@ -249,7 +249,7 @@ export function BotActionChart({
   // CSS grid; viewBox-nya lebih pendek supaya proporsional dengan
   // tinggi kolom kiri itu dan kartu keseluruhan lebih pendek.
   const w = mini ? 220 : 340;
-  const h = mini ? 80 : 118;
+  const h = mini ? 80 : 178;
   const padL = mini ? 6 : 36; // ruang kontrol vertikal di kiri grafik
   const padR = mini ? 10 : 46;
   const padT = mini ? 16 : 10;
@@ -298,9 +298,16 @@ export function BotActionChart({
   const scalePrices = candleMode
     ? visibleCandles.flatMap((c) => [c.high, c.low])
     : visPrices;
-  const pMin = scalePrices.length ? Math.min(...scalePrices) : 0;
-  const pMax = scalePrices.length ? Math.max(...scalePrices) : 1;
-  const pRange = pMax - pMin || Math.max(pMax * 0.002, 1e-9);
+  const rawMin = scalePrices.length ? Math.min(...scalePrices) : 0;
+  const rawMax = scalePrices.length ? Math.max(...scalePrices) : 1;
+  // Domain Y tidak diregangkan sepenuh tinggi untuk gerakan kecil:
+  // rentang minimum 0,25% dari harga, jadi aset tenang terlihat
+  // landai dan aset volatil terlihat besar gerakannya. Tanpa ini
+  // semua grafik aset terlihat sama (min-max dinormalisasi penuh).
+  const pMid = (rawMax + rawMin) / 2;
+  const pRange = Math.max((rawMax - rawMin) * 1.16, Math.abs(pMid) * 0.0025, 1e-9);
+  const pMin = pMid - pRange / 2;
+  const pMax = pMid + pRange / 2;
   const x = (t: number) =>
     tMax === tMin ? (padL + w - padR) / 2 : padL + ((t - tMin) / (tMax - tMin)) * (w - padL - padR);
   const y = (v: number) => padT + (1 - (v - pMin) / pRange) * (h - padT - padB);
@@ -417,6 +424,7 @@ export function BotActionChart({
         )}
         <svg
           viewBox={`0 0 ${w} ${h}`}
+          preserveAspectRatio={mini ? undefined : "none"}
           role="img"
           className="bot-chart-svg"
           aria-label={`Grafik harga ${pair} 60 menit, terakhir ${lastPrice !== null ? fmtPrice(lastPrice) : "-"} USDT`}

@@ -1282,13 +1282,25 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       });
     }
     const user = getUser(account.id);
+    const firstClose = closes[0] ?? null;
+    const lastPrice = current.price ?? closes[closes.length - 1] ?? null;
+    const changePct = firstClose !== null && lastPrice !== null && firstClose > 0
+      ? ((lastPrice - firstClose) / firstClose) * 100
+      : null;
     return sendJson(res, 200, {
       available: true,
       pair,
       price: current.price,
       priceSource: current.source,
+      changePct,
+      candleCount: closes.length,
       indicators,
-      recommendation: recommendStrategy(indicators, user.balance_idr),
+      recommendation: recommendStrategy(indicators, user.balance_idr, {
+        pair,
+        price: current.price,
+        changePct,
+        candleCount: closes.length,
+      }),
       ts: nowIso(),
     });
   }
