@@ -31,3 +31,19 @@ describe("KPI Total Profit/Loss beranda", () => {
     assert.match(css, /\.kpi-icon-neutral \{ color: var\(--muted\); \}/);
   });
 });
+
+describe("warna aksi + format nominal uang", () => {
+  const chart2 = readFileSync(join(root, "src/web/components/BotActionChart.tsx"), "utf8");
+  const fmt = readFileSync(join(root, "src/web/format.ts"), "utf8");
+  it("warna aksi sesuai konteks, persen posisi plus/minus", () => {
+    for (const cls of ["action-buy", "action-sell", "action-hold", "action-pause", "action-stop"])
+      assert.match(css, new RegExp(`\\.${cls} \\{ color:`));
+    assert.match(chart2, /actionToneClass\(lastEvent\.action, lastEvent\.label\)/);
+    assert.match(chart2, /value > 0 \? "pos" : value < 0 \? "neg"/);
+  });
+  it("nominal uang format Indonesia titik ribuan koma desimal", () => {
+    assert.match(fmt, /Intl\.NumberFormat\("id-ID"/);
+    assert.match(chart2, /toLocaleString\("id-ID"/);
+    assert.equal((50729.12).toLocaleString("id-ID", { maximumFractionDigits: 2 }), "50.729,12");
+  });
+});

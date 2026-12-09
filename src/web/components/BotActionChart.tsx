@@ -18,6 +18,31 @@ const MARKERS: Record<string, { action: ChartAction; className: string; label: s
 
 interface LivePoint { ts: string; price: number }
 
+/** Warna daftar aksi sesuai konteks: Beli hijau, Jual merah,
+ *  Tahan/Analisa amber, Pause oranye, Stop merah tua. */
+function actionToneClass(action: string, label: string): string {
+  const text = `${action} ${label}`.toLowerCase();
+  if (text.includes("emergency") || text.includes("stop")) return "action-stop";
+  if (text.includes("pause") || text.includes("jeda")) return "action-pause";
+  if (text.includes("hold") || text.includes("tahan") || text.includes("analisa")) return "action-hold";
+  if (text.includes("sell") || text.includes("jual")) return "action-sell";
+  if (text.includes("buy") || text.includes("beli")) return "action-buy";
+  return "";
+}
+
+/** Detail aksi dengan persen posisi berwarna: plus hijau, minus merah. */
+function renderDetail(detail: string) {
+  return detail.split(/([+-]?\d+(?:[.,]\d+)?%)/g).map((part, i) => {
+    if (!/^[+-]?\d+(?:[.,]\d+)?%$/.test(part)) return part;
+    const value = Number(part.replace("%", "").replace(",", "."));
+    return (
+      <span key={i} className={value > 0 ? "pos" : value < 0 ? "neg" : "balance-zero"}>
+        {part}
+      </span>
+    );
+  });
+}
+
 const fmtPrice = (v: number) =>
   v.toLocaleString("id-ID", { maximumFractionDigits: v >= 100 ? 2 : 6 });
 const fmtTime = (iso: string) =>
@@ -530,11 +555,11 @@ export function BotActionChart({
         </div>
         {lastEvent ? (
           <span>
-            {lastEvent.label}
+            <span className={actionToneClass(lastEvent.action, lastEvent.label)}>{lastEvent.label}</span>
             {lastEvent.price !== null ? ` · ${fmtPrice(lastEvent.price)} USDT` : ""}
             <span className="muted">
               {" "}· {relativeDateTime(lastEvent.createdAt)}
-              {!mini && ` · ${lastEvent.detail}`}
+              {!mini && <> · {renderDetail(lastEvent.detail)}</>}
             </span>
           </span>
         ) : (
@@ -548,8 +573,8 @@ export function BotActionChart({
               <ul className="bot-actions-list">
                 {(actionsData?.actions ?? data?.actions ?? []).map((e) => (
                   <li key={e.id}>
-                    <span>{e.label}{e.price !== null ? ` · ${fmtPrice(e.price)} USDT` : ""}</span>
-                    <span className="muted">{relativeDateTime(e.createdAt)} · {e.detail}</span>
+                    <span><span className={actionToneClass(e.action, e.label)}>{e.label}</span>{e.price !== null ? ` · ${fmtPrice(e.price)} USDT` : ""}</span>
+                    <span className="muted">{relativeDateTime(e.createdAt)} · {renderDetail(e.detail)}</span>
                   </li>
                 ))}
               </ul>

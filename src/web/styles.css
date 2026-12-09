@@ -835,6 +835,11 @@ section > .section-head { margin-bottom: 12px; }
 .marker-hold { color: #a78bfa; fill: #a78bfa; }
 .marker-pause { color: #fbbf24; fill: #fbbf24; }
 .marker-stop { color: #ef4444; fill: #ef4444; }
+.action-buy { color: #4ade80; }
+.action-sell { color: #fb7185; }
+.action-hold { color: #fbbf24; }
+.action-pause { color: #fb923c; }
+.action-stop { color: #dc2626; }
 .chart-marker-text { font-size: 10px; font-weight: 400; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 2px; }
 .bot-action-feed li { padding: 7px 0; }
