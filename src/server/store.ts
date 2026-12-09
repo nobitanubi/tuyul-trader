@@ -52,6 +52,36 @@ export const SNAPSHOT_TABLES = [
 
 export type Snapshot = Record<string, Record<string, unknown>[]>;
 
+/**
+ * Batas baris audit keputusan bot di snapshot. Engine menulis satu
+ * baris bot.decision per bot per tick (2 detik) — tanpa batas,
+ * snapshot membengkak MB-an dan SETIAP request (termasuk health)
+ * memuat/menghidrasi/menyimpan ulang seluruhnya: aplikasi lemot dan
+ * health bisa timeout. UI hanya membaca 50 aksi terakhir akun /
+ * 500 per bot, jadi 1.500 baris keputusan terbaru cukup. Baris audit
+ * lain (auth, topup untuk kurva ekuitas, aksi bot, keamanan) TIDAK
+ * dipangkas.
+ */
+export const MAX_DECISION_AUDIT_ROWS = 1_500;
+const PRUNED_AUDIT_ACTIONS = new Set(["bot.decision", "price_unavailable"]);
+
+export function pruneSnapshotAudit(snapshot: Snapshot): Snapshot {
+  const rows = snapshot.audit_log;
+  if (!Array.isArray(rows) || rows.length <= MAX_DECISION_AUDIT_ROWS) return snapshot;
+  let keptDecisions = 0;
+  const keptReversed: Record<string, unknown>[] = [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (PRUNED_AUDIT_ACTIONS.has(String(row.action))) {
+      keptDecisions += 1;
+      if (keptDecisions > MAX_DECISION_AUDIT_ROWS) continue;
+    }
+    keptReversed.push(row);
+  }
+  if (keptReversed.length === rows.length) return snapshot;
+  return { ...snapshot, audit_log: keptReversed.reverse() };
+}
+
 export function serializeDb(db: DatabaseSync): Snapshot {
   const snapshot: Snapshot = {};
   for (const table of SNAPSHOT_TABLES) {
@@ -63,7 +93,7 @@ export function serializeDb(db: DatabaseSync): Snapshot {
       snapshot[table] = []; // tabel belum ada di DB lama
     }
   }
-  return snapshot;
+  return pruneSnapshotAudit(snapshot);
 }
 
 const SAFE_IDENT = /^[a-z_][a-z0-9_]*$/;
@@ -81,17 +111,25 @@ export function hydrateDb(db: DatabaseSync, snapshot: Snapshot): void {
           (c) => c.name,
         ),
       );
+      // Prepared statement di-cache per bentuk kolom: menyiapkan ulang
+      // per baris membuat hidrasi snapshot besar ratusan ms.
+      const statements = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
       for (const row of rows) {
         const names = Object.keys(row).filter(
           (name) => cols.has(name) && SAFE_IDENT.test(name),
         );
         if (names.length === 0) continue;
-        const sql = `INSERT OR REPLACE INTO ${table} (${names.join(", ")}) VALUES (${names
-          .map(() => "?")
-          .join(", ")})`;
-        db.prepare(sql).run(
-          ...(names.map((name) => row[name] ?? null) as never[]),
-        );
+        const key = names.join(",");
+        let stmt = statements.get(key);
+        if (!stmt) {
+          stmt = db.prepare(
+            `INSERT OR REPLACE INTO ${table} (${names.join(", ")}) VALUES (${names
+              .map(() => "?")
+              .join(", ")})`,
+          );
+          statements.set(key, stmt);
+        }
+        stmt.run(...(names.map((name) => row[name] ?? null) as never[]));
       }
     }
     db.exec("COMMIT");
@@ -181,6 +219,27 @@ export async function loadSnapshotVersioned(
 }
 
 /**
+ * Versi snapshot saja (payload kecil) untuk cache instance hangat:
+ * bila versi sama dengan cache, snapshot MB-an tidak perlu diunduh
+ * dan di-parse ulang tiap polling 1 detik.
+ */
+export async function loadSnapshotVersion(
+  cfg: SupabaseConfig,
+): Promise<string | null> {
+  const res = await fetch(
+    `${cfg.url}/rest/v1/tuyul_state?id=eq.1&select=updated_at`,
+    { headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(10_000) },
+  );
+  if (!res.ok) {
+    throw new Error(
+      `Gagal membaca state Supabase (HTTP ${res.status}). Pastikan migrasi supabase/migrations/0001_tuyul.sql sudah dijalankan.`,
+    );
+  }
+  const rows = (await res.json()) as { updated_at?: string }[];
+  return rows[0]?.updated_at ?? null;
+}
+
+/**
  * Simpan snapshot hanya bila versi baris masih sama seperti saat dimuat
  * (optimistic concurrency). Mengembalikan false bila request lain sudah
  * menyimpan duluan — snapshot basi TIDAK menimpa yang lebih baru
@@ -191,15 +250,26 @@ export async function saveSnapshotConditional(
   snapshot: Snapshot,
   expectedVersion: string | null,
 ): Promise<boolean> {
+  return (await saveSnapshotConditionalVersioned(cfg, snapshot, expectedVersion)) !== null;
+}
+
+/** Sama seperti saveSnapshotConditional, mengembalikan versi baru (untuk cache). */
+export async function saveSnapshotConditionalVersioned(
+  cfg: SupabaseConfig,
+  snapshot: Snapshot,
+  expectedVersion: string | null,
+): Promise<string | null> {
   if (!expectedVersion) {
-    await saveSnapshot(cfg, snapshot);
-    return true;
+    return saveSnapshot(cfg, snapshot);
   }
   let next = Date.now();
   const prev = new Date(expectedVersion).getTime();
   if (Number.isFinite(prev) && next <= prev) next = prev + 1;
+  const nextVersion = new Date(next).toISOString();
   const res = await fetch(
-    `${cfg.url}/rest/v1/tuyul_state?id=eq.1&updated_at=eq.${encodeURIComponent(expectedVersion)}`,
+    // select=updated_at: tanpa ini return=representation mengunduh
+    // BALIK seluruh snapshot MB-an pada setiap simpan (tick 2 detik).
+    `${cfg.url}/rest/v1/tuyul_state?id=eq.1&updated_at=eq.${encodeURIComponent(expectedVersion)}&select=updated_at`,
     {
       method: "PATCH",
       headers: {
@@ -208,7 +278,7 @@ export async function saveSnapshotConditional(
       },
       body: JSON.stringify({
         data: snapshot,
-        updated_at: new Date(next).toISOString(),
+        updated_at: nextVersion,
       }),
       signal: AbortSignal.timeout(10_000),
     },
@@ -216,15 +286,17 @@ export async function saveSnapshotConditional(
   if (!res.ok) {
     throw new Error(`Gagal menyimpan state Supabase (HTTP ${res.status}).`);
   }
-  const rows = (await res.json().catch(() => [])) as unknown[];
-  return Array.isArray(rows) && rows.length > 0;
+  const rows = (await res.json().catch(() => [])) as { updated_at?: string }[];
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return rows[0]?.updated_at ?? nextVersion;
 }
 
-/** Simpan snapshot state (upsert baris id=1). */
+/** Simpan snapshot state (upsert baris id=1); kembalikan versi barunya. */
 export async function saveSnapshot(
   cfg: SupabaseConfig,
   snapshot: Snapshot,
-): Promise<void> {
+): Promise<string> {
+  const updatedAt = new Date().toISOString();
   const res = await fetch(`${cfg.url}/rest/v1/tuyul_state`, {
     method: "POST",
     headers: {
@@ -234,11 +306,12 @@ export async function saveSnapshot(
     body: JSON.stringify({
       id: 1,
       data: snapshot,
-      updated_at: new Date().toISOString(),
+      updated_at: updatedAt,
     }),
     signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) {
     throw new Error(`Gagal menyimpan state Supabase (HTTP ${res.status}).`);
   }
+  return updatedAt;
 }

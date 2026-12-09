@@ -23,7 +23,9 @@ function TestnetBalanceSection({ open, accountKey, bots }: { open: boolean; acco
     api.get("/api/testnet-balance"),
   );
   // Saldo testnet asli diperbarui berkala tanpa refresh manual.
-  useLivePolling(reload, 5_000);
+  // 15 detik: endpoint ini signed-call Binance + semua harga aset,
+  // polling 5 detik membebani server tanpa perubahan berarti.
+  useLivePolling(reload, 15_000);
   // Default terlipat dikendalikan Dashboard (tombol teks di bawah Top Up).
   // Pilihan aset dari modal mata: null = belum memilih, perilaku default
   // (8 teratas + lihat semua). Array = hanya aset terpilih yang tampil.

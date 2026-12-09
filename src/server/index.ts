@@ -76,16 +76,20 @@ import {
   registerLockSeconds,
   sessionAccount,
   sessionCookie,
+  sessionTokenFromCookie,
   verifyLogin,
   type Account,
 } from './auth.js';
 import {
   hydrateDb,
   SNAPSHOT_TABLES,
+  loadSnapshotVersion,
   loadSnapshotVersioned,
   saveSnapshotConditional,
+  saveSnapshotConditionalVersioned,
   serializeDb,
   supabaseConfig,
+  type Snapshot,
 } from './store.js';
 import { EmergencyStopError, emergencyStopBot, ensureBotEmergencyStopColumn, ensureBotTpSlColumns, ensureEngineTable, ensureExecutionColumns, ensureTransactionSides, manualCloseBotPosition, runEngineTick } from './engine.js';
 import { validateCapitalReservation } from '../shared/risk.js';
@@ -431,6 +435,16 @@ export function initDb(
   ensureAccountColumns(db);
   ensureNotificationTables(db);
   if (snapshot) hydrateDb(db, snapshot);
+  // Indeks query panas dibuat SETELAH hidrasi (insert massal tanpa
+  // indeks lebih cepat); tanpa ini tiap polling memindai audit_log/
+  // transactions penuh.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_audit_user_action_id ON audit_log (user_id, action, id);
+    CREATE INDEX IF NOT EXISTS idx_transactions_user_created ON transactions (user_id, created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_transactions_bot_side ON transactions (bot_id, side);
+    CREATE INDEX IF NOT EXISTS idx_bots_user ON bots (user_id, id);
+    CREATE INDEX IF NOT EXISTS idx_positions_bot_status ON positions (bot_id, status);
+  `);
   seedIfEmpty();
   migrateLegacyState();
   ensureBotTpSlColumns(db);
@@ -2884,6 +2898,32 @@ export function requestMutatesSnapshot(
   return hasNobi && !hasMarker;
 }
 
+/**
+ * Cache snapshot instance hangat: polling 1 detik tidak mengunduh
+ * ulang snapshot MB-an dari Supabase bila versinya belum berubah —
+ * cukup cek updated_at (payload kecil). Cache hanya dipakai bila
+ * versi cocok persis, jadi tidak pernah menyajikan state basi;
+ * simpan sukses memperbarui cache, konflik mengosongkannya.
+ */
+let snapshotCache: { version: string; data: Snapshot } | null = null;
+
+async function loadSnapshotCached(
+  cfg: NonNullable<ReturnType<typeof supabaseConfig>>,
+): Promise<{ data: Snapshot | null; version: string | null }> {
+  if (snapshotCache) {
+    const version = await loadSnapshotVersion(cfg);
+    if (version !== null && version === snapshotCache.version) {
+      return { data: snapshotCache.data, version };
+    }
+    snapshotCache = null;
+  }
+  const loaded = await loadSnapshotVersioned(cfg);
+  if (loaded.data && loaded.version) {
+    snapshotCache = { version: loaded.version, data: loaded.data };
+  }
+  return loaded;
+}
+
 export async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -2893,6 +2933,24 @@ export async function handleRequest(
     if (cfg) {
       const method = req.method ?? 'GET';
       const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+      // Jalur cepat publik tanpa sesi: health/auth-me tidak butuh
+      // snapshot sama sekali (mode deploy = auth wajib, belum login).
+      // Tanpa ini health memuat+menghidrasi snapshot penuh dan bisa
+      // 2–10 detik / 500 timeout padahal hanya cek hidup.
+      if (
+        method === 'GET' &&
+        (pathname === '/api/health' || pathname === '/api/auth/me') &&
+        !sessionTokenFromCookie(req.headers.cookie)
+      ) {
+        if (pathname === '/api/health') {
+          return sendJson(res, 200, {
+            ok: true, app: 'Tuyul Trader', mode: 'paper', killSwitch: false,
+          });
+        }
+        return sendJson(res, 200, {
+          authenticated: false, authRequired: true, username: null, consent: null,
+        });
+      }
       // Baca body sekali agar handler bisa diulang saat konflik versi
       // snapshot (request bersamaan menyimpan duluan).
       const rawBody =
@@ -2916,7 +2974,7 @@ export async function handleRequest(
       const maxAttempts = isTickPath ? 1 : 8;
 
       for (let attempt = 1; ; attempt++) {
-        const { data: snapshot, version } = await loadSnapshotVersioned(cfg);
+        const { data: snapshot, version } = await loadSnapshotCached(cfg);
         const memoryDb = new DatabaseSync(':memory:');
         try {
           initDb(memoryDb, snapshot);
@@ -2946,12 +3004,18 @@ export async function handleRequest(
               pathname === '/api/auth/register' ||
               pathname === '/api/auth/reset-password');
           if (shouldSave) {
-            const saved = await saveSnapshotConditional(
+            const serialized = serializeDb(memoryDb);
+            const newVersion = await saveSnapshotConditionalVersioned(
               cfg,
-              serializeDb(memoryDb),
+              serialized,
               version,
             );
-            if (!saved) {
+            if (newVersion) {
+              snapshotCache = { version: newVersion, data: serialized };
+            } else {
+              snapshotCache = null;
+            }
+            if (!newVersion) {
               if (attempt < maxAttempts) {
                 await new Promise((r) =>
                   setTimeout(r, 40 * attempt + Math.random() * 60),

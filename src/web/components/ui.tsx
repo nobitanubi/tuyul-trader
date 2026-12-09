@@ -27,7 +27,13 @@ export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
       const next = await loaderRef.current();
       // Respons lama yang datang belakangan tidak boleh menimpa
       // data yang lebih baru (race polling vs mutasi/polling lain).
-      if (seq === requestSeq.current) setData(next);
+      // Payload identik (polling saat tidak ada perubahan) tidak
+      // memicu render ulang seluruh halaman.
+      if (seq === requestSeq.current) {
+        setData((prev) =>
+          prev !== null && JSON.stringify(prev) === JSON.stringify(next) ? prev : next,
+        );
+      }
     } catch (e) {
       if (seq === requestSeq.current)
         setError(e instanceof Error ? e.message : "Terjadi kesalahan.");

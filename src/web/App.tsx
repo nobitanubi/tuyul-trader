@@ -176,7 +176,10 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [tab, authState]);
+    // Sekali per sesi masuk saja: perubahan kill switch dari Profil
+    // sudah memperbarui state lewat onKillSwitchChange. Fetch health
+    // tiap ganti tab hanya menambah beban snapshot server.
+  }, [authState]);
 
   // Swipe halaman hanya dari konten utama. Gestur milik swap kartu bot,
   // grafik, modal, input/slider, dan area horizontal lain dikecualikan
