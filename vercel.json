@@ -9,7 +9,7 @@
   ],
   "framework": "vite",
   "functions": {
-    "api/**/*.js": {
+    "api/index.js": {
       "maxDuration": 30
     }
   },
@@ -42,6 +42,10 @@
   ],
   "outputDirectory": "dist",
   "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index.js?__path=:path*"
+    },
     {
       "destination": "/index.html",
       "source": "/((?!api/).*)"
