@@ -46,5 +46,8 @@
       "destination": "/index.html",
       "source": "/((?!api/).*)"
     }
+  ],
+  "regions": [
+    "fra1"
   ]
 }
