@@ -4,6 +4,7 @@ import type { Bot } from "../types";
 import { balanceToneClass, balanceVsCapitalToneClass, pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { CheckIcon, CloseIcon, PauseIcon, PlayIcon, RobotIcon, ShieldIcon, SlidersIcon, StopIcon, SwapIcon, TargetIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
 import { useTradeMode } from "./trade-mode";
+import { CustomCheckbox } from "./controls";
 
 export { RobotIcon };
 
@@ -418,15 +419,15 @@ export function Performance24Chart({
           <li key={line.key}>
             <span className="perf24-swatch" style={{ background: line.color }} aria-hidden />
             <span className="perf24-legend-text">
-              <span className="perf24-legend-pair">
-                {line.pair}{" "}
+              <span className="perf24-legend-pair">{line.pair}</span>
+              <span className="perf24-legend-detail">
+                {line.strategy ? (
+                  <span className="perf24-legend-strategy muted">{strategyLabel[line.strategy] ?? line.strategy}</span>
+                ) : <span />}
                 <strong className={line.totalIdr > 0 ? "pos" : line.totalIdr < 0 ? "neg" : "balance-zero"}>
                   {rpSigned(line.totalIdr)}
                 </strong>
               </span>
-              {line.strategy ? (
-                <span className="perf24-legend-strategy muted">{strategyLabel[line.strategy] ?? line.strategy}</span>
-              ) : null}
             </span>
           </li>
         ))}
@@ -494,7 +495,7 @@ export function AppHeader() {
               <li>Trading live masih terkunci sampai key live diisi di Profil dan aktivasi final dilakukan.</li>
             </ul>
             <label className="live-agree">
-              <input type="checkbox" checked={liveAgree} onChange={(e) => setLiveAgree(e.target.checked)} />
+              <CustomCheckbox ariaLabel="Saya paham risiko mode Live" checked={liveAgree} onChange={setLiveAgree} />
               <span>Saya paham risikonya dan bertanggung jawab atas keputusan trading saya.</span>
             </label>
             <label className="field">
@@ -557,6 +558,7 @@ export function BotCard({
   panel?: React.ReactNode;
 }) {
   const stopped = Boolean(bot.emergencyStopped);
+  const closeOnTarget = Boolean(bot.closeOnTarget);
   const active = bot.status === "aktif" && !stopped;
   const strategy = strategyLabel[bot.strategy] ?? bot.strategy;
   const stale = bot.pnlRealtime === false;
@@ -588,6 +590,8 @@ export function BotCard({
         <div className="bot-title">
           <span className="bot-pair">{bot.pair}</span>
           {!simple && <span className="badge badge-strategy">{strategy}</span>}
+          {stopped && <span className="badge badge-red badge-stopped">Stop Darurat · Ditutup</span>}
+          {closeOnTarget && !stopped && <span className="badge badge-amber badge-stopped">Tutup saat target</span>}
           {bot.positionDirection && (
             <span className={`badge ${bot.positionDirection === "long" ? "badge-green" : "badge-red"}`}>
               {bot.positionDirection === "long" ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />}
@@ -597,19 +601,19 @@ export function BotCard({
         </div>
         {!simple && (
           <div className="bot-head-actions" role="group" aria-label={`Aksi bot ${bot.pair}`}>
-            <button type="button" className="bot-icon-btn" aria-label="Atur & Detail" title="Atur & Detail" aria-haspopup="dialog" aria-expanded={panelOpen} disabled={busy || !onOpenPanel} onClick={() => onOpenPanel?.(bot)}>
+            <button type="button" className="bot-icon-btn" aria-label="Atur & Detail" aria-haspopup="dialog" aria-expanded={panelOpen} disabled={busy || !onOpenPanel} onClick={() => onOpenPanel?.(bot)}>
               <SlidersIcon />
             </button>
-            {stopped ? (
-              <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label="Aktifkan lagi" title="Aktifkan lagi" disabled={busy} onClick={() => onReactivate?.(bot)}>
+            {stopped || closeOnTarget ? (
+              <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label="Aktifkan lagi" disabled={busy} onClick={() => onReactivate?.(bot)}>
                 <PlayIcon />
               </button>
             ) : (
-              <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label={active ? "Pause" : "Lanjut"} title={active ? "Pause" : "Lanjut"} disabled={busy} onClick={() => onToggle?.(bot)}>
+              <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label={active ? "Pause" : "Lanjut"} disabled={busy} onClick={() => onToggle?.(bot)}>
                 {active ? <PauseIcon /> : <PlayIcon />}
               </button>
             )}
-            <button type="button" className="bot-icon-btn bot-icon-btn-danger" aria-label="Stop Darurat" title="Stop Darurat" disabled={busy || stopped} onClick={() => onEmergencyStop?.(bot)}>
+            <button type="button" className="bot-icon-btn bot-icon-btn-danger" aria-label="Stop Darurat" disabled={busy || stopped} onClick={() => onEmergencyStop?.(bot)}>
               <StopIcon />
             </button>
           </div>

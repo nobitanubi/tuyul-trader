@@ -1,13 +1,167 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy, StrategyRecommendationData } from "../types";
-import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
+import { balanceToneClass, num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
 import { MoneyInput } from "../components/MoneyInput";
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, PlusIcon, TargetIcon } from "../components/icons";
+import { ConfirmDialog, CustomSelect } from "../components/controls";
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, PlusIcon, TargetIcon } from "../components/icons";
 import { pairsFromAssetConfig, readSelectedAssets } from "../asset-config";
 
+
+
+/**
+ * Rekomendasi cerdas berbasis indikator aset (aturan/indikator dari
+ * data testnet, BUKAN AI eksternal dan bukan janji profit). Dipakai
+ * sama di modal buat bot dan modal Atur & Detail bot yang sudah ada.
+ */
+function RecommendationBox({
+  pair,
+  loading,
+  data,
+  onApply,
+}: {
+  pair: string;
+  loading: boolean;
+  data: StrategyRecommendationData | null;
+  onApply: () => void;
+}) {
+  return (
+    <section className="recommendation-box" aria-label="Rekomendasi strategi">
+      <p className="recommendation-title">
+        <TargetIcon /> Rekomendasi cerdas berbasis indikator
+      </p>
+      {loading ? (
+        <p className="muted">Menganalisis kondisi pasar {pair} dari data testnet…</p>
+      ) : data?.available && data.recommendation ? (
+        <>
+          <p className="recommendation-main">
+            {strategyLabel[data.recommendation.strategy]} · Risiko{" "}
+            {riskLabel[data.recommendation.risk]} · Modal{" "}
+            {rp(data.recommendation.capitalIdr)}
+          </p>
+          <ul className="recommendation-reasons">
+            {data.recommendation.reasons.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+          <button type="button" className="btn btn-topup recommendation-apply" onClick={onApply}>
+            Pakai rekomendasi
+          </button>
+        </>
+      ) : (
+        <p className="muted">
+          {data?.message ?? "Data pasar testnet belum cukup untuk rekomendasi."}
+        </p>
+      )}
+      <p className="muted recommendation-note">
+        Analisis aturan/indikator dari data testnet 60 menit terakhir, bukan AI
+        eksternal dan bukan janji profit.
+      </p>
+    </section>
+  );
+}
+
+/**
+ * Judul Strategi + akordeon Rekomendasi/Pelajari. Dipakai sama di
+ * paling atas modal buat bot dan modal Atur & Detail. Rekomendasi
+ * berisi narasi rekomendasi yang sudah ada; Pelajari menjelaskan
+ * strategi + risiko sesuai perilaku nyata mesin bot.
+ */
+function StrategySection({
+  pair,
+  loading,
+  data,
+  onApply,
+}: {
+  pair: string;
+  loading: boolean;
+  data: StrategyRecommendationData | null;
+  onApply: () => void;
+}) {
+  const [open, setOpen] = useState<"rekomendasi" | "pelajari" | null>("rekomendasi");
+  const baseId = useId().replace(/:/g, "");
+  const toggle = (panel: "rekomendasi" | "pelajari") =>
+    setOpen((current) => (current === panel ? null : panel));
+  return (
+    <section className="strategy-guide" aria-label="Strategi">
+      <h3 className="strategy-guide-title">Strategi</h3>
+      <div className="strategy-accordion" role="group" aria-label="Rekomendasi dan pelajari strategi">
+        <button
+          type="button"
+          className={`strategy-accordion-btn${open === "rekomendasi" ? " is-open" : ""}`}
+          aria-expanded={open === "rekomendasi"}
+          aria-controls={`${baseId}-rekomendasi`}
+          onClick={() => toggle("rekomendasi")}
+        >
+          <TargetIcon /> Rekomendasi
+          <ChevronRightIcon className="strategy-accordion-chevron" />
+        </button>
+        <button
+          type="button"
+          className={`strategy-accordion-btn${open === "pelajari" ? " is-open" : ""}`}
+          aria-expanded={open === "pelajari"}
+          aria-controls={`${baseId}-pelajari`}
+          onClick={() => toggle("pelajari")}
+        >
+          <InfoIcon /> Pelajari
+          <ChevronRightIcon className="strategy-accordion-chevron" />
+        </button>
+      </div>
+      {open === "rekomendasi" && (
+        <div id={`${baseId}-rekomendasi`} className="strategy-accordion-panel">
+          <RecommendationBox pair={pair} loading={loading} data={data} onApply={onApply} />
+        </div>
+      )}
+      {open === "pelajari" && (
+        <div id={`${baseId}-pelajari`} className="strategy-accordion-panel strategy-learn">
+          <div className="strategy-learn-item">
+            <h4>Scalping</h4>
+            <p>
+              Mengikuti tren yang terkonfirmasi indikator (SMA, RSI, momentum,
+              volatilitas): tren naik membuka Long, tren turun membuka Short
+              paper. Cocok saat pasar bergerak searah; target dasar profit
+              0,6% dan stop-loss 0,3%, disesuaikan volatilitas aset dan risiko,
+              dengan kunci profit bertahap serta jeda antartransaksi.
+            </p>
+          </div>
+          <div className="strategy-learn-item">
+            <h4>Grid</h4>
+            <p>
+              Memanfaatkan harga yang bergerak menyamping dalam rentang:
+              membuka Long di bawah harga tengah saat penurunan berhenti, atau
+              Short paper di atas harga tengah saat kenaikan berhenti. Cocok
+              untuk pasar sideways; target dasar profit 0,9% dan stop-loss
+              0,45%, disesuaikan volatilitas aset dan risiko. Risikonya harga
+              menembus rentang dan terus bergerak melawan posisi.
+            </p>
+          </div>
+          <div className="strategy-learn-item">
+            <h4>DCA</h4>
+            <p>
+              Akumulasi Long bertahap mengikuti jadwal, dengan ukuran lebih
+              besar saat harga turun di bawah rata-rata. Cocok untuk rencana
+              lebih panjang atau pasar sangat volatil, bukan mengejar gerakan
+              cepat; target dasar profit 10% dan stop-loss 8%, diskalakan oleh
+              risiko. Modal bisa tertahan lebih lama dan pembelian bertahap
+              tidak menjamin harga akan pulih.
+            </p>
+          </div>
+          <div className="strategy-learn-item strategy-risk-learn">
+            <h4>Jenis risiko</h4>
+            <ul>
+              <li><strong>Rendah:</strong> target dan stop-loss lebih rapat, batas penurunan bot sebelum berhenti membuka posisi baru lebih ketat (5% bila tidak diubah di Profil). Gerakan hasil lebih kecil, tetapi posisi bisa tertutup lebih cepat oleh ayunan harga.</li>
+              <li><strong>Sedang:</strong> pengaturan dasar yang seimbang, dengan batas penurunan bawaan 10% bila tidak diubah di Profil.</li>
+              <li><strong>Tinggi:</strong> target dan stop-loss lebih lebar, batas penurunan bawaan 20% bila tidak diubah di Profil. Ruang gerak lebih besar, tetapi kerugian berjalan juga bisa jauh lebih besar.</li>
+            </ul>
+            <p>Angka target/stop-loss di atas adalah dasar sebelum penyesuaian volatilitas aset dan risiko; bukan janji profit.</p>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
 
 export default function Bots({
   accountKey,
@@ -29,6 +183,11 @@ export default function Bots({
   const [notice, setNotice] = useToast();
   const [actionError, setActionError] = useToast();
   const [showForm, setShowForm] = useState(false);
+  // Modal peringatan stop darurat: bot yang sedang dimintai pilihan
+  // lanjut stop (tutup posisi) atau batal. Datanya diambil dari
+  // polling realtime, jadi status transaksi ikut bergerak.
+  const [emergencyBotId, setEmergencyBotId] = useState<string | number | null>(null);
+  const [pendingDeleteBot, setPendingDeleteBot] = useState<Bot | null>(null);
   // Satu blok gabungan pengaturan + detail per bot.
   const [openPanel, setOpenPanel] = useState<string | number | null>(null);
   // Sorotan sesaat untuk bot yang ditunjuk dari beranda.
@@ -222,6 +381,47 @@ export default function Bots({
   const [editCapital, setEditCapital] = useState(0);
   const [editRisk, setEditRisk] = useState<Risk>("sedang");
   const [editStrategy, setEditStrategy] = useState<Strategy>("scalping");
+  // Rekomendasi cerdas yang sama untuk aset bot di modal Atur & Detail.
+  const [editRecommendation, setEditRecommendation] = useState<StrategyRecommendationData | null>(null);
+  const [editRecommendationLoading, setEditRecommendationLoading] = useState(false);
+  const openBotPair = data?.bots.find((b) => b.id === openPanel)?.pair ?? null;
+
+  useEffect(() => {
+    if (openPanel === null || !openBotPair) return;
+    let cancelled = false;
+    setEditRecommendationLoading(true);
+    setEditRecommendation(null);
+    api
+      .get<StrategyRecommendationData>(
+        `/api/strategy-recommendation?pair=${encodeURIComponent(openBotPair)}`,
+      )
+      .then((recData) => {
+        if (!cancelled) setEditRecommendation(recData);
+      })
+      .catch(() => {
+        if (!cancelled)
+          setEditRecommendation({
+            available: false,
+            pair: openBotPair,
+            message: "Rekomendasi belum bisa dimuat dari data pasar testnet.",
+          });
+      })
+      .finally(() => {
+        if (!cancelled) setEditRecommendationLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openPanel, openBotPair]);
+
+  // Pakai rekomendasi hanya mengisi form; tersimpan setelah Simpan.
+  const applyEditRecommendation = () => {
+    const rec = editRecommendation?.recommendation;
+    if (!rec) return;
+    setEditStrategy(rec.strategy);
+    setEditRisk(rec.risk);
+    setEditCapital(rec.capitalIdr);
+  };
 
   // Selalu dari state terakhir (functional) supaya angka kartu —
   // termasuk modal — langsung sinkron dengan respons server terbaru.
@@ -267,26 +467,44 @@ export default function Bots({
       }
     });
 
-  const botAction = (bot: Bot, action: "emergency-stop" | "reactivate") =>
+  // Stop darurat TIDAK langsung jalan: buka modal peringatan berisi
+  // status realtime transaksi berjalan, user memilih batal (ikon),
+  // tutup saat target TP/SL, atau tutup sekarang.
+  const askEmergencyStop = (bot: Bot) => setEmergencyBotId(bot.id);
+  const emergencyBot = data?.bots.find((b) => b.id === emergencyBotId) ?? null;
+
+  const confirmEmergencyStop = (bot: Bot, mode: "now" | "target") =>
     run(async () => {
-      if (
-        action === "emergency-stop" &&
-        !window.confirm(
-          `Stop darurat bot ${bot.pair}? Bot langsung berhenti dan terkunci sampai kamu menekan "Aktifkan lagi". Posisi tidak dijual otomatis.`,
-        )
-      )
-        return;
+      setBusy(bot.id);
+      try {
+        const { bot: updated, emergencyClose, closeOnTarget } = await api.post<{
+          bot: Bot;
+          emergencyClose: { realizedPnlIdr: number } | null;
+          closeOnTarget: { takeProfitPct: number; stopLossPct: number } | null;
+        }>(`/api/bots/${bot.id}/emergency-stop`, { mode });
+        replaceBot(updated);
+        setEmergencyBotId(null);
+        setNotice(
+          closeOnTarget
+            ? `Bot ${updated.pair} tidak membuka posisi baru. Posisi ditutup saat TP +${closeOnTarget.takeProfitPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}% atau SL -${closeOnTarget.stopLossPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%, lalu bot terkunci.`
+            : emergencyClose
+              ? `Bot ${updated.pair} stop darurat: posisi ditutup (${rpSigned(emergencyClose.realizedPnlIdr)}) dan bot terkunci.`
+              : `Bot ${updated.pair} kena stop darurat dan terkunci.`,
+        );
+      } finally {
+        setBusy(null);
+      }
+    });
+
+  const botAction = (bot: Bot, action: "reactivate") =>
+    run(async () => {
       setBusy(bot.id);
       try {
         const { bot: updated } = await api.post<{ bot: Bot }>(
           `/api/bots/${bot.id}/${action}`,
         );
         replaceBot(updated);
-        setNotice(
-          action === "emergency-stop"
-            ? `Bot ${updated.pair} kena stop darurat dan terkunci.`
-            : `Bot ${updated.pair} diaktifkan lagi.`,
-        );
+        setNotice(`Bot ${updated.pair} diaktifkan lagi.`);
       } finally {
         setBusy(null);
       }
@@ -339,8 +557,9 @@ export default function Bots({
       }
     });
 
-  const remove = (bot: Bot) => {
-    if (!window.confirm(`Hapus bot ${bot.pair}? Tindakan ini tidak bisa dibatalkan.`)) return;
+  const remove = (bot: Bot) => setPendingDeleteBot(bot);
+  const confirmRemove = (bot: Bot) => {
+    setPendingDeleteBot(null);
     void run(async () => {
       setBusy(bot.id);
       try {
@@ -407,7 +626,7 @@ export default function Bots({
         <div className="asset-modal create-bot-modal" role="dialog" aria-modal="true" aria-label="Buat bot baru" onClick={(e) => e.stopPropagation()}>
           <div className="section-head">
             <h2 className="card-title">Buat bot baru</h2>
-            <button type="button" className="icon-btn" aria-label="Tutup" title="Tutup" onClick={() => setShowForm(false)}>
+            <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setShowForm(false)}>
               <CloseIcon />
             </button>
           </div>
@@ -419,57 +638,34 @@ export default function Bots({
             void create();
           }}
         >
-          <section className="recommendation-box" aria-label="Rekomendasi strategi">
-            <p className="recommendation-title">
-              <TargetIcon /> Rekomendasi cerdas berbasis indikator
-            </p>
-            {recommendationLoading ? (
-              <p className="muted">Menganalisis kondisi pasar {pair} dari data testnet…</p>
-            ) : recommendation?.available && recommendation.recommendation ? (
-              <>
-                <p className="recommendation-main">
-                  {strategyLabel[recommendation.recommendation.strategy]} · Risiko{" "}
-                  {riskLabel[recommendation.recommendation.risk]} · Modal{" "}
-                  {rp(recommendation.recommendation.capitalIdr)}
-                </p>
-                <ul className="recommendation-reasons">
-                  {recommendation.recommendation.reasons.map((reason) => (
-                    <li key={reason}>{reason}</li>
-                  ))}
-                </ul>
-                <button
-                  type="button"
-                  className="btn btn-topup recommendation-apply"
-                  onClick={applyRecommendation}
-                >
-                  Pakai rekomendasi
-                </button>
-              </>
-            ) : (
-              <p className="muted">
-                {recommendation?.message ?? "Data pasar testnet belum cukup untuk rekomendasi."}
-              </p>
-            )}
-            <p className="muted recommendation-note">
-              Analisis aturan/indikator dari data testnet 60 menit terakhir, bukan janji profit.
-            </p>
-          </section>
+          <StrategySection
+            pair={pair}
+            loading={recommendationLoading}
+            data={recommendation}
+            onApply={applyRecommendation}
+          />
           <label className="field">
             <span>Pair</span>
-            <select value={pair} onChange={(e) => setPair(e.target.value)}>
-              {pairs.map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
+            <CustomSelect
+              ariaLabel="Pair"
+              value={pair}
+              options={pairs.map((p) => ({ value: p, label: p }))}
+              onChange={setPair}
+            />
             <span className="muted small">Dari aset pilihan beranda</span>
           </label>
           <label className="field">
             <span>Strategi</span>
-            <select value={strategy} onChange={(e) => setStrategy(e.target.value as Strategy)}>
-              <option value="scalping">Scalping</option>
-              <option value="dca">DCA</option>
-              <option value="grid">Grid</option>
-            </select>
+            <CustomSelect
+              ariaLabel="Strategi"
+              value={strategy}
+              options={[
+                { value: "scalping", label: "Scalping" },
+                { value: "dca", label: "DCA" },
+                { value: "grid", label: "Grid" },
+              ]}
+              onChange={setStrategy}
+            />
           </label>
           <label className="field">
             <span>Modal (Rp)</span>
@@ -477,11 +673,16 @@ export default function Bots({
           </label>
           <label className="field">
             <span>Risiko</span>
-            <select value={risk} onChange={(e) => setRisk(e.target.value as Risk)}>
-              <option value="rendah">Rendah</option>
-              <option value="sedang">Sedang</option>
-              <option value="tinggi">Tinggi</option>
-            </select>
+            <CustomSelect
+              ariaLabel="Risiko"
+              value={risk}
+              options={[
+                { value: "rendah", label: "Rendah" },
+                { value: "sedang", label: "Sedang" },
+                { value: "tinggi", label: "Tinggi" },
+              ]}
+              onChange={setRisk}
+            />
           </label>
           <button type="submit" className="btn btn-primary btn-block" disabled={creating}>
             {creating ? "Membuat…" : `Buat bot ${pair} · ${rp(capital || 0)}`}
@@ -529,14 +730,14 @@ export default function Bots({
                 setEditStrategy(b.strategy);
               }}
               onToggle={(b) => void toggle(b)}
-              onEmergencyStop={(b) => void botAction(b, "emergency-stop")}
+              onEmergencyStop={askEmergencyStop}
               onReactivate={(b) => void botAction(b, "reactivate")}
               panel={openPanel === bot.id ? (
                 <div className="asset-modal-backdrop" role="presentation" onClick={() => setOpenPanel(null)}>
                 <div className="asset-modal bot-detail-modal" role="dialog" aria-modal="true" aria-label={`Atur dan detail bot ${bot.pair}`} onClick={(e) => e.stopPropagation()}>
                   <div className="section-head">
                     <h2 className="card-title">Atur &amp; Detail · {bot.pair}</h2>
-                    <button type="button" className="icon-btn" aria-label="Tutup" title="Tutup" onClick={() => setOpenPanel(null)}>
+                    <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setOpenPanel(null)}>
                       <CloseIcon />
                     </button>
                   </div>
@@ -548,25 +749,41 @@ export default function Bots({
                       void saveEdit(bot);
                     }}
                   >
+                    <StrategySection
+                      pair={bot.pair}
+                      loading={editRecommendationLoading}
+                      data={editRecommendation}
+                      onApply={applyEditRecommendation}
+                    />
                     <label className="field">
                       <span>Modal (Rp)</span>
                       <MoneyInput value={editCapital} onChange={setEditCapital} placeholder="1.000.000" />
                     </label>
                     <label className="field">
                       <span>Strategi</span>
-                      <select value={editStrategy} onChange={(e) => setEditStrategy(e.target.value as Strategy)}>
-                        <option value="scalping">Scalping</option>
-                        <option value="dca">DCA</option>
-                        <option value="grid">Grid</option>
-                      </select>
+                      <CustomSelect
+                        ariaLabel="Strategi"
+                        value={editStrategy}
+                        options={[
+                          { value: "scalping", label: "Scalping" },
+                          { value: "dca", label: "DCA" },
+                          { value: "grid", label: "Grid" },
+                        ]}
+                        onChange={setEditStrategy}
+                      />
                     </label>
                     <label className="field">
                       <span>Risiko</span>
-                      <select value={editRisk} onChange={(e) => setEditRisk(e.target.value as Risk)}>
-                        <option value="rendah">Rendah</option>
-                        <option value="sedang">Sedang</option>
-                        <option value="tinggi">Tinggi</option>
-                      </select>
+                      <CustomSelect
+                        ariaLabel="Risiko"
+                        value={editRisk}
+                        options={[
+                          { value: "rendah", label: "Rendah" },
+                          { value: "sedang", label: "Sedang" },
+                          { value: "tinggi", label: "Tinggi" },
+                        ]}
+                        onChange={setEditRisk}
+                      />
                     </label>
                     <div className="bot-settings-actions">
                       <button
@@ -599,7 +816,6 @@ export default function Bots({
               className={`bot-swap-arrow bot-swap-arrow-prev${activeBotIndex <= 0 ? " is-end" : ""}`}
               style={swapCardHeight ? { top: swapCardHeight / 2 } : undefined}
               aria-label="Bot sebelumnya"
-              title="Bot sebelumnya"
               disabled={activeBotIndex <= 0}
               onClick={() => scrollToBotIndex(activeBotIndex - 1)}
             >
@@ -610,7 +826,6 @@ export default function Bots({
               className={`bot-swap-arrow bot-swap-arrow-next${activeBotIndex >= data.bots.length - 1 ? " is-end" : ""}`}
               style={swapCardHeight ? { top: swapCardHeight / 2 } : undefined}
               aria-label="Bot berikutnya"
-              title="Bot berikutnya"
               disabled={activeBotIndex >= data.bots.length - 1}
               onClick={() => scrollToBotIndex(activeBotIndex + 1)}
             >
@@ -638,12 +853,133 @@ export default function Bots({
         )}
         </>
       )}
+      {emergencyBot && (
+        <div
+          className="asset-modal-backdrop live-modal-backdrop"
+          role="presentation"
+          onClick={() => setEmergencyBotId(null)}
+        >
+          <div
+            className="asset-modal live-modal emergency-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={`Peringatan stop darurat bot ${emergencyBot.pair}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="section-head">
+              <h2 className="card-title">Peringatan Stop Darurat</h2>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Batal"
+                onClick={() => setEmergencyBotId(null)}
+              >
+                <CloseIcon />
+              </button>
+            </div>
+            {emergencyBot.openPosition ? (
+              <>
+                <p className="muted">
+                  Bot {emergencyBot.pair} masih punya transaksi berjalan. Pilih
+                  “Tutup sekarang” untuk menutup pada harga kini, atau “Tutup saat
+                  target” agar bot berhenti membuka posisi baru dan posisi ini
+                  ditutup otomatis saat menyentuh TP/SL yang sudah ditentukan,
+                  lalu bot terkunci sampai kamu menekan “Aktifkan lagi”.
+                </p>
+                <dl className="emergency-status" aria-label="Status realtime transaksi berjalan">
+                  <div><dt>Pair</dt><dd>{emergencyBot.pair}</dd></div>
+                  <div><dt>Arah</dt><dd>{emergencyBot.openPosition.direction === "long" ? "Long" : "Short"}</dd></div>
+                  <div><dt>Harga masuk</dt><dd>{rp(emergencyBot.openPosition.entryPriceIdr)}</dd></div>
+                  <div>
+                    <dt>Harga kini</dt>
+                    <dd>{emergencyBot.openPosition.currentPriceIdr !== null ? rp(emergencyBot.openPosition.currentPriceIdr) : "— belum tersedia"}</dd>
+                  </div>
+                  <div>
+                    <dt>P&amp;L berjalan</dt>
+                    <dd className={emergencyBot.openPosition.unrealizedPnlIdr !== null ? balanceToneClass(emergencyBot.openPosition.unrealizedPnlIdr) : undefined}>
+                      {emergencyBot.openPosition.unrealizedPnlIdr !== null
+                        ? `${rpSigned(emergencyBot.openPosition.unrealizedPnlIdr)} (${pct(emergencyBot.openPosition.unrealizedPnlPct ?? 0, 2)})`
+                        : "—"}
+                    </dd>
+                  </div>
+                  <div><dt>Saldo realtime</dt><dd>{rp(emergencyBot.balanceRealtimeIdr ?? emergencyBot.capitalIdr + emergencyBot.pnlIdr)}</dd></div>
+                </dl>
+                <p className="muted small">
+                  Status terakhir di atas diperbarui realtime; harga penutupan
+                  “Tutup sekarang” mengikuti harga saat tombol ditekan.
+                  {emergencyBot.openPosition.currentPriceIdr === null &&
+                    " Harga kini belum tersedia, jadi penutupan belum bisa dilakukan — tunggu sebentar atau batalkan."}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="muted">
+                  Bot {emergencyBot.pair} tidak punya transaksi berjalan, jadi
+                  “Tutup saat target” tidak relevan. “Stop sekarang” membuat bot
+                  langsung berhenti dan terkunci sampai kamu menekan “Aktifkan lagi”.
+                </p>
+                <dl className="emergency-status" aria-label="Status bot">
+                  <div><dt>Pair</dt><dd>{emergencyBot.pair}</dd></div>
+                  <div><dt>Saldo realtime</dt><dd>{rp(emergencyBot.balanceRealtimeIdr ?? emergencyBot.capitalIdr + emergencyBot.pnlIdr)}</dd></div>
+                </dl>
+              </>
+            )}
+            <p className="emergency-choice">
+              Pilih: batal, tutup saat target, atau {emergencyBot.openPosition ? "tutup" : "stop"} sekarang?
+            </p>
+            <div className="live-modal-actions emergency-actions">
+              <button
+                type="button"
+                className="btn btn-ghost emergency-cancel"
+                aria-label="Batal — tidak stop"
+                disabled={busy === emergencyBot.id}
+                onClick={() => setEmergencyBotId(null)}
+              >
+                <CloseIcon />
+              </button>
+              <button
+                type="button"
+                className="btn btn-target"
+                disabled={busy === emergencyBot.id || !emergencyBot.openPosition}
+                onClick={() => void confirmEmergencyStop(emergencyBot, "target")}
+              >
+                Tutup saat target
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={
+                  busy === emergencyBot.id ||
+                  (emergencyBot.openPosition !== null &&
+                    emergencyBot.openPosition !== undefined &&
+                    emergencyBot.openPosition.currentPriceIdr === null)
+                }
+                onClick={() => void confirmEmergencyStop(emergencyBot, "now")}
+              >
+                {busy === emergencyBot.id
+                  ? "Menutup…"
+                  : emergencyBot.openPosition
+                    ? "Tutup sekarang"
+                    : "Stop sekarang"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      <ConfirmDialog
+        open={pendingDeleteBot !== null}
+        heading="Hapus bot?"
+        message={pendingDeleteBot ? `Hapus bot ${pendingDeleteBot.pair}? Tindakan ini tidak bisa dibatalkan.` : ""}
+        confirmLabel="Hapus bot"
+        danger
+        onCancel={() => setPendingDeleteBot(null)}
+        onConfirm={() => { if (pendingDeleteBot) confirmRemove(pendingDeleteBot); }}
+      />
       {showCreateFab && !showForm && (
         <button
           type="button"
           className="btn btn-create-bot fab-create-bot"
           aria-label="Buat Bot Baru"
-          title="Buat Bot Baru"
           onClick={openCreateForm}
         >
           <PlusIcon className="fab-plus-icon" />

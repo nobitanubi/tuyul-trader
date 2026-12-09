@@ -13,11 +13,21 @@ export interface Bot {
   risk: Risk;
   status: BotStatus;
   emergencyStopped: boolean;
+  closeOnTarget?: { takeProfitPct: number; stopLossPct: number } | null;
   pnlPct: number;
   pnlIdr: number;
   winRate: number;
   pnlRealtime?: boolean;
   positionDirection?: "long" | "short" | null;
+  /** Status realtime transaksi berjalan (modal stop darurat). */
+  openPosition?: {
+    direction: "long" | "short";
+    quantity: number;
+    entryPriceIdr: number;
+    currentPriceIdr: number | null;
+    unrealizedPnlIdr: number | null;
+    unrealizedPnlPct: number | null;
+  } | null;
   marketIndicators?: {
     smaFast: number;
     smaSlow: number;

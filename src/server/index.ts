@@ -57,7 +57,7 @@ import {
   serializeDb,
   supabaseConfig,
 } from './store.js';
-import { ensureBotEmergencyStopColumn, ensureEngineTable, ensureTransactionSides, runEngineTick } from './engine.js';
+import { EmergencyStopError, emergencyStopBot, ensureBotEmergencyStopColumn, ensureEngineTable, ensureTransactionSides, runEngineTick } from './engine.js';
 import { assetProfile, computeIndicators, recommendStrategy, type AssetProfile, type MarketIndicators, type StrategyKind } from '../shared/strategy.js';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -110,6 +110,9 @@ function createSchema(): void {
     risk        TEXT    NOT NULL CHECK (risk IN ('rendah','sedang','tinggi')),
     status      TEXT    NOT NULL DEFAULT 'aktif' CHECK (status IN ('aktif','jeda')),
     emergency_stopped INTEGER NOT NULL DEFAULT 0,
+    close_on_target INTEGER NOT NULL DEFAULT 0,
+    close_target_tp_pct REAL,
+    close_target_sl_pct REAL,
     pnl_idr     INTEGER NOT NULL DEFAULT 0,
     pnl_pct     REAL    NOT NULL DEFAULT 0,
     win_rate    REAL    NOT NULL DEFAULT 0,
@@ -393,6 +396,9 @@ interface BotRow {
   risk: string;
   status: string;
   emergency_stopped: number;
+  close_on_target?: number;
+  close_target_tp_pct?: number | null;
+  close_target_sl_pct?: number | null;
   pnl_idr: number;
   pnl_pct: number;
   win_rate: number;
@@ -405,10 +411,20 @@ interface Bot {
   risk: string;
   status: string;
   emergencyStopped: boolean;
+  closeOnTarget: { takeProfitPct: number; stopLossPct: number } | null;
   pnlPct: number;
   pnlIdr: number;
   winRate: number;
   positionDirection: 'long' | 'short' | null;
+  /** Status realtime transaksi berjalan untuk modal stop darurat. */
+  openPosition: {
+    direction: 'long' | 'short';
+    quantity: number;
+    entryPriceIdr: number;
+    currentPriceIdr: number | null;
+    unrealizedPnlIdr: number | null;
+    unrealizedPnlPct: number | null;
+  } | null;
   marketIndicators: MarketIndicators | null;
   assetProfile: AssetProfile | null;
   trailing: { active: boolean; peakPnlPct: number; lockPct: number | null } | null;
@@ -421,16 +437,20 @@ const toBot = (r: BotRow): Bot => ({
   risk: r.risk,
   status: r.status,
   emergencyStopped: Boolean(r.emergency_stopped),
+  closeOnTarget: r.close_on_target
+    ? { takeProfitPct: r.close_target_tp_pct ?? 0, stopLossPct: r.close_target_sl_pct ?? 0 }
+    : null,
   pnlPct: r.capital_idr > 0 ? round2((r.pnl_idr / r.capital_idr) * 100) : 0,
   pnlIdr: r.pnl_idr,
   winRate: round1(r.win_rate),
   positionDirection: null,
+  openPosition: null,
   marketIndicators: null,
   assetProfile: null,
   trailing: null,
 });
 const BOT_COLS =
-  'id, pair, strategy, capital_idr, risk, status, emergency_stopped, pnl_idr, pnl_pct, ' +
+  'id, pair, strategy, capital_idr, risk, status, emergency_stopped, close_on_target, close_target_tp_pct, close_target_sl_pct, pnl_idr, pnl_pct, ' +
   "(SELECT CASE WHEN COUNT(*) = 0 THEN 0 ELSE 100.0 * SUM(amount_idr > 0) / COUNT(*) END " +
   "FROM transactions WHERE bot_id = bots.id AND side IN ('SELL', 'STOP_LOSS', 'COVER', 'COVER_STOP_LOSS')) AS win_rate";
 function listBots(userId: number): Bot[] {
@@ -502,6 +522,12 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
       }
     }
     const rounded = Math.round(pnlIdr);
+    const openCurrentIdr = pos && prices.get(bot.pair)?.price != null && fx
+      ? (prices.get(bot.pair)!.price as number) * fx.rate : null;
+    const openUnrealized = pos && openCurrentIdr !== null
+      ? (pos.side === 'SHORT' ? pos.entry_price - openCurrentIdr : openCurrentIdr - pos.entry_price) * pos.quantity
+      : null;
+    const openNotional = pos ? pos.entry_price * pos.quantity : 0;
     const currentPrice = prices.get(bot.pair)?.price ?? null;
     const history = histories.get(bot.id) ?? [];
     const indicators = currentPrice !== null ? computeIndicators([...history, currentPrice]) : computeIndicators(history);
@@ -518,6 +544,14 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
       pnlPct: bot.capitalIdr > 0 ? round2((rounded / bot.capitalIdr) * 100) : 0,
       pnlRealtime,
       positionDirection: pos ? (pos.side === 'SHORT' ? 'short' as const : 'long' as const) : null,
+      openPosition: pos ? {
+        direction: pos.side === 'SHORT' ? 'short' as const : 'long' as const,
+        quantity: pos.quantity,
+        entryPriceIdr: Math.round(pos.entry_price),
+        currentPriceIdr: openCurrentIdr !== null ? Math.round(openCurrentIdr) : null,
+        unrealizedPnlIdr: openUnrealized !== null ? Math.round(openUnrealized) : null,
+        unrealizedPnlPct: openUnrealized !== null && openNotional > 0 ? round2((openUnrealized / openNotional) * 100) : null,
+      } : null,
       marketIndicators: indicators,
       assetProfile: profile,
       trailing: pos
@@ -826,7 +860,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   'bot.create': 'Bot dibuat', 'bot.update': 'Pengaturan bot diubah',
   'bot.delete': 'Bot dihapus', 'bot.toggle': 'Status bot diubah',
   'bot.pause': 'Bot dijeda (Pause)', 'bot.resume': 'Bot dilanjutkan',
-  'bot.emergency_stop': 'Stop darurat bot', 'bot.reactivate': 'Bot diaktifkan lagi',
+  'bot.emergency_stop': 'Stop darurat bot', 'bot.emergency_stop_target': 'Stop darurat: tutup saat target', 'bot.reactivate': 'Bot diaktifkan lagi',
   'bot.action_rejected_locked': 'Aksi ditolak (bot terkunci)',
   testnet_order_failed: 'Order testnet gagal', engine_error: 'Error engine',
 };
@@ -865,7 +899,7 @@ const ACTIVITY_ACTIONS = `'bot.decision', 'buy', 'sell', 'price_unavailable',
   'risk_rejected', 'testnet_order_failed', 'engine_error',
   'engine.tick', 'kill_switch', 'bot.create', 'bot.update',
   'bot.delete', 'bot.toggle', 'bot.pause', 'bot.resume',
-  'bot.emergency_stop', 'bot.reactivate', 'bot.action_rejected_locked'`;
+  'bot.emergency_stop', 'bot.emergency_stop_target', 'bot.reactivate', 'bot.action_rejected_locked'`;
 
 // ---------------------------------------------------------------------- http
 
@@ -1179,7 +1213,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       totalProfitPct: equity.contributedIdr > 0 ? round2(((equity.balanceIdr - equity.contributedIdr) / equity.contributedIdr) * 100) : 0,
       winRate: s.winRate,
       totalTrades: s.totalTrades,
-      activeBots: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped).length,
+      activeBots: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped && !b.closeOnTarget).length,
       // Beranda: performa 1 hari = profit terealisasi per jam,
       // 24 jam terakhir bergulir (Asia/Jakarta) + ringkasannya.
       ...(() => {
@@ -1256,7 +1290,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       bots,
       summary: {
         total: bots.length,
-        active: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped).length,
+        active: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped && !b.closeOnTarget).length,
         totalPnlIdr: bots.reduce((sum, b) => sum + b.pnlIdr, 0),
       },
     });
@@ -1328,17 +1362,19 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   // PATCH /api/bots/:id · POST /api/bots/:id/{toggle,pause,resume,
   // emergency-stop,reactivate} · DELETE /api/bots/:id
-  // Stop darurat per bot mengunci bot (emergency_stopped=1, status
-  // jeda): toggle/pause/resume ditolak 409, hanya reactivate
-  // ("Aktifkan lagi") yang membuka kunci. Posisi TIDAK ditutup/dijual
-  // otomatis. Kill switch global akun di Pengaturan tidak berubah.
+  // Stop darurat per bot menutup posisi terbuka pada harga realtime
+  // (frontend wajib menampilkan modal peringatan status terakhir +
+  // pilihan lanjut/batal dulu), lalu mengunci bot: toggle/pause/
+  // resume ditolak 409, hanya reactivate yang membuka kunci. Tanpa
+  // posisi bot tetap stop+terkunci. Pause tidak menutup posisi.
+  // Kill switch global akun di Pengaturan tidak berubah.
   if (botMatch) {
     const id = Number(botMatch[1]);
     const action = botMatch[3] ?? null;
     const isToggle = action !== null;
 
     if (method === 'POST' && action) {
-      await readJsonBody(req); // body opsional, tetap divalidasi bila ada
+      const actionBody = await readJsonBody(req); // body opsional, tetap divalidasi bila ada
       const row = getBotRow(id, account.id); // bot akun lain = 404
       const stopped = Boolean(row.emergency_stopped);
       const lockedError = () =>
@@ -1346,18 +1382,26 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           409,
           `Bot ${row.pair} dalam stop darurat dan terkunci. Tekan "Aktifkan lagi" di kartu bot untuk membukanya.`,
         );
+      let emergencyClose: unknown = undefined;
+      let closeOnTarget: unknown = undefined;
       if (action === 'emergency-stop') {
-        db.prepare(
-          'UPDATE bots SET emergency_stopped = 1, status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
-        ).run('jeda', nowIso(), id, account.id);
-        audit('bot.emergency_stop', { id, pair: row.pair }, account.id);
+        const mode = actionBody.mode === undefined ? 'now' : actionBody.mode;
+        if (mode !== 'now' && mode !== 'target') throw bad('mode stop darurat harus "now" atau "target"');
+        try {
+          const result = await emergencyStopBot(db, id, account.id, mode);
+          emergencyClose = result.closedPosition;
+          closeOnTarget = result.closeOnTarget;
+        } catch (err) {
+          if (err instanceof EmergencyStopError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
       } else if (action === 'reactivate') {
         db.prepare(
-          'UPDATE bots SET emergency_stopped = 0, status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+          'UPDATE bots SET emergency_stopped = 0, close_on_target = 0, status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
         ).run('aktif', nowIso(), id, account.id);
         audit('bot.reactivate', { id, pair: row.pair }, account.id);
       } else if (action === 'pause' || action === 'resume' || action === 'toggle') {
-        if (stopped) {
+        if (stopped || row.close_on_target) {
           audit('bot.action_rejected_locked', { id, pair: row.pair, action }, account.id);
           throw lockedError();
         }
@@ -1367,7 +1411,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         audit(action === 'toggle' ? 'bot.toggle' : `bot.${action}`, { id, pair: row.pair, status }, account.id);
       }
       const bot = await realtimeBot(account.id, id);
-      return sendJson(res, 200, { bot });
+      return sendJson(res, 200, emergencyClose === undefined ? { bot } : { bot, emergencyClose, closeOnTarget });
     }
 
     if (method === 'PATCH' && !isToggle) {

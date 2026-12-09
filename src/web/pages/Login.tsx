@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import { RobotIcon } from "../components/icons";
+import { PasswordField } from "../components/controls";
 
 type Mode = "login" | "register";
 
@@ -92,23 +93,23 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
         </label>
         <label className="field">
           <span>Kata sandi</span>
-          <input
-            type="password"
+          <PasswordField
+            ariaLabel="Kata sandi"
             autoComplete={mode === "register" ? "new-password" : "current-password"}
             placeholder={mode === "register" ? "Minimal 8 karakter" : "Kata sandi"}
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={setPassword}
           />
         </label>
         {mode === "register" && (
           <label className="field">
             <span>Konfirmasi kata sandi</span>
-            <input
-              type="password"
+            <PasswordField
+              ariaLabel="Konfirmasi kata sandi"
               autoComplete="new-password"
               placeholder="Ulangi kata sandi"
               value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
+              onChange={setConfirmPassword}
             />
           </label>
         )}

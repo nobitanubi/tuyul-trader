@@ -4,6 +4,7 @@ import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
 import { balanceToneClass, rp } from "../format";
 import { ErrorBox, Loading, Toast, Toggle, useLivePolling, useToast, useLoad } from "../components/ui";
 import { useTradeMode } from "../components/trade-mode";
+import { ConfirmDialog, NumberField, PasswordField } from "../components/controls";
 import { BellIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, KeyIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
 
 export default function Profile({
@@ -37,6 +38,7 @@ export default function Profile({
   const [secretInput, setSecretInput] = useState("");
   const [credBusy, setCredBusy] = useState(false);
   const [openPanel, setOpenPanel] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"kill" | "deleteKey" | "logout" | null>(null);
   const togglePanel = (key: string) =>
     setOpenPanel((prev) => (prev === key ? null : key));
 
@@ -70,14 +72,15 @@ export default function Profile({
     }
   }
 
-  async function toggleKillSwitch(next: boolean) {
-    if (
-      next &&
-      !window.confirm(
-        "Aktifkan stop darurat? Semua bot berhenti trading sampai kamu mematikannya lagi.",
-      )
-    )
+  function toggleKillSwitch(next: boolean) {
+    if (next) {
+      setConfirmAction("kill");
       return;
+    }
+    void performKillSwitch(false);
+  }
+
+  async function performKillSwitch(next: boolean) {
     setBusy(true);
     setActionError(null);
     setNotice(null);
@@ -129,13 +132,11 @@ export default function Profile({
     }
   }
 
-  async function deleteCredentials() {
-    if (
-      !window.confirm(
-        "Hapus key testnet dari pengaturan? Bot kembali paper (kecuali ada key di env server).",
-      )
-    )
-      return;
+  function deleteCredentials() {
+    setConfirmAction("deleteKey");
+  }
+
+  async function performDeleteCredentials() {
     setCredBusy(true);
     setActionError(null);
     setNotice(null);
@@ -196,8 +197,11 @@ export default function Profile({
     }
   }
 
-  async function logout() {
-    if (!window.confirm("Keluar dari Tuyul Trader?")) return;
+  function logout() {
+    setConfirmAction("logout");
+  }
+
+  async function performLogout() {
     setAuthBusy(true);
     setActionError(null);
     try {
@@ -328,28 +332,22 @@ export default function Profile({
             >
               <label className="field">
                 <span>API Key ({label.modeName})</span>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  placeholder={`Tempel API Key ${label.modeName}`} disabled={isLive}
+                <PasswordField
+                  ariaLabel={`API Key ${label.modeName}`}
+                  placeholder={`Tempel API Key ${label.modeName}`}
+                  disabled={isLive}
                   value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  onChange={setApiKeyInput}
                 />
               </label>
               <label className="field">
                 <span>Secret Key ({label.modeName})</span>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  placeholder={`Tempel Secret Key ${label.modeName}`} disabled={isLive}
+                <PasswordField
+                  ariaLabel={`Secret Key ${label.modeName}`}
+                  placeholder={`Tempel Secret Key ${label.modeName}`}
+                  disabled={isLive}
                   value={secretInput}
-                  onChange={(e) => setSecretInput(e.target.value)}
+                  onChange={setSecretInput}
                 />
               </label>
               <button
@@ -373,7 +371,7 @@ export default function Profile({
                 type="button"
                 className="btn btn-danger-ghost"
                 disabled={credBusy || credStatus?.source !== "settings"}
-                onClick={() => void deleteCredentials()}
+                onClick={deleteCredentials}
               >
                 Hapus key
               </button>
@@ -397,32 +395,32 @@ export default function Profile({
               >
                 <label className="field">
                   <span>Kata sandi sekarang</span>
-                  <input
-                    type="password"
+                  <PasswordField
+                    ariaLabel="Kata sandi sekarang"
                     autoComplete="current-password"
                     placeholder="Kata sandi sekarang"
                     value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    onChange={setCurrentPassword}
                   />
                 </label>
                 <label className="field">
                   <span>Kata sandi baru</span>
-                  <input
-                    type="password"
+                  <PasswordField
+                    ariaLabel="Kata sandi baru"
                     autoComplete="new-password"
                     placeholder="Kata sandi baru"
                     value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
+                    onChange={setNewPassword}
                   />
                 </label>
                 <label className="field">
                   <span>Konfirmasi kata sandi baru</span>
-                  <input
-                    type="password"
+                  <PasswordField
+                    ariaLabel="Konfirmasi kata sandi baru"
                     autoComplete="new-password"
                     placeholder="Ulangi kata sandi baru"
                     value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    onChange={setConfirmPassword}
                   />
                 </label>
                 <button
@@ -481,26 +479,24 @@ export default function Profile({
             >
               <label className="field">
                 <span>Batas risiko per transaksi (%)</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
+                <NumberField
+                  ariaLabel="Batas risiko per transaksi (%)"
                   min={0}
                   max={100}
-                  step="0.1"
+                  step={0.1}
                   value={maxRisk}
-                  onChange={(e) => setMaxRisk(e.target.value)}
+                  onChange={setMaxRisk}
                 />
               </label>
               <label className="field">
                 <span>Batas drawdown maksimum (%)</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
+                <NumberField
+                  ariaLabel="Batas drawdown maksimum (%)"
                   min={0}
                   max={100}
-                  step="0.1"
+                  step={0.1}
                   value={maxDrawdown}
-                  onChange={(e) => setMaxDrawdown(e.target.value)}
+                  onChange={setMaxDrawdown}
                 />
               </label>
               <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
@@ -548,7 +544,7 @@ export default function Profile({
           <ul className="help-text help-list muted small">
             {isLive ? <li>Mode Live memakai uang asli dan berisiko rugi. Eksekusi trading Live masih terkunci.</li> : <li>Modal &amp; profit dashboard adalah simulasi/paper (bukan uang asli), terpisah dari saldo Binance Testnet asli.</li>}
             {isLive ? <li>API key Live belum bisa diisi sampai aktivasi final. Nanti wajib trade-only tanpa withdrawal.</li> : <li>Isi API key testnet di menu API Key, lalu Tes koneksi untuk melihat saldo testnet asli.</li>}
-            <li>Tiap kartu bot punya Pause/Lanjut dan Stop Darurat per bot; bot yang kena stop darurat terkunci sampai tombol Aktifkan lagi ditekan.</li>
+            <li>Tiap kartu bot punya Pause/Lanjut dan Stop Darurat per bot. Pause hanya menjeda; Stop Darurat menampilkan peringatan status transaksi berjalan dengan pilihan batal, tutup saat target TP/SL (bot tidak membuka posisi baru), atau tutup sekarang; setelah posisi tertutup bot terkunci sampai tombol Aktifkan lagi ditekan.</li>
             <li>Stop darurat global di menu Batas Risiko menghentikan semua bot akun kamu.</li>
             {isLive ? <li>Mode Live dipilih, tetapi order uang asli belum berjalan.</li> : <li>Mode Testnet aktif: dana uji, bukan uang asli.</li>}
           </ul>,
@@ -570,11 +566,45 @@ export default function Profile({
           type="button"
           className="btn btn-logout btn-block"
           disabled={authBusy}
-          onClick={() => void logout()}
+          onClick={logout}
         >
           <LogoutIcon className="inline-icon" /> Keluar
         </button>
       )}
+      <ConfirmDialog
+        open={confirmAction !== null}
+        heading={
+          confirmAction === "kill"
+            ? "Aktifkan stop darurat?"
+            : confirmAction === "deleteKey"
+              ? "Hapus key testnet?"
+              : "Keluar dari Tuyul Trader?"
+        }
+        message={
+          confirmAction === "kill"
+            ? "Semua bot berhenti trading sampai kamu mematikannya lagi."
+            : confirmAction === "deleteKey"
+              ? "Bot kembali paper, kecuali ada key di env server."
+              : "Kamu akan keluar dari akun ini di perangkat ini."
+        }
+        confirmLabel={
+          confirmAction === "kill"
+            ? "Aktifkan stop darurat"
+            : confirmAction === "deleteKey"
+              ? "Hapus key"
+              : "Keluar"
+        }
+        danger={confirmAction !== "logout"}
+        busy={busy || credBusy || authBusy}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => {
+          const action = confirmAction;
+          setConfirmAction(null);
+          if (action === "kill") void performKillSwitch(true);
+          else if (action === "deleteKey") void performDeleteCredentials();
+          else if (action === "logout") void performLogout();
+        }}
+      />
     </div>
   );
 }

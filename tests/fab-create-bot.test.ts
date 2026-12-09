@@ -34,7 +34,7 @@ describe("FAB Buat Bot Baru", () => {
   });
 
   it("klik FAB dan tombol atas sama-sama membuka modal buat bot", () => {
-    assert.match(bots, /const openCreateForm = \(\) => setShowForm\(true\);/);
+    assert.match(bots, /const openCreateForm = \(\) => \{[\s\S]*?setShowForm\(true\);\s*\n\s*\};/);
     const clicks = bots.match(/onClick=\{openCreateForm\}/g) ?? [];
     assert.equal(clicks.length, 2);
   });
@@ -42,7 +42,7 @@ describe("FAB Buat Bot Baru", () => {
   it("form buat bot baru berupa modal grid 2 kolom, tutup backdrop/X", () => {
     assert.match(bots, /className="asset-modal-backdrop"[^>]*onClick=\{\(\) => setShowForm\(false\)\}/);
     assert.match(bots, /className="asset-modal create-bot-modal" role="dialog" aria-modal="true" aria-label="Buat bot baru"/);
-    assert.match(bots, /aria-label="Tutup" title="Tutup" onClick=\{\(\) => setShowForm\(false\)\}/);
+    assert.match(bots, /aria-label="Tutup" onClick=\{\(\) => setShowForm\(false\)\}/);
     assert.match(bots, /className="form create-bot-form"/);
     assert.match(css, /\.create-bot-form \{ display: grid; grid-template-columns: 1fr 1fr;/);
     // Sukses membuat bot: modal tertutup + toast pemberitahuan.
@@ -63,7 +63,7 @@ describe("FAB Buat Bot Baru", () => {
     assert.match(bots, /<PlusIcon className="fab-plus-icon" \/>/);
     assert.doesNotMatch(bots, /fab-robot-icon|fab-plus-badge|fab-icon-wrap/);
     assert.match(css, /\.fab-plus-icon \{ width: 32px; height: 32px;/);
-    assert.match(bots, /aria-label="Buat Bot Baru"\s*\n\s*title="Buat Bot Baru"/);
+    assert.match(bots, /aria-label="Buat Bot Baru"/);
     // Tidak ada teks terlihat di dalam FAB.
     assert.doesNotMatch(bots, /fab-create-bot"[\s\S]*?>\s*Buat Bot Baru\s*<\/button>/);
     assert.match(css, /\.fab-create-bot \{[^}]*width: 64px;[^}]*height: 64px;[^}]*aspect-ratio: 1 \/ 1;[^}]*padding: 0;[^}]*border-radius: 50%;/);

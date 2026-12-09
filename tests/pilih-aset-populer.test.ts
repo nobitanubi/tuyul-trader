@@ -52,7 +52,7 @@ describe("modal Pilih Aset kategori Populer/Lainnya", () => {
 
   it("cari, centang, dan simpan per akun tetap", () => {
     assert.match(dash, /assetSearch/);
-    assert.match(dash, /type="checkbox"/);
+    assert.match(dash, /<CustomCheckbox/);
     assert.match(assetConfig, /tuyul:testnet-assets:\$\{accountKey\}/);
     assert.match(dash, /assetConfigStorageKey\(accountKey\)/);
     assert.match(dash, /window\.localStorage\.setItem\(storageKey/);

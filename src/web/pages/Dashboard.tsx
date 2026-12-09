@@ -6,6 +6,7 @@ import { BotCard, ErrorBox, Loading, Performance24Chart, Toast, useLivePolling, 
 import { CheckIcon, CloseIcon, EyeIcon, PieIcon, PlusIcon, RefreshIcon, RobotIcon, SwapIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { BotActionChart } from "../components/BotActionChart";
 import { MoneyInput } from "../components/MoneyInput";
+import { CustomCheckbox, SearchField } from "../components/controls";
 import { useTradeMode } from "../components/trade-mode";
 import { POPULAR_ASSETS, assetConfigStorageKey, clearCategorySelection, lockedAssetReasons, readSelectedAssets, withLockedAssets } from "../asset-config";
 
@@ -149,7 +150,6 @@ function TestnetBalanceSection({ open, accountKey, bots }: { open: boolean; acco
             type="button"
             className="asset-picker-locked-check"
             aria-label={`${b.asset} tidak bisa disembunyikan: ${lockedReason}`}
-            title={`${b.asset} tidak bisa disembunyikan`}
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -161,8 +161,8 @@ function TestnetBalanceSection({ open, accountKey, bots }: { open: boolean; acco
             <CheckIcon />
           </button>
         ) : (
-          <input
-            type="checkbox"
+          <CustomCheckbox
+            ariaLabel={`Tampilkan aset ${b.asset}`}
             checked={checkedAssets.includes(b.asset)}
             onChange={() => toggleAsset(b.asset)}
           />
@@ -247,7 +247,6 @@ function TestnetBalanceSection({ open, accountKey, bots }: { open: boolean; acco
             className="icon-action"
             aria-label="Pilih aset yang ditampilkan"
             aria-haspopup="dialog"
-            title="Pilih aset yang ditampilkan"
             onClick={openPicker}
           >
 <EyeIcon />
@@ -256,7 +255,6 @@ function TestnetBalanceSection({ open, accountKey, bots }: { open: boolean; acco
             type="button"
             className={`icon-action${loading ? " icon-action-spinning" : ""}`}
             aria-label="Muat ulang saldo testnet"
-            title="Muat ulang"
             disabled={loading}
             onClick={() => void reload()}
           >
@@ -284,7 +282,6 @@ function TestnetBalanceSection({ open, accountKey, bots }: { open: boolean; acco
                 type="button"
                 className="icon-action"
                 aria-label="Tutup pilihan aset"
-                title="Tutup"
                 onClick={() => setPickerOpen(false)}
               >
 <CloseIcon />
@@ -296,11 +293,11 @@ function TestnetBalanceSection({ open, accountKey, bots }: { open: boolean; acco
             </p>
             <label className="field asset-search">
               <span>Cari aset</span>
-              <input
-                type="search"
+              <SearchField
+                ariaLabel="Cari aset"
                 value={assetSearch}
                 placeholder="mis. BTC"
-                onChange={(e) => setAssetSearch(e.target.value)}
+                onChange={setAssetSearch}
               />
             </label>
             {balances.length === 0 ? (

@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { TransactionsData, TxFilter } from "../types";
 import { num, relativeDateTime, rp, rpSigned } from "../format";
 import { ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
+import { CustomSelect, SearchField } from "../components/controls";
 import { ChartIcon, DrawdownIcon, RobotIcon, SearchIcon, SlidersIcon, StopIcon, SwapIcon, ChevronLeftIcon, ChevronRightIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 
 const FILTERS: { key: TxFilter; label: string }[] = [
@@ -113,12 +114,12 @@ export default function Transactions() {
         {showSearch && (
           <label className="field search-field">
             <span className="sr-only">Cari pair</span>
-            <input
-              type="search"
+            <SearchField
               autoFocus
+              ariaLabel="Cari pair"
               placeholder="Cari pair, mis. BTC"
               value={query}
-              onChange={(e) => { setQuery(e.target.value); setPage(1); }}
+              onChange={(value) => { setQuery(value); setPage(1); }}
             />
           </label>
         )}
@@ -201,15 +202,13 @@ export default function Transactions() {
           <nav className="tx-pagination" aria-label="Paginasi riwayat transaksi">
             <label className="tx-per-page">
               <span>Per halaman</span>
-              <select
+              <CustomSelect
+                compact
+                ariaLabel="Jumlah transaksi per halaman"
                 value={perPage}
-                onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}
-                aria-label="Jumlah transaksi per halaman"
-              >
-                {[5, 10, 20, 50].map((n) => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </select>
+                options={[5, 10, 20, 50].map((n) => ({ value: n, label: String(n) }))}
+                onChange={(value) => { setPerPage(value); setPage(1); }}
+              />
             </label>
             <span className="tx-page-info" aria-live="polite">
               Halaman {num(safePage)} dari {num(totalPages)}

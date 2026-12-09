@@ -4,6 +4,7 @@ import type { BotActionChartData } from "../types";
 import { relativeDateTime } from "../format";
 import { ChartMarkerIcon, ChartMarkerShape, ChevronLeftIcon, ChevronRightIcon, CandleChartIcon, LineChartIcon, MinusIcon, PlusIcon, RefreshIcon, TrendDownIcon, TrendUpIcon, type ChartAction } from "./icons";
 import { useTradeMode } from "./trade-mode";
+import { CustomSelect } from "./controls";
 import { computeIndicators } from "../../shared/strategy";
 
 const POLL_MS = 1_000;
@@ -408,19 +409,19 @@ export function BotActionChart({
             onPointerDown={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
           >
-            <button type="button" className="chart-zoom-btn" aria-label="Zoom masuk" title="Zoom masuk" disabled={zoom >= 12} onClick={() => applyZoom(zoom * 1.6)}><PlusIcon /></button>
+            <button type="button" className="chart-zoom-btn" aria-label="Zoom masuk" disabled={zoom >= 12} onClick={() => applyZoom(zoom * 1.6)}><PlusIcon /></button>
             <span className="chart-zoom-level" aria-live="polite">{zoom.toLocaleString("id-ID", { maximumFractionDigits: 1 })}x</span>
-            <button type="button" className="chart-zoom-btn" aria-label="Zoom keluar" title="Zoom keluar" disabled={zoom <= 1} onClick={() => applyZoom(zoom / 1.6)}><MinusIcon /></button>
-            <button type="button" className="chart-zoom-btn" aria-label="Reset zoom" title="Reset zoom" disabled={zoom <= 1 && pan === 0} onClick={() => { setZoom(1); setPan(0); }}><RefreshIcon /></button>
+            <button type="button" className="chart-zoom-btn" aria-label="Zoom keluar" disabled={zoom <= 1} onClick={() => applyZoom(zoom / 1.6)}><MinusIcon /></button>
+            <button type="button" className="chart-zoom-btn" aria-label="Reset zoom" disabled={zoom <= 1 && pan === 0} onClick={() => { setZoom(1); setPan(0); }}><RefreshIcon /></button>
             <span className="chart-controls-divider" aria-hidden />
             <button
               type="button" className={`chart-zoom-btn chart-mode-btn${chartMode === "line" ? " is-active" : ""}`}
-              aria-label="Mode grafik garis" title="Grafik garis" aria-pressed={chartMode === "line"}
+              aria-label="Mode grafik garis" aria-pressed={chartMode === "line"}
               onClick={() => saveChartMode("line")}
             ><LineChartIcon /></button>
             <button
               type="button" className={`chart-zoom-btn chart-mode-btn${chartMode === "candle" ? " is-active" : ""}`}
-              aria-label="Mode grafik candlestick" title="Candlestick" aria-pressed={chartMode === "candle"}
+              aria-label="Mode grafik candlestick" aria-pressed={chartMode === "candle"}
               onClick={() => saveChartMode("candle")}
             ><CandleChartIcon /></button>
           </div>
@@ -593,26 +594,25 @@ export function BotActionChart({
             <div className="bot-actions-pager">
               <label className="muted small">
                 Per halaman{" "}
-                <select
+                <CustomSelect
+                  compact
+                  ariaLabel="Jumlah aksi per halaman"
                   value={actionsPerPage}
-                  onChange={(e) => { const v = Number(e.target.value); setActionsPerPage(v); void loadActions(1, v); }}
-                >
-                  <option value={5}>5</option>
-                  <option value={10}>10</option>
-                  <option value={20}>20</option>
-                </select>
+                  options={[5, 10, 20].map((n) => ({ value: n, label: String(n) }))}
+                  onChange={(v) => { setActionsPerPage(v); void loadActions(1, v); }}
+                />
               </label>
               <span className="muted small">
                 Halaman {actionsData?.actionsPage ?? data?.actionsPage ?? 1} dari {actionsData?.actionsTotalPages ?? data?.actionsTotalPages ?? 1}
                 {" · "}{actionsData?.actionsTotal ?? data?.actionsTotal ?? 0} aksi
               </span>
               <span className="bot-actions-pager-btns">
-                <button type="button" className="icon-btn" aria-label="Sebelumnya" title="Sebelumnya"
+                <button type="button" className="icon-btn" aria-label="Sebelumnya"
                   disabled={(actionsData?.actionsPage ?? 1) <= 1}
                   onClick={() => void loadActions((actionsData?.actionsPage ?? 1) - 1, actionsPerPage)}>
                   <ChevronLeftIcon />
                 </button>
-                <button type="button" className="icon-btn" aria-label="Berikutnya" title="Berikutnya"
+                <button type="button" className="icon-btn" aria-label="Berikutnya"
                   disabled={(actionsData?.actionsPage ?? 1) >= (actionsData?.actionsTotalPages ?? 1)}
                   onClick={() => void loadActions((actionsData?.actionsPage ?? 1) + 1, actionsPerPage)}>
                   <ChevronRightIcon />

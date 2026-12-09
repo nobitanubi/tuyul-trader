@@ -3,6 +3,7 @@ import { api, AUTH_EXPIRED_EVENT } from "./api";
 import type { AuthMe, Health } from "./types";
 import Login from "./pages/Login";
 import { AppHeader } from "./components/ui";
+import { PwaInstallPrompt } from "./components/PwaInstallPrompt";
 import { ChartIcon, HomeIcon, ProfileIcon, RobotIcon, StopIcon, SwapIcon } from "./components/icons";
 import { TradeModeProvider } from "./components/trade-mode";
 import Dashboard from "./pages/Dashboard";
@@ -186,6 +187,7 @@ export default function App() {
         </p>
       )}
 
+      <PwaInstallPrompt />
       <main className="main">
         {tab === "dashboard" && (
           <Dashboard

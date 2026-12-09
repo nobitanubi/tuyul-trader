@@ -88,10 +88,20 @@ export function ensureBotEmergencyStopColumn(db: DatabaseSync): void {
       (c) => c.name,
     ),
   );
-  if (cols.size > 0 && !cols.has("emergency_stopped")) {
-    db.exec(
-      "ALTER TABLE bots ADD COLUMN emergency_stopped INTEGER NOT NULL DEFAULT 0",
-    );
+  if (cols.size === 0) return;
+  if (!cols.has("emergency_stopped")) {
+    db.exec("ALTER TABLE bots ADD COLUMN emergency_stopped INTEGER NOT NULL DEFAULT 0");
+  }
+  // Mode "tutup saat target": bot tidak membuka posisi baru, engine
+  // hanya memantau TP/SL yang dibekukan saat mode dipilih.
+  if (!cols.has("close_on_target")) {
+    db.exec("ALTER TABLE bots ADD COLUMN close_on_target INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!cols.has("close_target_tp_pct")) {
+    db.exec("ALTER TABLE bots ADD COLUMN close_target_tp_pct REAL");
+  }
+  if (!cols.has("close_target_sl_pct")) {
+    db.exec("ALTER TABLE bots ADD COLUMN close_target_sl_pct REAL");
   }
 }
 
@@ -114,6 +124,9 @@ interface BotRow {
   capital_idr: number;
   risk: string;
   pnl_idr: number;
+  close_on_target?: number;
+  close_target_tp_pct?: number | null;
+  close_target_sl_pct?: number | null;
 }
 
 const nowIso = (): string => new Date().toISOString();
@@ -367,7 +380,7 @@ async function processBot(
   } else {
     state.peakPnlPct = 0;
   }
-  const decision = decide({
+  let decision = decide({
     strategy,
     price,
     history: state.history,
@@ -386,6 +399,48 @@ async function processBot(
   });
   state.history.push(price);
   if (state.history.length > 100) state.history.shift();
+
+  const closeOnTarget = Boolean(bot.close_on_target);
+  if (closeOnTarget) {
+    // Exit saja pada TP/SL yang sudah ditentukan saat mode dipilih:
+    // abaikan sinyal buka posisi, trailing, pembalikan tren, band
+    // grid, dan penambahan DCA. Tanpa posisi, finalkan stop terkunci.
+    if (state.qty <= 0 || state.avgPriceIdr <= 0) {
+      db.prepare(
+        "UPDATE bots SET emergency_stopped = 1, close_on_target = 0, status = 'jeda', updated_at = ? WHERE id = ? AND user_id = ?",
+      ).run(nowIso(), bot.id, bot.user_id);
+      audit(db, "bot.emergency_stop", JSON.stringify({ id: bot.id, pair: bot.pair, closedPosition: null, mode: "target" }), bot.user_id);
+      summary.holds += 1;
+      saveState(db, bot.id, state);
+      persistBotPnl(db, bot, state, priceIdr);
+      return;
+    }
+    const tpPct = bot.close_target_tp_pct ?? exitLevels.takeProfitPct;
+    const slPct = bot.close_target_sl_pct ?? exitLevels.stopLossPct;
+    const rawPct = ((priceIdr - state.avgPriceIdr) / state.avgPriceIdr) * 100;
+    const pnlPctNow = state.direction === "long" ? rawPct : -rawPct;
+    if (pnlPctNow >= tpPct || pnlPctNow <= -slPct) {
+      decision = {
+        action: state.direction === "long" ? "sell" : "buy",
+        direction: state.direction,
+        intent: "close",
+        sizePct: 100,
+        reason: pnlPctNow >= tpPct
+          ? `tutup saat target: take-profit ${state.direction} +${pnlPctNow.toFixed(2)}% >= ${tpPct}%`
+          : `tutup saat target: stop-loss ${state.direction} ${pnlPctNow.toFixed(2)}% <= -${slPct}%`,
+      };
+    } else {
+      summary.holds += 1;
+      auditDecision(db, bot, "hold", {
+        price, priceIdr: Math.round(priceIdr),
+        reason: `tutup saat target: posisi ${state.direction} ${pnlPctNow.toFixed(2)}%, menunggu TP +${tpPct}% / SL -${slPct}% (tidak membuka posisi baru)`,
+        indicators,
+      });
+      saveState(db, bot.id, state);
+      persistBotPnl(db, bot, state, priceIdr);
+      return;
+    }
+  }
 
   if (decision.action === "hold" || !decision.direction || !decision.intent) {
     summary.holds += 1;
@@ -546,7 +601,186 @@ async function processBot(
     reason: decision.reason,
     indicators,
   });
+  if (closeOnTarget && !isOpen && state.qty === 0) {
+    db.prepare(
+      "UPDATE bots SET emergency_stopped = 1, close_on_target = 0, status = 'jeda', updated_at = ? WHERE id = ? AND user_id = ?",
+    ).run(nowIso(), bot.id, bot.user_id);
+    audit(db, "bot.emergency_stop", JSON.stringify({ id: bot.id, pair: bot.pair, mode: "target", closedPosition: { direction, realizedPnlIdr: Math.round(realizedDelta) } }), bot.user_id);
+  }
   summary.orders += 1;
+}
+
+
+export class EmergencyStopError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export interface EmergencyClose {
+  direction: "long" | "short";
+  quantity: number;
+  entryPriceIdr: number;
+  closePriceIdr: number;
+  realizedPnlIdr: number;
+  orderSource: "paper" | "paper-short" | "testnet";
+}
+
+/**
+ * Stop darurat per bot: tutup posisi terbuka pada harga realtime
+ * terakhir (long lewat jalur paper/testnet seperti engine, short
+ * selalu paper-short), catat transaksi terealisasi, lalu kunci bot.
+ * Tanpa posisi: bot tetap di-stop + terkunci.
+ * Harga/kurs tidak tersedia = EmergencyStopError 503 dan TIDAK ada
+ * perubahan (posisi tidak ditutup memakai harga karangan/basi).
+ */
+export type EmergencyStopMode = "now" | "target";
+export interface CloseOnTarget { takeProfitPct: number; stopLossPct: number }
+
+export async function emergencyStopBot(
+  db: DatabaseSync,
+  botId: number,
+  userId: number,
+  mode: EmergencyStopMode = "now",
+): Promise<{ closedPosition: EmergencyClose | null; closeOnTarget: CloseOnTarget | null }> {
+  ensureEngineTable(db);
+  ensureBotEmergencyStopColumn(db);
+  ensureTransactionSides(db);
+  const bot = db.prepare(
+    "SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr FROM bots WHERE id = ? AND user_id = ?",
+  ).get(botId, userId) as BotRow | undefined;
+  if (!bot) throw new EmergencyStopError(404, "Bot tidak ditemukan");
+  const position = db.prepare(
+    "SELECT id, quantity, entry_price, side, opened_at FROM positions WHERE bot_id = ? AND status = 'open' AND quantity > 0 ORDER BY id DESC LIMIT 1",
+  ).get(bot.id) as { id: number; quantity: number; entry_price: number; side: string; opened_at: string } | undefined;
+
+  if (!position) {
+    db.prepare("UPDATE bots SET emergency_stopped = 1, close_on_target = 0, status = 'jeda', updated_at = ? WHERE id = ? AND user_id = ?")
+      .run(nowIso(), bot.id, userId);
+    audit(db, "bot.emergency_stop", JSON.stringify({ id: bot.id, pair: bot.pair, closedPosition: null, mode }), userId);
+    return { closedPosition: null, closeOnTarget: null };
+  }
+
+  if (mode === "target") {
+    // Bekukan TP/SL yang berlaku sekarang (profil aset dari
+    // volatilitas terukur bot ini). Bot jeda untuk posisi baru,
+    // engine tetap memantau exit saja sampai target tersentuh,
+    // lalu bot stop terkunci + kartu berwarna stop.
+    const state = loadState(db, bot);
+    const volatilityPct = computeIndicators(state.history)?.volatilityPct ?? null;
+    const strategy = (["scalping", "dca", "grid"].includes(bot.strategy) ? bot.strategy : "scalping") as StrategyKind;
+    const profile = assetProfile(strategy, bot.risk, volatilityPct);
+    const closeOnTarget = { takeProfitPct: profile.takeProfitPct, stopLossPct: profile.stopLossPct };
+    db.prepare(
+      `UPDATE bots SET emergency_stopped = 0, close_on_target = 1,
+         close_target_tp_pct = ?, close_target_sl_pct = ?, status = 'jeda', updated_at = ?
+       WHERE id = ? AND user_id = ?`,
+    ).run(closeOnTarget.takeProfitPct, closeOnTarget.stopLossPct, nowIso(), bot.id, userId);
+    audit(db, "bot.emergency_stop_target", JSON.stringify({ id: bot.id, pair: bot.pair, mode, closeOnTarget }), userId);
+    return { closedPosition: null, closeOnTarget };
+  }
+
+  const direction: Direction = position.side === "SHORT" ? "short" : "long";
+  const { price } = await getPrice(bot.pair);
+  const fx = price !== null ? await getUsdIdrRate() : null;
+  if (price === null || !fx) {
+    throw new EmergencyStopError(
+      503,
+      `Harga realtime ${bot.pair} belum tersedia, jadi posisi belum ditutup dan bot belum di-stop darurat. Coba lagi sebentar, atau batalkan.`,
+    );
+  }
+  const priceIdr = price * fx.rate;
+  const realizedDelta = (direction === "long" ? priceIdr - position.entry_price : position.entry_price - priceIdr) * position.quantity;
+
+  // Jalur order sama seperti engine: long + key testnet = order
+  // testnet SELL; gagal testnet dicatat lalu penutupan paper lanjut.
+  // Short tidak bisa di Spot testnet: selalu paper-short.
+  let orderSource: EmergencyClose["orderSource"] = direction === "short" ? "paper-short" : "paper";
+  let testnetFailure: string | null = null;
+  if (direction === "long") {
+    const testnet = resolveCredentials(db, userId);
+    if (testnet) {
+      try {
+        await placeTestnetOrder({ symbol: bot.pair, side: "SELL", quantity: position.quantity }, testnet.credentials);
+        orderSource = "testnet";
+      } catch (err) {
+        testnetFailure = err instanceof Error ? err.message : "gagal";
+      }
+    }
+  }
+
+  const closedPosition: EmergencyClose = {
+    direction,
+    quantity: position.quantity,
+    entryPriceIdr: Math.round(position.entry_price),
+    closePriceIdr: Math.round(priceIdr),
+    realizedPnlIdr: Math.round(realizedDelta),
+    orderSource,
+  };
+  const txSide = direction === "long" ? "SELL" : "COVER";
+  const orderSide = direction === "long" ? "SELL" : "BUY";
+
+  db.exec("BEGIN");
+  try {
+    // Posisi bisa berubah selama menunggu harga/order: pastikan yang
+    // ditutup persis posisi yang statusnya ditampilkan ke pengguna.
+    const current = db.prepare(
+      "SELECT quantity, entry_price, side FROM positions WHERE id = ? AND bot_id = ? AND status = 'open'",
+    ).get(position.id, bot.id) as { quantity: number; entry_price: number; side: string } | undefined;
+    if (!current || current.quantity !== position.quantity || current.entry_price !== position.entry_price || current.side !== position.side) {
+      throw new EmergencyStopError(409, `Status transaksi ${bot.pair} baru saja berubah. Periksa status terakhirnya, lalu pilih lagi lanjut stop atau batal.`);
+    }
+    const insertedOrder = db.prepare(
+      `INSERT OR IGNORE INTO orders (bot_id, pair, side, quantity, price, status, source, idempotency_key, created_at)
+       VALUES (?, ?, ?, ?, ?, 'filled', ?, ?, ?)`,
+    ).run(bot.id, bot.pair, orderSide, position.quantity, price, orderSource,
+      `emergency-close:${position.id}:${position.opened_at}`, nowIso());
+    if (Number(insertedOrder.changes) === 0) {
+      throw new EmergencyStopError(409, `Penutupan posisi ${bot.pair} sudah pernah dicatat. Periksa status terakhirnya.`);
+    }
+    db.prepare(
+      `INSERT INTO transactions (user_id, bot_id, pair, side, amount_idr, price_idr, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(userId, bot.id, bot.pair, txSide, closedPosition.realizedPnlIdr, closedPosition.closePriceIdr, nowIso());
+    db.prepare(
+      "UPDATE positions SET quantity = 0, entry_price = 0, status = 'closed', closed_at = ? WHERE id = ?",
+    ).run(nowIso(), position.id);
+
+    const realizedTotal = (db.prepare(
+      `SELECT COALESCE(SUM(amount_idr), 0) AS total FROM transactions
+       WHERE bot_id = ? AND side IN ('SELL','STOP_LOSS','COVER','COVER_STOP_LOSS')`,
+    ).get(bot.id) as { total: number }).total;
+    const stateRow = db.prepare("SELECT realized_pnl_idr FROM engine_state WHERE bot_id = ?").get(bot.id) as
+      { realized_pnl_idr: number } | undefined;
+    if (stateRow) {
+      db.prepare("UPDATE engine_state SET realized_pnl_idr = ?, peak_pnl_pct = 0, updated_at = ? WHERE bot_id = ?")
+        .run(stateRow.realized_pnl_idr + realizedDelta, nowIso(), bot.id);
+    } else {
+      db.prepare(
+        `INSERT INTO engine_state (bot_id, history_json, realized_pnl_idr, tick_count, last_trade_tick, peak_pnl_pct, updated_at)
+         VALUES (?, '[]', ?, 0, -100, 0, ?)`,
+      ).run(bot.id, realizedTotal, nowIso());
+    }
+    const pnlPct = bot.capital_idr > 0 ? (realizedTotal / bot.capital_idr) * 100 : 0;
+    db.prepare(
+      "UPDATE bots SET emergency_stopped = 1, close_on_target = 0, status = 'jeda', pnl_idr = ?, pnl_pct = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+    ).run(Math.round(realizedTotal), Number(pnlPct.toFixed(4)), nowIso(), bot.id, userId);
+    if (testnetFailure) {
+      audit(db, "testnet_order_failed", `SELL ${bot.pair}: ${testnetFailure} — penutupan stop darurat lanjut paper`, userId);
+    }
+    audit(db, orderSide.toLowerCase(),
+      `${txSide} ${bot.pair} qty ${position.quantity} @ Rp${closedPosition.closePriceIdr.toLocaleString("id-ID")} (${orderSource}) — stop darurat, posisi ditutup`,
+      userId);
+    auditDecision(db, bot, direction === "long" ? "sell" : "buy", {
+      side: txSide, direction, intent: "close", qty: position.quantity,
+      price, priceIdr: closedPosition.closePriceIdr, orderSource,
+      reason: "Stop darurat: posisi ditutup otomatis",
+    });
+    audit(db, "bot.emergency_stop", JSON.stringify({ id: bot.id, pair: bot.pair, closedPosition }), userId);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  return { closedPosition, closeOnTarget: null };
 }
 
 /**
@@ -581,14 +815,14 @@ export async function runEngineTick(
     options.userId !== undefined
       ? db
           .prepare(
-            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr
-             FROM bots WHERE status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0 AND user_id = ? ORDER BY id`,
+            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct
+             FROM bots WHERE ((status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0) OR COALESCE(close_on_target, 0) = 1) AND user_id = ? ORDER BY id`,
           )
           .all(options.userId)
       : db
           .prepare(
-            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr
-             FROM bots WHERE status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0 ORDER BY id`,
+            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct
+             FROM bots WHERE (status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0) OR COALESCE(close_on_target, 0) = 1 ORDER BY id`,
           )
           .all()
   ) as unknown as BotRow[];
