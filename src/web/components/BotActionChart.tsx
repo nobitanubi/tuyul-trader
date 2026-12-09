@@ -123,15 +123,16 @@ export function BotActionChart({
       : data?.changePct ?? null;
   const up = (changePct ?? 0) >= 0;
 
-  // Mini beranda hidup di kolom kanan kartu (sejajar blok teks
-  // kiri), jadi aspeknya lebih kotak supaya tetap terbaca di
-  // lebar kolom kanan, bukan gepeng seperti grafik lebar penuh.
+  // Mini beranda hidup di kolom kanan kartu, membentang setinggi
+  // total blok teks kiri (nama, P&L, harga, aksi terakhir) lewat
+  // CSS grid; viewBox-nya lebih pendek supaya proporsional dengan
+  // tinggi kolom kiri itu dan kartu keseluruhan lebih pendek.
   const w = mini ? 220 : 340;
-  const h = mini ? 92 : 118;
+  const h = mini ? 80 : 118;
   const padL = 6;
   const padR = mini ? 10 : 46;
-  const padT = mini ? 20 : 10;
-  const padB = mini ? 10 : 18;
+  const padT = mini ? 16 : 10;
+  const padB = mini ? 8 : 18;
   const times = series.map((p) => new Date(p.ts).getTime());
   const prices = series.map((p) => p.price);
   const tMin = times.length ? Math.min(...times) : 0;
