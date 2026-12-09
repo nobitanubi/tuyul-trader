@@ -8,18 +8,24 @@ export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [loading, setLoading] = useState(true);
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
+  const requestSeq = useRef(0);
 
   const reload = useCallback(async (options?: { silent?: boolean }) => {
     // Polling realtime memakai silent: angka berubah di tempatnya
     // tanpa flicker loading/layout bergeser.
+    const seq = ++requestSeq.current;
     if (!options?.silent) setLoading(true);
     setError(null);
     try {
-      setData(await loaderRef.current());
+      const next = await loaderRef.current();
+      // Respons lama yang datang belakangan tidak boleh menimpa
+      // data yang lebih baru (race polling vs mutasi/polling lain).
+      if (seq === requestSeq.current) setData(next);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Terjadi kesalahan.");
+      if (seq === requestSeq.current)
+        setError(e instanceof Error ? e.message : "Terjadi kesalahan.");
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
@@ -44,8 +50,13 @@ export function useLivePolling(
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
   useEffect(() => {
+    let inFlight = false;
     const tick = () => {
-      if (!document.hidden) void reloadRef.current({ silent: true });
+      if (document.hidden || inFlight) return;
+      inFlight = true;
+      void reloadRef.current({ silent: true }).finally(() => {
+        inFlight = false;
+      });
     };
     const timer = window.setInterval(tick, intervalMs);
     const onVisibility = () => {

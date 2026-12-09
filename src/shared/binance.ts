@@ -103,11 +103,30 @@ function sign(params: URLSearchParams, apiSecret: string): void {
  * jaringan/geo-block/status non-200/payload tidak valid ->
  * {price:null, source:"unavailable"}. Tidak ada harga mock.
  */
-export async function getPrice(
+const priceInFlight = new Map<string, Promise<PriceResult>>();
+
+export function getPrice(
   symbol: string,
   now: number = Date.now(),
 ): Promise<PriceResult> {
   const ticker = normalizeSymbol(symbol);
+  // Dedupe panggilan bersamaan simbol sama (dashboard+bots+grafik
+  // polling berbarengan): satu fetch dibagi, tanpa cache basi —
+  // panggilan berikutnya tetap mengambil harga baru.
+  const pending = priceInFlight.get(ticker);
+  if (pending) return pending;
+  const request = fetchPrice(symbol, ticker, now).finally(() => {
+    if (priceInFlight.get(ticker) === request) priceInFlight.delete(ticker);
+  });
+  priceInFlight.set(ticker, request);
+  return request;
+}
+
+async function fetchPrice(
+  symbol: string,
+  ticker: string,
+  now: number,
+): Promise<PriceResult> {
   try {
     const url = `${testnetBaseUrl()}/api/v3/ticker/price?symbol=${ticker}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(3_000) });

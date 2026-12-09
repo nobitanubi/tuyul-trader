@@ -49,6 +49,9 @@ export interface Health {
 
 export interface DashboardData {
   user: { name: string; username?: string; balanceIdr: number };
+  contributedIdr: number;
+  unrealizedIdr: number;
+  pnlRealtime: boolean;
   profitTodayIdr: number;
   profitTodayPct: number;
   totalProfitIdr: number;

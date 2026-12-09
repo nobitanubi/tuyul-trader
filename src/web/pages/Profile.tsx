@@ -271,7 +271,7 @@ export default function Profile({
             </p>
             <p className="muted small">
               Mode saat ini: <strong>{mode === "paper" ? "Paper" : "Testnet"}</strong>.
-              Saldo testnet asli tampil terpisah di Dashboard.
+              Saldo testnet asli tampil di kartu saldo Dashboard.
             </p>
             <div className="btn-row">
               <button

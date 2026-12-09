@@ -825,3 +825,8 @@ section > .section-head { margin-bottom: 12px; }
 @media (prefers-reduced-motion: reduce) {
   .chart-live-dot { animation: none; }
 }
+
+/* Saldo testnet: bagian bawah kartu saldo/ekuitas, pemisah jelas */
+.hero-testnet { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(124,108,240,.35); }
+.hero-testnet-title { font-size: 1rem; font-weight: 400; margin: 0; }
+.hero-testnet .section-head { margin-bottom: 4px; }

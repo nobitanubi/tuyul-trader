@@ -95,9 +95,9 @@ Soal angka realtime vs mockup, apa adanya:
 - Modal, statistik, dan transaksi di dashboard adalah
   **simulasi/paper** (modal simulasi Rp10.000.000 + pembukuan trade
   bot yang benar-benar terjadi), bukan uang/saldo exchange asli.
-- Setelah key testnet tersimpan, kartu **Saldo Testnet** membaca saldo
+- Setelah key testnet tersimpan, bagian **Saldo Testnet** di dalam kartu saldo/ekuitas Dashboard membaca saldo
   akun Binance Testnet asli lewat signed `GET /api/v3/account`,
-  terpisah dari statistik paper. Bila jaringan/geo-block gagal, kartu
+  terpisah dari statistik paper. Bila jaringan/geo-block gagal, bagian itu
   menampilkan status gagal — tidak ada angka palsu yang ditampilkan
   sebagai realtime.
 - Harga pasar realtime dari publik Binance Testnet; bila gagal,

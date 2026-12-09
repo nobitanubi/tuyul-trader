@@ -496,16 +496,26 @@ async function realtimeBot(userId: number, botId: number) {
  * + profit terealisasi semua transaksi tertutup + belum terealisasi
  * posisi terbuka pada harga testnet kini. ts = waktu hitung.
  */
-async function paperEquity(userId: number): Promise<{
+async function paperEquity(
+  userId: number,
+  knownBots?: (Bot & { pnlRealtime: boolean })[],
+): Promise<{
   balanceIdr: number; contributedIdr: number; realizedIdr: number;
   unrealizedIdr: number; pnlRealtime: boolean; ts: string;
 }> {
   const user = getUser(userId);
-  const bots = await realtimeBots(userId);
+  const bots = knownBots ?? (await realtimeBots(userId));
   const txs = allTransactions(userId);
   const realizedIdr = txs.filter((t) => isClosed(t.side)).reduce((sum, t) => sum + t.amount_idr, 0);
+  // Unrealized dihitung dari P&L bot dikurangi realized BOT YANG MASIH
+  // ADA saja. Realized transaksi bot yang sudah dihapus (bot_id NULL)
+  // tetap milik akun dan tidak boleh menggerus unrealized/ekuitas.
+  const liveBotIds = new Set(bots.map((b) => b.id));
+  const realizedLiveBots = txs
+    .filter((t) => isClosed(t.side) && t.bot_id !== null && liveBotIds.has(t.bot_id))
+    .reduce((sum, t) => sum + t.amount_idr, 0);
   const botPnl = bots.reduce((sum, b) => sum + b.pnlIdr, 0);
-  const unrealizedIdr = botPnl - realizedIdr;
+  const unrealizedIdr = botPnl - realizedLiveBots;
   return {
     balanceIdr: user.balance_idr + realizedIdr + unrealizedIdr,
     contributedIdr: user.balance_idr,
@@ -546,8 +556,27 @@ function allTransactions(userId: number): TxRow[] {
     .all(userId) as unknown as TxRow[];
 }
 
-const localDateKey = (d: Date): string =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// "Hari ini" mengikuti Asia/Jakarta (WIB = UTC+7, tanpa DST), bukan
+// zona server (Vercel UTC) — batas hari tidak bergeser ke 07.00 WIB.
+const JAKARTA_OFFSET_MS = 7 * 3_600_000;
+const jakartaParts = (d: Date) => {
+  const shifted = new Date(d.getTime() + JAKARTA_OFFSET_MS);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth(),
+    date: shifted.getUTCDate(),
+    day: shifted.getUTCDay(),
+  };
+};
+const localDateKey = (d: Date): string => {
+  const p = jakartaParts(d);
+  return `${p.year}-${String(p.month + 1).padStart(2, '0')}-${String(p.date).padStart(2, '0')}`;
+};
+/** Instan UTC tengah malam Asia/Jakarta pada tanggal Jakarta dari `d`. */
+const jakartaMidnightUtc = (d: Date): number => {
+  const p = jakartaParts(d);
+  return Date.UTC(p.year, p.month, p.date) - JAKARTA_OFFSET_MS;
+};
 
 function profitOn(txs: TxRow[], dateKey: string): number {
   return txs
@@ -565,11 +594,10 @@ function profitSeries(
   bucketDays: number,
   label: (bucketStart: Date, index: number) => string,
 ): { label: string; valueIdr: number }[] {
-  const today = new Date();
-  const startToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const startTodayMs = jakartaMidnightUtc(new Date());
   const series: { label: string; valueIdr: number }[] = [];
   for (let i = buckets - 1; i >= 0; i--) {
-    const start = new Date(startToday.getTime() - i * bucketDays * 86_400_000);
+    const start = new Date(startTodayMs - i * bucketDays * 86_400_000);
     const end = new Date(start.getTime() + bucketDays * 86_400_000);
     const valueIdr = txs
       .filter((t) => {
@@ -971,7 +999,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const s = stats(txs, user.balance_idr);
     const profitTodayIdr = profitOn(txs, localDateKey(new Date()));
     const bots = await realtimeBots(account.id);
-    const equity = await paperEquity(account.id);
+    const equity = await paperEquity(account.id, bots);
     const botStrategy = new Map(
       (
         db
@@ -1014,7 +1042,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       winRate: s.winRate,
       totalTrades: s.totalTrades,
       activeBots: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped).length,
-      performance: profitSeries(txs, 7, 1, (start) => DAY_LABELS[start.getDay()]),
+      performance: profitSeries(txs, 7, 1, (start) => DAY_LABELS[jakartaParts(start).day]),
       bots,
       activity,
     });
@@ -1155,6 +1183,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
     if (method === 'DELETE' && !isToggle) {
       const row = getBotRow(id, account.id); // 404 bila tidak ada
+      const open = db
+        .prepare("SELECT COUNT(*) AS c FROM positions WHERE bot_id = ? AND status = 'open' AND quantity > 0")
+        .get(id) as { c: number };
+      if (open.c > 0) {
+        throw new HttpError(
+          409,
+          `Bot ${row.pair} masih punya posisi terbuka. Jeda/stop bot dan tunggu posisi tertutup sebelum menghapus, supaya posisi tidak hilang diam-diam.`,
+        );
+      }
       db.prepare('DELETE FROM bots WHERE id = ? AND user_id = ?').run(id, account.id);
       audit('bot.delete', { id, pair: row.pair }, account.id);
       return sendJson(res, 200, { ok: true });
@@ -1216,11 +1253,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (method === 'GET' && chartMatch) {
     const botId = Number(chartMatch[1]);
     const bot = await realtimeBot(account.id, botId); // 404 isolasi akun
+    // Saring per bot di SQL (botId di detail keputusan / id di detail
+    // aksi bot): bot lain yang ramai tidak boleh menggeser riwayat
+    // bot ini keluar jendela. Baris detail non-JSON tidak cocok.
     const rows = db.prepare(
       `SELECT id, action, detail, created_at FROM audit_log
        WHERE user_id = ? AND action IN (${ACTIVITY_ACTIONS})
+         AND json_valid(detail)
+         AND (json_extract(detail, '$.botId') = ?
+              OR json_extract(detail, '$.id') = ?)
        ORDER BY created_at DESC, id DESC LIMIT 500`,
-    ).all(account.id) as unknown as AuditRow[];
+    ).all(account.id, botId, botId) as unknown as AuditRow[];
     const botById = new Map([[bot.id, bot as Bot]]);
     const events = rows.map((row) => parseAuditEvent(row, botById))
       .filter((e) => e.botId === botId);
@@ -1272,10 +1315,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
     const series =
       period === '7d'
-        ? profitSeries(txs, 7, 1, (start) => DAY_LABELS[start.getDay()])
+        ? profitSeries(txs, 7, 1, (start) => DAY_LABELS[jakartaParts(start).day])
         : period === '1m'
-          ? profitSeries(txs, 5, 7, (start) => `${start.getDate()} ${MONTH_LABELS[start.getMonth()]}`)
-          : profitSeries(txs, 13, 7, (start) => `${start.getDate()} ${MONTH_LABELS[start.getMonth()]}`);
+          ? profitSeries(txs, 5, 7, (start) => `${jakartaParts(start).date} ${MONTH_LABELS[jakartaParts(start).month]}`)
+          : profitSeries(txs, 13, 7, (start) => `${jakartaParts(start).date} ${MONTH_LABELS[jakartaParts(start).month]}`);
 
     const byPair = new Map<string, number>();
     for (const t of txs) {
@@ -1415,21 +1458,21 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // PATCH /api/settings
   if (method === 'PATCH' && path === '/api/settings') {
     const body = await readJsonBody(req);
-    let changed = false;
+    // Validasi SEMUA field sebelum menulis apa pun: request 400 tidak
+    // boleh meninggalkan perubahan parsial yang ikut tersimpan snapshot.
+    const updates: [string, string][] = [];
     if ('notifications' in body) {
       if (typeof body.notifications !== 'boolean') throw bad('notifications harus boolean');
-      setSetting(account.id, 'notifications', String(body.notifications));
-      changed = true;
+      updates.push(['notifications', String(body.notifications)]);
     }
     if ('maxRiskPct' in body) {
-      setSetting(account.id, 'maxRiskPct', String(validPct(body.maxRiskPct, 'maxRiskPct')));
-      changed = true;
+      updates.push(['maxRiskPct', String(validPct(body.maxRiskPct, 'maxRiskPct'))]);
     }
     if ('maxDrawdownPct' in body) {
-      setSetting(account.id, 'maxDrawdownPct', String(validPct(body.maxDrawdownPct, 'maxDrawdownPct')));
-      changed = true;
+      updates.push(['maxDrawdownPct', String(validPct(body.maxDrawdownPct, 'maxDrawdownPct'))]);
     }
-    if (!changed) throw bad('Tidak ada field valid untuk diubah (notifications, maxRiskPct, maxDrawdownPct)');
+    if (updates.length === 0) throw bad('Tidak ada field valid untuk diubah (notifications, maxRiskPct, maxDrawdownPct)');
+    for (const [key, value] of updates) setSetting(account.id, key, value);
     const settings = readSettings(account.id);
     audit('settings.update', settings, account.id);
     return sendJson(res, 200, { settings });
@@ -1441,9 +1484,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const amountIdr = validAmountIdr(body.amountIdr, 'amountIdr');
     const user = getUser(account.id);
     db.prepare('UPDATE users SET balance_idr = balance_idr + ? WHERE id = ?').run(amountIdr, user.id);
-    const balanceIdr = (await paperEquity(account.id)).balanceIdr;
-    audit('topup', { amountIdr, balanceIdr }, account.id);
-    return sendJson(res, 200, { balanceIdr });
+    const equity = await paperEquity(account.id);
+    audit('topup', { amountIdr, balanceIdr: equity.balanceIdr }, account.id);
+    return sendJson(res, 200, {
+      balanceIdr: equity.balanceIdr,
+      contributedIdr: equity.contributedIdr,
+    });
   }
 
   // POST /api/kill-switch

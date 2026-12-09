@@ -13,7 +13,7 @@ const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
  * testnet tidak memblokir dashboard; saat gagal hanya pesan yang
  * ditampilkan, tidak ada angka.
  */
-function TestnetBalanceCard() {
+function TestnetBalanceSection() {
   const { data, error, loading, reload } = useLoad<TestnetBalance>(() =>
     api.get("/api/testnet-balance"),
   );
@@ -24,9 +24,9 @@ function TestnetBalanceCard() {
   const shownBalances = showAll ? balances : balances.slice(0, 8);
 
   return (
-    <section className="card" aria-label="Saldo Testnet">
+    <div className="hero-testnet" aria-label="Saldo Testnet">
       <div className="section-head">
-        <h2>
+        <h2 className="hero-testnet-title">
           Saldo Testnet{" "}
           <span className="badge badge-purple">Binance Testnet</span>
         </h2>
@@ -40,7 +40,7 @@ function TestnetBalanceCard() {
         </button>
       </div>
       <p className="muted small testnet-note">
-        Dana uji Binance Testnet, terpisah dari ekuitas paper di atas.
+        Dana uji Binance Testnet — bukan bagian ekuitas paper di atas.
       </p>
 
       {loading && !data && <p className="muted small">Memuat saldo testnet…</p>}
@@ -98,7 +98,7 @@ function TestnetBalanceCard() {
           </p>
         </>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -159,11 +159,21 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
     setTopping(true);
     setActionError(null);
     try {
-      const { balanceIdr } = await api.post<{ balanceIdr: number }>("/api/topup", {
+      const { balanceIdr, contributedIdr } = await api.post<{
+        balanceIdr: number;
+        contributedIdr: number;
+      }>("/api/topup", {
         amountIdr: Math.round(amount),
       });
       setData((prev) =>
-        prev ? { ...prev, user: { ...prev.user, balanceIdr } } : prev,
+        prev
+          ? {
+              ...prev,
+              user: { ...prev.user, balanceIdr },
+              contributedIdr,
+              totalProfitIdr: balanceIdr - contributedIdr,
+            }
+          : prev,
       );
       setNotice(`Top up ${rp(amount)} berhasil. Saldo sekarang ${rp(balanceIdr)}.`);
       setShowTopup(false);
@@ -239,6 +249,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
             </button>
           </div>
         )}
+        <TestnetBalanceSection />
       </section>
 
       {notice && <p className="notice ok" role="status">{notice}</p>}
@@ -322,7 +333,6 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
         </div>
       </section>
 
-      <TestnetBalanceCard />
     </div>
   );
 }
