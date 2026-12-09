@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { TransactionsData, TxFilter } from "../types";
-import { dateTime, num, rp, rpSigned } from "../format";
-import { ErrorBox, Loading, coinOf, useLoad } from "../components/ui";
+import { num, relativeDateTime, rp, rpSigned } from "../format";
+import { ErrorBox, Loading, useLoad } from "../components/ui";
 
 const FILTERS: { key: TxFilter; label: string }[] = [
   { key: "all", label: "Semua" },
@@ -13,36 +13,68 @@ const FILTERS: { key: TxFilter; label: string }[] = [
 ];
 
 const sideLabel: Record<string, string> = {
-  BUY: "Buy",
-  SELL: "Sell",
-  STOP_LOSS: "Stop Loss",
+  BUY: "BUY",
+  SELL: "SELL",
+  STOP_LOSS: "STOP LOSS",
 };
 
 export default function Transactions() {
   const [filter, setFilter] = useState<TxFilter>("all");
+  const [query, setQuery] = useState("");
+  const [showSearch, setShowSearch] = useState(false);
+  const [sortByAmount, setSortByAmount] = useState(false);
   const { data, error, loading, reload } = useLoad<TransactionsData>(
     () => api.get(`/api/transactions?filter=${filter}`),
     [filter],
   );
 
+  const items = data
+    ? data.items
+        .filter((tx) => tx.pair.toLowerCase().includes(query.trim().toLowerCase()))
+        .slice()
+        .sort((a, b) =>
+          sortByAmount ? Math.abs(b.amountIdr) - Math.abs(a.amountIdr) : 0,
+        )
+    : [];
+
   return (
     <div className="page">
-      <h1 className="page-title">Transaksi</h1>
-
-      <div className="chip-row scroll-x" role="tablist" aria-label="Filter transaksi">
-        {FILTERS.map((f) => (
+      <div className="page-head">
+        <h1 className="page-title-big">Transaksi</h1>
+        <div className="head-actions">
           <button
-            key={f.key}
             type="button"
-            role="tab"
-            aria-selected={filter === f.key}
-            className={`chip ${filter === f.key ? "chip-on" : ""}`}
-            onClick={() => setFilter(f.key)}
+            className="icon-btn"
+            aria-label="Cari transaksi"
+            aria-expanded={showSearch}
+            onClick={() => setShowSearch((v) => !v)}
           >
-            {f.label}
+            <svg viewBox="0 0 24 24" aria-hidden><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" strokeWidth="2.4" /><path d="M15.5 15.5 21 21" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" /></svg>
           </button>
-        ))}
+          <button
+            type="button"
+            className={`icon-btn ${sortByAmount ? "icon-btn-on" : ""}`}
+            aria-label={sortByAmount ? "Urutkan terbaru" : "Urutkan nominal terbesar"}
+            aria-pressed={sortByAmount}
+            onClick={() => setSortByAmount((v) => !v)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /><circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" strokeWidth="2" /><circle cx="10" cy="12" r="2.2" fill="none" stroke="currentColor" strokeWidth="2" /><circle cx="18" cy="17" r="2.2" fill="none" stroke="currentColor" strokeWidth="2" /></svg>
+          </button>
+        </div>
       </div>
+
+      {showSearch && (
+        <label className="field search-field">
+          <span className="sr-only">Cari pair</span>
+          <input
+            type="search"
+            autoFocus
+            placeholder="Cari pair, mis. BTC"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+      )}
 
       {loading && !data ? (
         <Loading label="Memuat transaksi…" />
@@ -50,61 +82,76 @@ export default function Transactions() {
         <ErrorBox message={error} onRetry={reload} />
       ) : data ? (
         <>
-          <section className="stat-grid stat-grid-3" aria-label="Ringkasan transaksi">
-            <div className="card stat">
-              <span className="muted small">Profit hari ini</span>
-              <strong className={data.summary.profitTodayIdr >= 0 ? "pos" : "neg"}>
-                {rpSigned(data.summary.profitTodayIdr)}
-              </strong>
-            </div>
-            <div className="card stat">
-              <span className="muted small">Total transaksi</span>
-              <strong>{num(data.summary.count)}</strong>
-            </div>
-            <div className="card stat">
-              <span className="muted small">Profit / Loss</span>
-              <strong>
-                <span className="pos">{num(data.summary.profitCount)}</span>
-                {" / "}
-                <span className="neg">{num(data.summary.lossCount)}</span>
-              </strong>
+          <section className="card profit-hero" aria-label="Ringkasan transaksi">
+            <p className="profit-hero-label">
+              <span aria-hidden>↗</span> Profit Hari Ini
+            </p>
+            <p className={`profit-hero-amount ${data.summary.profitTodayIdr >= 0 ? "pos" : "neg"}`}>
+              {rpSigned(data.summary.profitTodayIdr)}
+            </p>
+            <div className="profit-hero-row">
+              <span>
+                <span className="pos" aria-hidden>▥</span> {num(data.summary.count)} transaksi
+              </span>
+              <span className="pos">◎ {num(data.summary.profitCount)} profit</span>
+              <span className="neg">↓ {num(data.summary.lossCount)} loss</span>
             </div>
           </section>
 
+          <div className="chip-row scroll-x" role="tablist" aria-label="Filter transaksi">
+            {FILTERS.map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                role="tab"
+                aria-selected={filter === f.key}
+                className={`chip chip-lg ${filter === f.key ? "chip-on" : ""}`}
+                onClick={() => setFilter(f.key)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          <h2 className="section-title">Riwayat Transaksi</h2>
           {loading && <p className="muted small center">Memperbarui…</p>}
           {error && <p className="notice err" role="alert">{error}</p>}
 
-          {data.items.length === 0 ? (
+          {items.length === 0 ? (
             <p className="card muted center">
               Tidak ada transaksi untuk filter ini.
             </p>
           ) : (
-            <ul className="tx-list card">
-              {data.items.map((tx) => (
-                <li key={tx.id}>
-                  <div className="coin" aria-hidden>{coinOf(tx.pair)}</div>
+            <ul className="tx-cards">
+              {items.map((tx) => (
+                <li key={tx.id} className="tx-card">
+                  <span
+                    className={`tx-side ${
+                      tx.side === "BUY" ? "side-buy" : "side-sell"
+                    }`}
+                  >
+                    {sideLabel[tx.side] ?? tx.side}
+                  </span>
                   <div className="tx-info">
-                    <strong>
-                      {tx.pair}{" "}
-                      <span
-                        className={`badge ${
-                          tx.side === "BUY"
-                            ? "badge-purple"
-                            : tx.side === "SELL"
-                              ? "badge-green"
-                              : "badge-red"
-                        }`}
-                      >
-                        {sideLabel[tx.side] ?? tx.side}
-                      </span>
-                    </strong>
+                    <strong className="tx-pair">{tx.pair}</strong>
                     <p className="muted small">
-                      Harga {rp(tx.priceIdr)} · {dateTime(tx.createdAt)}
+                      {relativeDateTime(tx.createdAt)} • {rp(tx.priceIdr)}/
+                      {tx.pair.split("/")[1] ?? "USDT"}
                     </p>
                   </div>
-                  <span className={tx.amountIdr >= 0 ? "pos" : "neg"}>
-                    {rpSigned(tx.amountIdr)}
-                  </span>
+                  <strong
+                    className={`tx-amount ${
+                      tx.side === "BUY"
+                        ? ""
+                        : tx.amountIdr >= 0
+                          ? "pos"
+                          : "neg"
+                    }`}
+                  >
+                    {tx.side === "BUY"
+                      ? `—${rp(Math.abs(tx.amountIdr))}`
+                      : rpSigned(tx.amountIdr)}
+                  </strong>
                 </li>
               ))}
             </ul>

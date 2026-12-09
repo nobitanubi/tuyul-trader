@@ -31,6 +31,9 @@ export default function Profile({
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [secretInput, setSecretInput] = useState("");
   const [credBusy, setCredBusy] = useState(false);
+  const [openPanel, setOpenPanel] = useState<string | null>(null);
+  const togglePanel = (key: string) =>
+    setOpenPanel((prev) => (prev === key ? null : key));
 
   useEffect(() => {
     if (health.data) setKillSwitch(health.data.killSwitch);
@@ -208,290 +211,352 @@ export default function Profile({
 
   const mode = health.data?.mode ?? data.mode;
 
+  const menuRow = (
+    key: string,
+    icon: string,
+    label: string,
+    panel: React.ReactNode,
+  ) => (
+    <div key={key}>
+      <button
+        type="button"
+        className="menu-row"
+        aria-expanded={openPanel === key}
+        onClick={() => togglePanel(key)}
+      >
+        <span className="menu-icon" aria-hidden>{icon}</span>
+        <span className="menu-label">{label}</span>
+        <span className="menu-chevron" aria-hidden>›</span>
+      </button>
+      {openPanel === key && <div className="menu-panel card">{panel}</div>}
+    </div>
+  );
+
   return (
     <div className="page">
-      <h1 className="page-title">Profil</h1>
+      <h1 className="page-title-big center">Profil</h1>
 
       <section className="card profile-head">
         <div className="avatar" aria-hidden>
-          {data.name.slice(0, 1).toUpperCase()}
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4.2" /><path d="M4 21c1.4-4.2 4.4-6.2 8-6.2s6.6 2 8 6.2z" /></svg>
         </div>
-        <div>
-          <strong className="profile-name">{data.name}</strong>
-          <p>
-            <span className="badge badge-purple">{data.tier}</span>{" "}
-            <span className="badge badge-green">
-              Mode {mode === "paper" ? "Paper" : "Testnet"}
-            </span>
-          </p>
-          <p className="muted small">
-            {data.exchangeConnected
-              ? "Exchange terhubung (testnet)"
-              : "Exchange belum terhubung — trading paper"}
+        <div className="profile-info">
+          <strong className="profile-name">{data.username ?? data.name}</strong>
+          <span className="tier-pill">♛ {data.tier}</span>
+          <p className="profile-balance-label">Saldo</p>
+          <p className="profile-balance">{rp(data.balanceIdr)}</p>
+          <p className={data.exchangeConnected ? "pos small" : "muted small"}>
+            ● {data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"}
+            {" · "}Mode {mode === "paper" ? "Paper" : "Testnet"}
           </p>
         </div>
-      </section>
-
-      <section className="card stat">
-        <span className="muted small">Saldo</span>
-        <strong className="big-number">{rp(data.balanceIdr)}</strong>
-        <span className="muted small">
-          {mode === "paper"
-            ? "Mode paper: uang simulasi, bukan uang asli."
-            : "Mode testnet: dana uji Binance Testnet, bukan uang asli."}
-        </span>
       </section>
 
       {notice && <p className="notice ok" role="status">{notice}</p>}
       {actionError && <p className="notice err" role="alert">{actionError}</p>}
 
-      <section className="card">
-        <h2>Pengaturan</h2>
-        <ul className="menu-list">
-          <li>
-            <div>
-              <strong>Notifikasi</strong>
-              <p className="muted small">Kabar transaksi &amp; status bot</p>
+      <p className="settings-label">Pengaturan</p>
+      <div className="menu-stack">
+        {menuRow(
+          "exchange",
+          "◉",
+          "Akun Exchange",
+          <>
+            <p className="muted small">
+              {data.exchangeConnected
+                ? "Terhubung ke Binance Testnet."
+                : "Belum terhubung — trading paper/simulasi."}
+            </p>
+            <p className="muted small">
+              Mode saat ini: <strong>{mode === "paper" ? "Paper" : "Testnet"}</strong>.
+              Saldo testnet asli tampil terpisah di Dashboard.
+            </p>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={credBusy || !credStatus?.configured}
+                onClick={() => void testCredentials()}
+              >
+                Tes koneksi
+              </button>
             </div>
+          </>,
+        )}
+        {menuRow(
+          "apikey",
+          "⚿",
+          "API Key",
+          <>
+            <h2>API key Binance Testnet</h2>
+            <p className="muted small">
+              {credStatus?.configured
+                ? `Tersimpan (${credStatus.source === "settings" ? "dari pengaturan" : "dari env server"})${
+                    credStatus.apiKeyLast4 ? ` • key berakhiran …${credStatus.apiKeyLast4}` : ""
+                  }. Secret tidak pernah ditampilkan lagi.`
+                : "Belum ada key testnet — bot jalan mode paper."}
+            </p>
+            <p className="muted small">
+              Hanya key <strong>testnet</strong> (testnet.binance.vision), jangan key
+              akun live. Key dikirim ke server dan disimpan terenkripsi;
+              tidak disimpan di browser.
+            </p>
+            <form
+              className="form"
+              autoComplete="off"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveCredentials();
+              }}
+            >
+              <label className="field">
+                <span>API Key (testnet)</span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="Tempel API Key testnet"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span>Secret Key (testnet)</span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="Tempel Secret Key testnet"
+                  value={secretInput}
+                  onChange={(e) => setSecretInput(e.target.value)}
+                />
+              </label>
+              <button
+                type="submit"
+                className="btn btn-primary btn-block"
+                disabled={credBusy || !apiKeyInput.trim() || !secretInput.trim()}
+              >
+                Simpan key testnet
+              </button>
+            </form>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={credBusy || !credStatus?.configured}
+                onClick={() => void testCredentials()}
+              >
+                Tes koneksi
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-ghost"
+                disabled={credBusy || credStatus?.source !== "settings"}
+                onClick={() => void deleteCredentials()}
+              >
+                Hapus key
+              </button>
+            </div>
+          </>,
+        )}
+        {menuRow(
+          "security",
+          "⛨",
+          "Keamanan dan PIN",
+          authRequired ? (
+            <>
+              <h2>Ganti kata sandi</h2>
+              <form
+                className="form"
+                autoComplete="off"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void changePassword();
+                }}
+              >
+                <label className="field">
+                  <span>Kata sandi sekarang</span>
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="Kata sandi sekarang"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>Kata sandi baru</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Kata sandi baru"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>Konfirmasi kata sandi baru</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Ulangi kata sandi baru"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-block"
+                  disabled={
+                    authBusy || !currentPassword || !newPassword || !confirmPassword
+                  }
+                >
+                  Ganti kata sandi
+                </button>
+              </form>
+            </>
+          ) : (
+            <p className="muted small">
+              Mode demo lokal tanpa kata sandi. Daftar akun untuk mengaktifkan login.
+            </p>
+          ),
+        )}
+        <div className="menu-row menu-row-static">
+          <span className="menu-icon" aria-hidden>🔔</span>
+          <span className="menu-label">Notifikasi</span>
+          <span className="notif-toggle">
             <Toggle
               checked={data.settings.notifications}
               disabled={busy}
               label="Notifikasi"
               onChange={(next) => void patchSettings({ notifications: next })}
             />
-          </li>
-          <li>
-            <div>
-              <strong>Mode trading</strong>
-              <p className="muted small">Diatur server (paper/testnet)</p>
-            </div>
-            <span className="badge badge-green">{mode}</span>
-          </li>
-          <li>
-            <div>
-              <strong>Koneksi exchange</strong>
-              <p className="muted small">
-                {data.exchangeConnected ? "Terhubung ke testnet" : "Belum terhubung"}
-              </p>
-            </div>
-            <span className={`badge ${data.exchangeConnected ? "badge-green" : "badge-muted"}`}>
-              {data.exchangeConnected ? "Terhubung" : "Paper"}
+            <span className={data.settings.notifications ? "pos small" : "muted small"}>
+              {data.settings.notifications ? "ON" : "OFF"}
             </span>
-          </li>
-        </ul>
-
-        <form
-          className="form risk-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const r = Number(maxRisk);
-            const d = Number(maxDrawdown);
-            if (!Number.isFinite(r) || r <= 0 || r > 100) {
-              setActionError("Batas risiko harus antara 0–100%.");
-              return;
-            }
-            if (!Number.isFinite(d) || d <= 0 || d > 100) {
-              setActionError("Batas drawdown harus antara 0–100%.");
-              return;
-            }
-            void patchSettings({ maxRiskPct: r, maxDrawdownPct: d });
-          }}
-        >
-          <label className="field">
-            <span>Batas risiko per transaksi (%)</span>
-            <input
-              type="number"
-              inputMode="decimal"
-              min={0}
-              max={100}
-              step="0.1"
-              value={maxRisk}
-              onChange={(e) => setMaxRisk(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>Batas drawdown maksimum (%)</span>
-            <input
-              type="number"
-              inputMode="decimal"
-              min={0}
-              max={100}
-              step="0.1"
-              value={maxDrawdown}
-              onChange={(e) => setMaxDrawdown(e.target.value)}
-            />
-          </label>
-          <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
-            Simpan batas risiko
-          </button>
-        </form>
-      </section>
-
-      <section className="card">
-        <h2>API key Binance Testnet</h2>
-        <p className="muted small">
-          {credStatus?.configured
-            ? `Tersimpan (${credStatus.source === "settings" ? "dari pengaturan" : "dari env server"})${
-                credStatus.apiKeyLast4 ? ` • key berakhiran …${credStatus.apiKeyLast4}` : ""
-              }. Secret tidak pernah ditampilkan lagi.`
-            : "Belum ada key testnet — bot jalan mode paper."}
-        </p>
-        <p className="muted small">
-          Hanya key <strong>testnet</strong> (testnet.binance.vision), jangan key
-          akun live. Key dikirim ke server dan disimpan terenkripsi;
-          tidak disimpan di browser.
-        </p>
-        <form
-          className="form"
-          autoComplete="off"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void saveCredentials();
-          }}
-        >
-          <label className="field">
-            <span>API Key (testnet)</span>
-            <input
-              type="password"
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              placeholder="Tempel API Key testnet"
-              value={apiKeyInput}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>Secret Key (testnet)</span>
-            <input
-              type="password"
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              placeholder="Tempel Secret Key testnet"
-              value={secretInput}
-              onChange={(e) => setSecretInput(e.target.value)}
-            />
-          </label>
-          <button
-            type="submit"
-            className="btn btn-primary btn-block"
-            disabled={credBusy || !apiKeyInput.trim() || !secretInput.trim()}
-          >
-            Simpan key testnet
-          </button>
-        </form>
-        <div className="btn-row">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={credBusy || !credStatus?.configured}
-            onClick={() => void testCredentials()}
-          >
-            Tes koneksi
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger-ghost"
-            disabled={credBusy || credStatus?.source !== "settings"}
-            onClick={() => void deleteCredentials()}
-          >
-            Hapus key
-          </button>
+          </span>
         </div>
-      </section>
-
-      <section className={`card kill-card ${killSwitch ? "kill-on" : ""}`}>
-        <div className="section-head">
-          <div>
-            <h2>Stop darurat</h2>
-            <p className="muted small">
-              {killSwitch === null
-                ? "Memeriksa status…"
-                : killSwitch
-                  ? "AKTIF — semua bot berhenti trading."
-                  : "Mati — bot trading normal."}
-            </p>
-          </div>
-          <Toggle
-            checked={killSwitch ?? false}
-            disabled={busy || killSwitch === null}
-            label="Stop darurat (kill switch)"
-            onChange={(next) => void toggleKillSwitch(next)}
-          />
-        </div>
-        {health.error && (
-          <p className="notice err" role="alert">
-            Status stop darurat tidak terbaca: {health.error}
-          </p>
-        )}
-      </section>
-
-      {authRequired && (
-        <>
-          <section className="card">
-            <h2>Ganti kata sandi</h2>
+        {menuRow(
+          "risk",
+          "⚠",
+          "Batas Risiko",
+          <>
             <form
               className="form"
-              autoComplete="off"
               onSubmit={(e) => {
                 e.preventDefault();
-                void changePassword();
+                const r = Number(maxRisk);
+                const d = Number(maxDrawdown);
+                if (!Number.isFinite(r) || r <= 0 || r > 100) {
+                  setActionError("Batas risiko harus antara 0–100%.");
+                  return;
+                }
+                if (!Number.isFinite(d) || d <= 0 || d > 100) {
+                  setActionError("Batas drawdown harus antara 0–100%.");
+                  return;
+                }
+                void patchSettings({ maxRiskPct: r, maxDrawdownPct: d });
               }}
             >
               <label className="field">
-                <span>Kata sandi sekarang</span>
+                <span>Batas risiko per transaksi (%)</span>
                 <input
-                  type="password"
-                  autoComplete="current-password"
-                  placeholder="Kata sandi sekarang"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  max={100}
+                  step="0.1"
+                  value={maxRisk}
+                  onChange={(e) => setMaxRisk(e.target.value)}
                 />
               </label>
               <label className="field">
-                <span>Kata sandi baru</span>
+                <span>Batas drawdown maksimum (%)</span>
                 <input
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder="Kata sandi baru"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  max={100}
+                  step="0.1"
+                  value={maxDrawdown}
+                  onChange={(e) => setMaxDrawdown(e.target.value)}
                 />
               </label>
-              <label className="field">
-                <span>Konfirmasi kata sandi baru</span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder="Ulangi kata sandi baru"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                />
-              </label>
-              <button
-                type="submit"
-                className="btn btn-primary btn-block"
-                disabled={
-                  authBusy || !currentPassword || !newPassword || !confirmPassword
-                }
-              >
-                Ganti kata sandi
+              <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+                Simpan batas risiko
               </button>
             </form>
-          </section>
+            <div className={`kill-box ${killSwitch ? "kill-on" : ""}`}>
+              <div>
+                <strong>Stop darurat</strong>
+                <p className="muted small">
+                  {killSwitch === null
+                    ? "Memeriksa status…"
+                    : killSwitch
+                      ? "AKTIF — semua bot kamu berhenti trading."
+                      : "Mati — bot trading normal."}
+                </p>
+              </div>
+              <Toggle
+                checked={killSwitch ?? false}
+                disabled={busy || killSwitch === null}
+                label="Stop darurat (kill switch)"
+                onChange={(next) => void toggleKillSwitch(next)}
+              />
+            </div>
+            {health.error && (
+              <p className="notice err" role="alert">
+                Status stop darurat tidak terbaca: {health.error}
+              </p>
+            )}
+          </>,
+        )}
+        {menuRow(
+          "language",
+          "◎",
+          "Bahasa",
+          <p className="muted small">
+            Bahasa aplikasi saat ini: <strong>Indonesia</strong>. Pilihan bahasa
+            lain belum tersedia.
+          </p>,
+        )}
+        {menuRow(
+          "help",
+          "?",
+          "Bantuan",
+          <div className="help-text muted small">
+            <p>• Saldo &amp; profit dashboard adalah paper/simulasi, terpisah dari saldo Binance Testnet.</p>
+            <p>• Isi API key testnet di menu API Key, lalu Tes koneksi untuk melihat saldo testnet asli.</p>
+            <p>• Tombol Bot di tengah membuka halaman bot; toggle Aktif/Jeda menghidupkan atau menjeda bot.</p>
+            <p>• Stop darurat di menu Batas Risiko menghentikan semua bot akun kamu.</p>
+            <p>• Mode live belum diaktifkan — hanya paper dan Binance Testnet.</p>
+          </div>,
+        )}
+        {menuRow(
+          "about",
+          "ⓘ",
+          "Tentang Aplikasi",
+          <div className="help-text muted small">
+            <p><strong>Tuyul Trader</strong> — dashboard bot trading paper/testnet.</p>
+            <p>Mode: {mode === "paper" ? "Paper" : "Binance Testnet"} · Akun: {data.username ?? data.name}</p>
+            <p>Tidak ada trading live dan tidak ada fitur withdrawal.</p>
+          </div>,
+        )}
+      </div>
 
-          <button
-            type="button"
-            className="btn btn-danger btn-block"
-            disabled={authBusy}
-            onClick={() => void logout()}
-          >
-            Keluar
-          </button>
-        </>
+      {authRequired && (
+        <button
+          type="button"
+          className="btn btn-logout btn-block"
+          disabled={authBusy}
+          onClick={() => void logout()}
+        >
+          <span aria-hidden>⎋</span> Keluar
+        </button>
       )}
     </div>
   );

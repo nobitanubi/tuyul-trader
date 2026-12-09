@@ -35,6 +35,7 @@ export interface Tx {
 export interface AuthMe {
   authenticated: boolean;
   authRequired: boolean;
+  username: string | null;
 }
 
 export interface Health {
@@ -45,7 +46,7 @@ export interface Health {
 }
 
 export interface DashboardData {
-  user: { name: string; balanceIdr: number };
+  user: { name: string; username?: string; balanceIdr: number };
   profitTodayIdr: number;
   profitTodayPct: number;
   totalProfitIdr: number;
@@ -109,6 +110,7 @@ export interface TestnetBalance {
 
 export interface ProfileData {
   name: string;
+  username?: string;
   tier: string;
   balanceIdr: number;
   exchangeConnected: boolean;

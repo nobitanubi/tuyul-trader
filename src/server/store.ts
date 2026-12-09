@@ -14,10 +14,13 @@
 // anon/authenticated tidak bisa membaca/menulis; service-role melewati
 // RLS. Lihat supabase/migrations/0001_tuyul.sql.
 //
-// Batasan jujur: satu pengguna, tulis-menang-terakhir. Request bersamaan
-// (mis. cron tick + simpan pengaturan di detik yang sama) bisa saling
-// menimpa snapshot; untuk skala satu pengguna ini diterima dan
-// didokumentasikan di README.
+// Snapshot memuat semua akun (multi-pengguna); isolasi antar akun
+// ditegakkan handler API per users.id, bukan oleh snapshot ini.
+//
+// Batasan jujur: tulis-menang-terakhir. Request bersamaan (mis. cron
+// tick + simpan pengaturan di detik yang sama) bisa saling menimpa
+// snapshot; untuk skala MVP ini diterima dan didokumentasikan di
+// README. Skala besar perlu PostgreSQL relasional per baris.
 
 import type { DatabaseSync } from "node:sqlite";
 
@@ -34,6 +37,7 @@ export const SNAPSHOT_TABLES = [
   "auth_user",
   "sessions",
   "login_attempts",
+  "register_attempts",
   "engine_state",
 ] as const;
 

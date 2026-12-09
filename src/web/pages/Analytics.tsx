@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { AnalyticsData, Period } from "../types";
-import { num, pct, pctPlain, rpSigned } from "../format";
+import { num, pct, pctPlain, rpCompactSigned } from "../format";
 import { ErrorBox, LineChart, Loading, useLoad } from "../components/ui";
 
 const PERIODS: { key: Period; label: string }[] = [
@@ -10,7 +10,36 @@ const PERIODS: { key: Period; label: string }[] = [
   { key: "3m", label: "3 Bulan" },
 ];
 
-const ALLOC_COLORS = ["#8b5cf6", "#22c55e", "#38bdf8", "#f59e0b", "#f472b6", "#94a3b8"];
+const ALLOC_COLORS = ["#4ade80", "#8b5cf6", "#2dd4bf", "#fb923c", "#f472b6", "#94a3b8"];
+
+function Donut({ allocation }: { allocation: { pair: string; pct: number }[] }) {
+  const r = 52;
+  const circumference = 2 * Math.PI * r;
+  let offset = 0;
+  return (
+    <svg viewBox="0 0 140 140" className="donut" role="img" aria-label="Grafik donat alokasi modal">
+      {allocation.map((a, i) => {
+        const length = (Math.max(0, a.pct) / 100) * circumference;
+        const segment = (
+          <circle
+            key={a.pair}
+            cx="70"
+            cy="70"
+            r={r}
+            fill="none"
+            stroke={ALLOC_COLORS[i % ALLOC_COLORS.length]}
+            strokeWidth="24"
+            strokeDasharray={`${Math.max(0, length - 3)} ${circumference}`}
+            strokeDashoffset={-offset}
+            transform="rotate(-90 70 70)"
+          />
+        );
+        offset += length;
+        return segment;
+      })}
+    </svg>
+  );
+}
 
 export default function Analytics() {
   const [period, setPeriod] = useState<Period>("7d");
@@ -25,7 +54,7 @@ export default function Analytics() {
 
   return (
     <div className="page">
-      <h1 className="page-title">Analitik</h1>
+      <h1 className="page-title-big">Analitik</h1>
 
       <div className="chip-row" role="tablist" aria-label="Periode analitik">
         {PERIODS.map((p) => (
@@ -34,7 +63,7 @@ export default function Analytics() {
             type="button"
             role="tab"
             aria-selected={period === p.key}
-            className={`chip chip-grow ${period === p.key ? "chip-on" : ""}`}
+            className={`chip chip-grow chip-lg ${period === p.key ? "chip-on" : "chip-dark"}`}
             onClick={() => setPeriod(p.key)}
           >
             {p.label}
@@ -53,91 +82,87 @@ export default function Analytics() {
 
           <section className="card">
             <div className="section-head">
-              <div>
-                <p className="muted small">Total profit</p>
-                <p className={`big-number ${data.totalProfitIdr >= 0 ? "pos" : "neg"}`}>
-                  {rpSigned(data.totalProfitIdr)}
-                </p>
-              </div>
-              <span className={`badge ${data.totalProfitPct >= 0 ? "badge-green" : "badge-red"}`}>
-                {pct(data.totalProfitPct)}
+              <h2 className="card-title">Performa Portfolio</h2>
+              <span className={`pct-pill ${data.totalProfitPct >= 0 ? "" : "pct-pill-neg"}`}>
+                {pct(data.totalProfitPct)} {data.totalProfitPct >= 0 ? "↗" : "↘"}
               </span>
             </div>
+            <p className="muted">Total Profit</p>
+            <p className={`profit-big ${data.totalProfitIdr >= 0 ? "pos" : "neg"}`}>
+              {rpCompactSigned(data.totalProfitIdr)}
+            </p>
             <LineChart series={data.series} height={170} />
           </section>
 
-          <section className="stat-grid" aria-label="Metrik analitik">
-            <div className="card stat">
-              <span className="muted small">Win rate</span>
-              <strong>{pctPlain(data.winRate)}</strong>
-              <span className="muted small">{num(data.totalTrades)} transaksi</span>
-            </div>
-            <div className="card stat">
-              <span className="muted small">Max drawdown</span>
-              <strong className="neg">-{pctPlain(Math.abs(data.maxDrawdownPct))}</strong>
-              <span className="muted small">penurunan terdalam</span>
-            </div>
-            <div className="card stat">
-              <span className="muted small">Profit factor</span>
-              <strong>
-                {data.profitFactor.toLocaleString("id-ID", {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })}
-              </strong>
-              <span className="muted small">profit ÷ loss</span>
-            </div>
-            <div className="card stat">
-              <span className="muted small">Total transaksi</span>
-              <strong>{num(data.totalTrades)}</strong>
-              <span className="muted small">periode ini</span>
+          <section className="card">
+            <h2 className="card-title">Ringkasan Performa</h2>
+            <div className="metric-grid">
+              <div className="metric-card">
+                <span className="metric-icon icon-target" aria-hidden>◎</span>
+                <div>
+                  <span className="muted small">Win Rate</span>
+                  <strong>{pctPlain(data.winRate, 0)}</strong>
+                </div>
+              </div>
+              <div className="metric-card">
+                <span className="metric-icon pos" aria-hidden>☰</span>
+                <div>
+                  <span className="muted small">Total Trade</span>
+                  <strong>{num(data.totalTrades)}</strong>
+                </div>
+              </div>
+              <div className="metric-card">
+                <span className="metric-icon neg" aria-hidden>↓</span>
+                <div>
+                  <span className="muted small">Drawdown Maks</span>
+                  <strong className="neg">-{pctPlain(Math.abs(data.maxDrawdownPct))}</strong>
+                </div>
+              </div>
+              <div className="metric-card">
+                <span className="metric-icon icon-scale" aria-hidden>⚖</span>
+                <div>
+                  <span className="muted small">Profit Factor</span>
+                  <strong>
+                    {data.profitFactor.toLocaleString("id-ID", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                  </strong>
+                </div>
+              </div>
             </div>
           </section>
 
           <section className="card">
-            <h2>Profit per pair</h2>
+            <h2 className="card-title">Profit per Pair</h2>
             {data.profitByPair.length === 0 ? (
               <p className="muted">Belum ada data profit per pair.</p>
             ) : (
-              <ul className="bar-list">
+              <ul className="pair-bars">
                 {data.profitByPair.map((p) => (
                   <li key={p.pair}>
-                    <div className="bar-head">
-                      <span>{p.pair}</span>
-                      <span className={p.profitIdr >= 0 ? "pos" : "neg"}>
-                        {rpSigned(p.profitIdr)}
-                      </span>
-                    </div>
-                    <div className="bar-track">
+                    <span className="pair-name">{p.pair.split("/")[0]}</span>
+                    <div className="bar-track pair-track">
                       <div
                         className={`bar-fill ${p.profitIdr >= 0 ? "" : "bar-neg"}`}
                         style={{ width: `${Math.max(4, (Math.abs(p.profitIdr) / maxPair) * 100)}%` }}
                       />
                     </div>
+                    <strong className={p.profitIdr >= 0 ? "pos" : "neg"}>
+                      {rpCompactSigned(p.profitIdr)}
+                    </strong>
                   </li>
                 ))}
               </ul>
             )}
-          </section>
 
-          <section className="card">
-            <h2>Alokasi modal</h2>
+            <h2 className="card-title alloc-title">Alokasi Modal</h2>
             {data.allocation.length === 0 ? (
               <p className="muted">Belum ada alokasi modal.</p>
             ) : (
               <>
-                <div className="alloc-bar" aria-hidden>
-                  {data.allocation.map((a, i) => (
-                    <span
-                      key={a.pair}
-                      style={{
-                        width: `${a.pct}%`,
-                        background: ALLOC_COLORS[i % ALLOC_COLORS.length],
-                      }}
-                    />
-                  ))}
-                </div>
-                <ul className="alloc-list">
+                <Donut allocation={data.allocation} />
+                <ul className="alloc-legend">
                   {data.allocation.map((a, i) => (
                     <li key={a.pair}>
                       <span
@@ -145,8 +170,7 @@ export default function Analytics() {
                         style={{ background: ALLOC_COLORS[i % ALLOC_COLORS.length] }}
                         aria-hidden
                       />
-                      <span className="alloc-pair">{a.pair}</span>
-                      <strong>{pctPlain(a.pct)}</strong>
+                      {a.pair.split("/")[0]} {pctPlain(a.pct, 0)}
                     </li>
                   ))}
                 </ul>

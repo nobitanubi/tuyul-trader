@@ -10,8 +10,13 @@
 // terbuka dibaca/ditulis di tabel positions (entry_price = harga
 // rata-rata IDR, quantity = qty base asset).
 //
-// Signed order hanya Binance TESTNET bila key terisi (Pengaturan
-// diprioritaskan, fallback env); gagal testnet = log + tetap paper.
+// Tick cron/worker menjalankan bot semua akun; tick dashboard hanya
+// bot akun yang login (options.userId). Kill switch, settings, dan
+// kredensial dibaca per pemilik bot — data antar akun tidak dicampur.
+//
+// Signed order hanya Binance TESTNET bila key pemilik bot terisi
+// (Pengaturan diprioritaskan; fallback env hanya akun legacy nobi);
+// gagal testnet = log + tetap paper.
 // Tanpa key: paper penuh. Nilai key tidak pernah di-log/dikembalikan.
 
 import type { DatabaseSync } from "node:sqlite";
@@ -59,23 +64,58 @@ interface BotRow {
 const nowIso = (): string => new Date().toISOString();
 const usdIdrRate = (): number => Number(process.env.USD_IDR_RATE) || 16_000;
 
-function audit(db: DatabaseSync, action: string, detail: string): void {
+function audit(
+  db: DatabaseSync,
+  action: string,
+  detail: string,
+  userId: number | null = null,
+): void {
   try {
-    db.prepare("INSERT INTO audit_log (action, detail, created_at) VALUES (?, ?, ?)").run(
-      action,
-      detail,
-      nowIso(),
+    const cols = new Set(
+      (db.prepare("PRAGMA table_info(audit_log)").all() as { name: string }[]).map(
+        (c) => c.name,
+      ),
     );
+    if (cols.has("user_id")) {
+      db.prepare(
+        "INSERT INTO audit_log (user_id, action, detail, created_at) VALUES (?, ?, ?, ?)",
+      ).run(userId, action, detail, nowIso());
+    } else {
+      db.prepare("INSERT INTO audit_log (action, detail, created_at) VALUES (?, ?, ?)").run(
+        action,
+        detail,
+        nowIso(),
+      );
+    }
   } catch {
     /* audit tidak boleh menjatuhkan tick */
   }
 }
 
-function killSwitchOn(db: DatabaseSync): boolean {
+function killSwitchOn(db: DatabaseSync, userId: number): boolean {
+  const cols = new Set(
+    (db.prepare("PRAGMA table_info(settings)").all() as { name: string }[]).map(
+      (c) => c.name,
+    ),
+  );
+  if (!cols.has("user_id")) return false; // skema lama belum termigrasi
   const row = db
-    .prepare("SELECT value FROM settings WHERE key = 'killSwitch'")
-    .get() as { value: string } | undefined;
+    .prepare("SELECT value FROM settings WHERE user_id = ? AND key = 'killSwitch'")
+    .get(userId) as { value: string } | undefined;
   return row?.value === "true";
+}
+
+function isLegacyOwner(db: DatabaseSync, userId: number): boolean {
+  const cols = new Set(
+    (db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).map(
+      (c) => c.name,
+    ),
+  );
+  if (!cols.has("username")) return false;
+  const row = db
+    .prepare("SELECT username FROM users WHERE id = ?")
+    .get(userId) as { username: string | null } | undefined;
+  return row?.username?.toLowerCase() === "nobi";
 }
 
 interface BotState {
@@ -177,9 +217,10 @@ function persistBotPnl(
 
 function resolveCredentials(
   db: DatabaseSync,
+  userId: number,
 ): { credentials: TestnetCredentials; source: "settings" | "env" } | null {
   try {
-    return resolveTestnetCredentials(db);
+    return resolveTestnetCredentials(db, userId, isLegacyOwner(db, userId));
   } catch {
     // Kredensial tersimpan tidak bisa didekripsi: fallback paper,
     // jangan bocorkan detail. Pengguna bisa hapus+simpan ulang key.
@@ -254,7 +295,7 @@ async function processBot(
 
   if (!verdict.allowed) {
     summary.rejected += 1;
-    audit(db, "risk_rejected", `${side} ${bot.pair}: ${verdict.reason}`);
+    audit(db, "risk_rejected", `${side} ${bot.pair}: ${verdict.reason}`, bot.user_id);
     saveState(db, bot.id, state);
     persistBotPnl(db, bot, state, priceIdr);
     return;
@@ -290,6 +331,7 @@ async function processBot(
         db,
         "testnet_order_failed",
         `${side} ${bot.pair}: ${err instanceof Error ? err.message : "gagal"} — lanjut paper`,
+        bot.user_id,
       );
     }
   }
@@ -345,40 +387,66 @@ async function processBot(
     side.toLowerCase(),
     `${txSide} ${bot.pair} qty ${qty} @ Rp${Math.round(priceIdr).toLocaleString("id-ID")} ` +
       `(${orderSource}, harga ${source}) — ${decision.reason}`,
+    bot.user_id,
   );
   summary.orders += 1;
 }
 
-/** Jalankan satu siklus engine untuk semua bot aktif. */
+/**
+ * Jalankan satu siklus engine. Tanpa userId: bot semua akun
+ * (cron/worker), kill switch & kredensial per pemilik bot.
+ * Dengan userId: hanya bot akun itu (pemicu dashboard).
+ */
 export async function runEngineTick(
   db: DatabaseSync,
-  options: { bucketMs?: number } = {},
+  options: { bucketMs?: number; userId?: number } = {},
 ): Promise<TickSummary> {
   ensureEngineTable(db);
-  const testnet = resolveCredentials(db);
+  const scopedKill =
+    options.userId !== undefined ? killSwitchOn(db, options.userId) : false;
   const summary: TickSummary = {
     ok: true,
-    killSwitch: killSwitchOn(db),
-    mode: testnet ? "testnet" : "paper",
+    killSwitch: scopedKill,
+    mode: "paper",
     botsChecked: 0,
     orders: 0,
     holds: 0,
     rejected: 0,
     ts: nowIso(),
   };
-  if (summary.killSwitch) {
-    audit(db, "kill_switch", "kill switch aktif, tick dilewati");
+  if (scopedKill) {
+    audit(db, "kill_switch", "kill switch aktif, tick dilewati", options.userId);
     return summary;
   }
-  const bots = db
-    .prepare(
-      `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr
-       FROM bots WHERE status = 'aktif' ORDER BY id`,
-    )
-    .all() as unknown as BotRow[];
-  summary.botsChecked = bots.length;
+  const bots = (
+    options.userId !== undefined
+      ? db
+          .prepare(
+            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr
+             FROM bots WHERE status = 'aktif' AND user_id = ? ORDER BY id`,
+          )
+          .all(options.userId)
+      : db
+          .prepare(
+            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr
+             FROM bots WHERE status = 'aktif' ORDER BY id`,
+          )
+          .all()
+  ) as unknown as BotRow[];
   const bucketMs = Math.max(1_000, options.bucketMs ?? 60_000);
+  // Kredensial per pemilik bot, dibaca sekali per akun per tick.
+  const credentialsByUser = new Map<
+    number,
+    { credentials: TestnetCredentials; source: "settings" | "env" } | null
+  >();
   for (const bot of bots) {
+    if (killSwitchOn(db, bot.user_id)) continue; // akun ini stop darurat
+    summary.botsChecked += 1;
+    if (!credentialsByUser.has(bot.user_id)) {
+      credentialsByUser.set(bot.user_id, resolveCredentials(db, bot.user_id));
+    }
+    const testnet = credentialsByUser.get(bot.user_id) ?? null;
+    if (testnet) summary.mode = "testnet";
     try {
       await processBot(db, bot, testnet, bucketMs, summary);
     } catch (err) {
@@ -386,8 +454,13 @@ export async function runEngineTick(
         db,
         "engine_error",
         `bot ${bot.id}: ${err instanceof Error ? err.message : "error"}`,
+        bot.user_id,
       );
     }
+  }
+  // Mode tick ter-scope mengikuti kredensial akun itu walau tak ada bot aktif.
+  if (options.userId !== undefined && summary.mode === "paper") {
+    if (resolveCredentials(db, options.userId)) summary.mode = "testnet";
   }
   return summary;
 }

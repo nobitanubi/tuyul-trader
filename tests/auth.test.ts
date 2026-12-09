@@ -158,13 +158,14 @@ describe('Auth kata sandi Tuyul Trader', () => {
   });
 
   it('login kata sandi salah -> 401 {error}', async () => {
-    const { status, body } = await post('/api/auth/login', { password: WRONG_PASSWORD });
+    const { status, body } = await post('/api/auth/login', { username: 'nobi', password: WRONG_PASSWORD });
     assert.equal(status, 401, JSON.stringify(body));
     assert.equal(typeof body?.error, 'string');
   });
 
   it('login benar -> 200 + Set-Cookie HttpOnly, SameSite, Secure', async () => {
     const { status, body, setCookie } = await post('/api/auth/login', {
+      username: 'nobi',
       password: TEST_PASSWORD,
     });
     assert.equal(status, 200, JSON.stringify(body));
@@ -224,6 +225,7 @@ describe('Auth kata sandi Tuyul Trader', () => {
 
   it('login dengan kata sandi baru berhasil', async () => {
     const { status, body, setCookie } = await post('/api/auth/login', {
+      username: 'nobi',
       password: NEW_PASSWORD,
     });
     assert.equal(status, 200, JSON.stringify(body));
@@ -238,6 +240,7 @@ describe('Auth kata sandi Tuyul Trader', () => {
   it('rate-limit: 5x login salah berurutan, percobaan berikutnya 429', async () => {
     for (let attempt = 1; attempt <= 5; attempt += 1) {
       const { status, body } = await post('/api/auth/login', {
+        username: 'nobi',
         password: WRONG_PASSWORD,
       });
       assert.equal(
@@ -246,7 +249,7 @@ describe('Auth kata sandi Tuyul Trader', () => {
         `percobaan salah ke-${attempt}: diharapkan 401, dapat ${status} ${JSON.stringify(body)}`,
       );
     }
-    const blocked = await post('/api/auth/login', { password: WRONG_PASSWORD });
+    const blocked = await post('/api/auth/login', { username: 'nobi', password: WRONG_PASSWORD });
     assert.equal(
       blocked.status,
       429,

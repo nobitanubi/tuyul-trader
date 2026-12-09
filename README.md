@@ -41,11 +41,18 @@ ke API lokal. Database dibuat dan di-seed otomatis saat API pertama jalan
 (user demo `nobi`, saldo contoh Rp25.420.000, 3 bot contoh, transaksi contoh —
 semua paper/demo, bukan uang asli).
 
-Login: isi `TUYUL_LOGIN_PASSWORD` di `.env` untuk mengaktifkan layar
-login satu pengguna (kata sandi awal di-hash scrypt di server, sesi
-cookie httpOnly; ganti kata sandi dari halaman Profil). Tanpa env itu
-mode lokal jalan tanpa login; di mode deploy login wajib dan server
-menolak jalan tanpa kata sandi awal.
+Akun & login: daftar terbuka dari layar login (username unik
+case-insensitive + kata sandi min. 8 + konfirmasi); tiap akun data
+paper/bot/transaksi/settings/kill switch/kredensial testnet-nya
+terpisah, akun baru mulai saldo paper bersih Rp10.000.000 tanpa
+bot/transaksi contoh. `TUYUL_LOGIN_PASSWORD` adalah kata sandi awal
+akun legacy **nobi** (di-hash scrypt, sesi cookie httpOnly; ganti
+kata sandi dari Profil, sesi lain akun itu dicabut). State lama
+satu-pengguna termigrasi otomatis & idempoten menjadi akun nobi
+dengan hash kata sandi yang sama — data lama tidak direset. Tanpa
+env itu dan belum ada akun terdaftar, mode lokal jalan tanpa login
+(auto-login demo nobi); di mode deploy login wajib dan server
+menolak jalan tanpa kata sandi awal akun nobi.
 
 Build produksi web:
 
@@ -144,8 +151,9 @@ Urutan langkah:
    - `SUPABASE_URL=https://bfwtjoznirrnkkpzunzo.supabase.co`
    - `SUPABASE_SERVICE_ROLE_KEY` — dari Supabase Settings → API
      (service-role, bukan anon key)
-   - `TUYUL_LOGIN_PASSWORD` — kata sandi awal login (min. 8 karakter);
-     setelah login pertama ganti dari Profil, env ini lalu diabaikan
+   - `TUYUL_LOGIN_PASSWORD` — kata sandi awal akun nobi (min. 8
+     karakter); setelah login pertama ganti dari Profil, env ini
+     lalu diabaikan. Pengguna lain daftar sendiri dari layar login
    - `TUYUL_MASTER_KEY` — hex 64 karakter (`openssl rand -hex 32`);
      wajib, tidak ada file master key di serverless. Jangan diganti
      setelah key testnet tersimpan, atau key tidak bisa didekripsi
@@ -154,9 +162,10 @@ Urutan langkah:
    - Opsional: `BINANCE_TESTNET_API_KEY`/`BINANCE_TESTNET_API_SECRET`
      (atau input dari Profil), `USD_IDR_RATE`,
      `TUYUL_TICK_MIN_INTERVAL_MS`
-4. **Deploy**, buka URL-nya dari HP, login dengan kata sandi awal,
-   ganti kata sandi di Profil, lalu input API key testnet di Profil →
-   API key Binance Testnet → Tes koneksi.
+4. **Deploy**, buka URL-nya dari HP, login username `nobi` dengan
+   kata sandi awal (atau yang sudah diganti), ganti kata sandi di
+   Profil, lalu input API key testnet di Profil → API key Binance
+   Testnet → Tes koneksi.
 
 Batasan deploy yang jujur:
 
@@ -168,10 +177,11 @@ Batasan deploy yang jujur:
   tertentu; harga lalu fallback mock berlabel dan saldo/tes koneksi
   testnet melaporkan gagal apa adanya. Region fungsi bisa diganti di
   pengaturan Vercel bila itu terjadi.
-- State satu baris JSONB, tulis-menang-terakhir: cukup untuk satu
-  pengguna; request bersamaan persis di detik yang sama bisa saling
-  menimpa. Bukan arsitektur multi-user.
-- Login satu pengguna (kata sandi bersama), belum ada akun/role.
+- State satu baris JSONB, tulis-menang-terakhir: memuat semua akun,
+  request bersamaan persis di detik yang sama bisa saling menimpa.
+  Cukup untuk MVP; skala besar perlu PostgreSQL relasional per baris.
+- Daftar akun terbuka tanpa verifikasi email/reset kata sandi mandiri;
+  rate limit daftar & login per IP. Belum ada role/admin.
 
 ## Tes
 
@@ -182,8 +192,11 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
 
 ## Batasan saat ini
 
-- Satu pengguna dengan login kata sandi; belum ada multi-user/role.
-  Seed demo/paper tetap jadi data awal (saldo contoh, 3 bot contoh).
+- Multi-akun username + kata sandi, data terisolasi per akun; belum
+  ada role/admin, verifikasi email, atau reset kata sandi mandiri.
+  Seed demo/paper (saldo contoh, 3 bot contoh) hanya milik akun nobi;
+  akun baru bersih Rp10.000.000. Key testnet dari env server hanya
+  fallback akun nobi — akun lain wajib key sendiri dari Profil.
 - Harga publik testnet bisa ter-geo-block dari sebagian jaringan; fallback
   mock berlabel dipakai apa adanya. Signed order + tes koneksi testnet
   belum teruji live sampai key testnet diisi (Pengaturan/`.env`) dan
@@ -193,5 +206,5 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
 - Strategi scalping/DCA/grid versi sederhana untuk paper/testnet; bukan
   saran keuangan dan belum tentu profit.
 - Lokal: worker dan API berbagi file SQLite yang sama. Deploy: snapshot
-  JSONB Supabase satu baris. Keduanya cocok untuk satu pengguna/MVP;
+  JSONB Supabase satu baris untuk semua akun. Keduanya cocok untuk MVP;
   skala banyak user perlu PostgreSQL relasional + queue (Redis/BullMQ).

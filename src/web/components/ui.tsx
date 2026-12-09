@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot } from "../types";
-import { pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
+import { pct, rp, rpCompact, riskLabel, strategyLabel } from "../format";
 
 export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
@@ -110,16 +110,19 @@ export function LineChart({
       <svg viewBox={`0 0 ${w} ${h}`} role="img">
         <defs>
           <linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#8b5cf6" stopOpacity="0.45" />
-            <stop offset="100%" stopColor="#22c55e" stopOpacity="0.04" />
+            <stop offset="0%" stopColor="#2ee6a8" stopOpacity="0.35" />
+            <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0.03" />
           </linearGradient>
           <linearGradient id="chartLine" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#a78bfa" />
-            <stop offset="100%" stopColor="#2ee6a8" />
+            <stop offset="0%" stopColor="#4ade80" />
+            <stop offset="100%" stopColor="#a78bfa" />
           </linearGradient>
         </defs>
         {[0.25, 0.55, 0.85].map((f) => (
           <line key={f} x1={pad} x2={w - pad} y1={h * f} y2={h * f} className="chart-grid" />
+        ))}
+        {series.map((s, i) => (
+          <line key={`v-${i}`} x1={x(i)} x2={x(i)} y1={8} y2={h - 22} className="chart-grid" />
         ))}
         <polygon points={area} fill="url(#chartFill)" />
         <polyline points={points} fill="none" stroke="url(#chartLine)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
@@ -140,45 +143,114 @@ export function coinOf(pair: string): string {
   return pair.split("/")[0]?.slice(0, 4) ?? "?";
 }
 
+/** Ikon wajah robot ala konsep (antena + mata menyala). */
+export function RobotIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 48 48" className={className} aria-hidden>
+      <path d="M24 6v6M16 8l3 5M32 8l-3 5" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+      <circle cx="24" cy="6" r="2.6" fill="currentColor" />
+      <rect x="8" y="14" width="32" height="24" rx="11" fill="currentColor" />
+      <circle cx="18" cy="26" r="3.4" fill="#123524" />
+      <circle cx="30" cy="26" r="3.4" fill="#123524" />
+      <circle cx="18" cy="26" r="1.5" fill="#2ee6a8" />
+      <circle cx="30" cy="26" r="1.5" fill="#2ee6a8" />
+      <path d="M19 33c1.6 1.4 8.4 1.4 10 0" fill="none" stroke="#123524" strokeWidth="2.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function BotCard({
   bot,
   onToggle,
   busy,
+  compact = false,
   children,
 }: {
   bot: Bot;
   onToggle: (bot: Bot) => void;
   busy?: boolean;
+  /** Varian ringkas Dashboard ala konsep; default detail halaman Bot. */
+  compact?: boolean;
   children?: React.ReactNode;
 }) {
   const active = bot.status === "aktif";
-  return (
-    <article className={`bot-card ${active ? "active" : ""}`}>
-      <div className="bot-main">
-        <div className="coin" aria-hidden>{coinOf(bot.pair)}</div>
+  const strategy = strategyLabel[bot.strategy] ?? bot.strategy;
+  if (compact) {
+    return (
+      <article className="bot-row">
         <div className="bot-info">
           <div className="bot-title">
             <strong>{bot.pair}</strong>
-            <span className={`badge ${active ? "badge-green" : "badge-muted"}`}>
-              {active ? "● Aktif" : "Jeda"}
-            </span>
+            <span className="badge badge-strategy">{strategy}</span>
           </div>
-          <p className="muted small">
-            {strategyLabel[bot.strategy] ?? bot.strategy} · {riskLabel[bot.risk] ?? bot.risk} · Modal {rp(bot.capitalIdr)}
+          <p className="bot-meta">
+            Strategi: <strong>{strategy}</strong>
           </p>
-          <p className="small">
-            <span className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
-              {rpSigned(bot.pnlIdr)} ({pct(bot.pnlPct)})
-            </span>
-            <span className="muted"> · Win rate {bot.winRate.toLocaleString("id-ID")}%</span>
+          <p className="bot-meta">
+            Modal: <strong>{rpCompact(bot.capitalIdr)}</strong>
           </p>
         </div>
-        <Toggle
-          checked={active}
-          disabled={busy}
-          label={`${active ? "Jeda" : "Aktifkan"} bot ${bot.pair}`}
-          onChange={() => onToggle(bot)}
-        />
+        <div className="bot-side">
+          <span className={active ? "pos bot-status" : "muted bot-status"}>
+            {active ? "Aktif" : "Jeda"}
+          </span>
+          <Toggle
+            checked={active}
+            disabled={busy}
+            label={`${active ? "Jeda" : "Aktifkan"} bot ${bot.pair}`}
+            onChange={() => onToggle(bot)}
+          />
+        </div>
+      </article>
+    );
+  }
+  return (
+    <article className={`bot-card ${active ? "active" : ""}`}>
+      <div className="bot-head">
+        <div className="bot-title">
+          <strong>{bot.pair}</strong>
+          <span className="badge badge-strategy">{strategy}</span>
+        </div>
+        <div className="bot-head-right">
+          <span className={active ? "pos bot-status" : "muted bot-status"}>
+            {active ? "Aktif" : "Jeda"}
+          </span>
+          <Toggle
+            checked={active}
+            disabled={busy}
+            label={`${active ? "Jeda" : "Aktifkan"} bot ${bot.pair}`}
+            onChange={() => onToggle(bot)}
+          />
+          <strong className={`bot-pnl ${bot.pnlPct >= 0 ? "pos" : "neg"}`}>
+            {pct(bot.pnlPct)} {bot.pnlPct >= 0 ? "↗" : "↘"}
+          </strong>
+        </div>
+      </div>
+      <div className="bot-cols">
+        <div>
+          <span className="muted small">Strategi:</span>
+          <strong>{strategy}</strong>
+        </div>
+        <div>
+          <span className="muted small">Modal:</span>
+          <strong>{rpCompact(bot.capitalIdr)}</strong>
+        </div>
+        <div>
+          <span className="muted small">Risiko:</span>
+          <strong className={`risk-${bot.risk}`}>{riskLabel[bot.risk] ?? bot.risk}</strong>
+        </div>
+      </div>
+      <div className="bot-winrate">
+        <span className="muted small">ⓘ Win Rate:</span>
+        <div className="bot-winrate-bar">
+          <strong>{bot.winRate.toLocaleString("id-ID")}%</strong>
+          <div className="bar-track">
+            <div
+              className="bar-fill"
+              style={{ width: `${Math.min(100, Math.max(0, bot.winRate))}%` }}
+            />
+          </div>
+        </div>
       </div>
       {children}
     </article>

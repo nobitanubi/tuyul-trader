@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { api } from "../api";
-import type { Bot, DashboardData, TestnetBalance } from "../types";
-import { assetAmount, dateTime, num, pct, pctPlain, rp, rpSigned } from "../format";
-import { BotCard, ErrorBox, LineChart, Loading, useLoad } from "../components/ui";
+import type { Bot, DashboardData, Health, TestnetBalance } from "../types";
+import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpCompactSigned, rpSigned } from "../format";
+import { BotCard, ErrorBox, LineChart, Loading, RobotIcon, useLoad } from "../components/ui";
 
 const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
 
@@ -97,7 +97,7 @@ function TestnetBalanceCard() {
   );
 }
 
-export default function Dashboard({ goBots }: { goBots: () => void }) {
+export default function Dashboard({ goBots, health }: { goBots: () => void; health: Health | null }) {
   const { data, setData, error, loading, reload } = useLoad<DashboardData>(() =>
     api.get("/api/dashboard"),
   );
@@ -161,22 +161,35 @@ export default function Dashboard({ goBots }: { goBots: () => void }) {
   if (!data) return null;
 
   const activeBots = data.bots.filter((b) => b.status === "aktif");
+  const displayName = data.user.username ?? data.user.name;
 
   return (
     <div className="page">
+      <div className="page-head">
+        <h1 className="app-title">Tuyul Trader</h1>
+        <span className={`online-pill ${health?.killSwitch ? "pill-danger" : ""}`}>
+          <span className="online-dot" aria-hidden />
+          {health?.killSwitch
+            ? "Stop Darurat"
+            : health?.mode === "testnet"
+              ? "Testnet"
+              : "Aktif Online"}
+        </span>
+      </div>
+      <p className="greeting">Halo {displayName}</p>
+
       <section className="hero card">
-        <p className="muted">Halo, {data.user.name} 👋</p>
-        <p className="hero-label">Saldo</p>
-        <p className="hero-balance">{rp(data.user.balanceIdr)}</p>
-        <div className="hero-row">
-          <div>
-            <span className="muted small">Profit hari ini</span>
-            <strong className={data.profitTodayIdr >= 0 ? "pos" : "neg"}>
-              {rpSigned(data.profitTodayIdr)} ({pct(data.profitTodayPct)})
+        <p className="hero-label">Saldo Total</p>
+        <div className="hero-main">
+          <p className="hero-balance">{rp(data.user.balanceIdr)}</p>
+          <div className={`hero-profit ${data.profitTodayIdr >= 0 ? "pos" : "neg"}`}>
+            <strong>
+              {data.profitTodayIdr >= 0 ? "↗" : "↘"} {rpSigned(data.profitTodayIdr)} ({pct(data.profitTodayPct)})
             </strong>
+            <span>Hari Ini</span>
           </div>
-          <button type="button" className="btn btn-primary" onClick={() => setShowTopup((v) => !v)}>
-            + Top Up
+          <button type="button" className="btn btn-topup" onClick={() => setShowTopup((v) => !v)}>
+            <span className="plus-circle" aria-hidden>+</span> Top Up
           </button>
         </div>
         {showTopup && (
@@ -213,48 +226,36 @@ export default function Dashboard({ goBots }: { goBots: () => void }) {
       {notice && <p className="notice ok" role="status">{notice}</p>}
       {actionError && <p className="notice err" role="alert">{actionError}</p>}
 
-      <TestnetBalanceCard />
-
-      <section className="stat-grid" aria-label="Ringkasan performa">
-        <div className="card stat">
-          <span className="muted small">Total profit</span>
+      <section className="stat-grid stat-grid-3" aria-label="Ringkasan performa">
+        <div className="card stat stat-center">
+          <span className="stat-icon pos" aria-hidden>↗</span>
+          <span className="muted">Total Profit</span>
           <strong className={data.totalProfitIdr >= 0 ? "pos" : "neg"}>
-            {rpSigned(data.totalProfitIdr)}
+            {rpCompactSigned(data.totalProfitIdr)}
           </strong>
-          <span className="muted small">{pct(data.totalProfitPct)}</span>
         </div>
-        <div className="card stat">
-          <span className="muted small">Win rate</span>
-          <strong>{pctPlain(data.winRate)}</strong>
-          <span className="muted small">{num(data.totalTrades)} transaksi</span>
+        <div className="card stat stat-center">
+          <span className="stat-icon pie-icon" aria-hidden />
+          <span className="muted">Win Rate</span>
+          <strong>{pctPlain(data.winRate, 0)}</strong>
         </div>
-        <div className="card stat">
-          <span className="muted small">Bot aktif</span>
-          <strong>{num(data.activeBots)}</strong>
-          <span className="muted small">dari {num(data.bots.length)} bot</span>
-        </div>
-        <div className="card stat">
-          <span className="muted small">Profit hari ini</span>
-          <strong className={data.profitTodayIdr >= 0 ? "pos" : "neg"}>
-            {pct(data.profitTodayPct)}
-          </strong>
-          <span className="muted small">{rpSigned(data.profitTodayIdr)}</span>
+        <div className="card stat stat-center">
+          <RobotIcon className="stat-robot" />
+          <span className="muted">Bot Aktif</span>
+          <strong>{data.activeBots} Bot</strong>
         </div>
       </section>
 
-      <section className="card">
-        <div className="section-head">
-          <h2>Performa 7 hari</h2>
-          <span className={data.totalProfitIdr >= 0 ? "pos" : "neg"}>
-            {rpSigned(data.totalProfitIdr)}
-          </span>
+      <section>
+        <h2 className="section-title">Performa 7 Hari</h2>
+        <div className="card chart-card">
+          <LineChart series={data.performance} />
         </div>
-        <LineChart series={data.performance} />
       </section>
 
       <section>
         <div className="section-head">
-          <h2>Bot aktif</h2>
+          <h2 className="section-title">Bot Aktif</h2>
           <button type="button" className="link-btn" onClick={goBots}>
             Lihat semua
           </button>
@@ -264,38 +265,45 @@ export default function Dashboard({ goBots }: { goBots: () => void }) {
             Belum ada bot aktif. Buka halaman Bot untuk mengaktifkan atau membuat bot baru.
           </p>
         ) : (
-          <div className="stack">
+          <div className="card bot-list-card">
             {activeBots.map((bot) => (
-              <BotCard key={bot.id} bot={bot} busy={busyBot === bot.id} onToggle={toggleBot} />
+              <BotCard key={bot.id} bot={bot} compact busy={busyBot === bot.id} onToggle={toggleBot} />
             ))}
           </div>
         )}
       </section>
 
-      <section className="card">
-        <h2>Aktivitas terbaru</h2>
-        {data.activity.length === 0 ? (
-          <p className="muted">Belum ada aktivitas.</p>
-        ) : (
-          <ul className="activity-list">
-            {data.activity.map((a) => (
-              <li key={a.id}>
-                <div>
-                  <strong>{a.text}</strong>
-                  <p className="muted small">
-                    {a.detail} · {dateTime(a.createdAt)}
-                  </p>
-                </div>
-                {a.amountIdr !== null && (
-                  <span className={a.amountIdr >= 0 ? "pos" : "neg"}>
-                    {rpSigned(a.amountIdr)}
+      <section>
+        <h2 className="section-title">Aktivitas Terbaru</h2>
+        <div className="card">
+          {data.activity.length === 0 ? (
+            <p className="muted">Belum ada aktivitas.</p>
+          ) : (
+            <ul className="activity-list">
+              {data.activity.map((a) => (
+                <li key={a.id}>
+                  <span className={`activity-icon ${a.amountIdr !== null && a.amountIdr >= 0 ? "icon-green" : "icon-purple"}`} aria-hidden>
+                    {a.amountIdr !== null && a.amountIdr >= 0 ? "+" : <RobotIcon />}
                   </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
+                  <div className="activity-info">
+                    <strong>{a.text}</strong>
+                    <p className="muted small">
+                      {relativeDateTime(a.createdAt)} · {a.detail}
+                    </p>
+                  </div>
+                  {a.amountIdr !== null && (
+                    <strong className={a.amountIdr >= 0 ? "pos" : "neg"}>
+                      {rpCompactSigned(a.amountIdr)}
+                    </strong>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </section>
+
+      <TestnetBalanceCard />
     </div>
   );
 }

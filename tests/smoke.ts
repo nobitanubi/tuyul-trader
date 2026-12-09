@@ -123,7 +123,7 @@ async function startServer(): Promise<void> {
       const { status, body } = await api('/api/health');
       if (status === 200 && body?.ok === true) {
         // Auth aktif: login dulu, cookie sesi dipakai semua request berikut.
-        const login = await post('/api/auth/login', { password: TEST_PASSWORD });
+        const login = await post('/api/auth/login', { username: 'nobi', password: TEST_PASSWORD });
         if (login.status !== 200 || !sessionCookie) {
           throw new Error(
             `login tes gagal (${login.status} ${JSON.stringify(login.body)}). Output:\n${serverOutput}`,
@@ -189,13 +189,27 @@ async function main(): Promise<void> {
     });
 
     await check('POST /api/auth/login + GET /api/auth/me', async () => {
-      const login = await post('/api/auth/login', { password: TEST_PASSWORD });
+      const login = await post('/api/auth/login', { username: 'nobi', password: TEST_PASSWORD });
       expect(login.status === 200 && login.body.ok === true, `login ${login.status} ${JSON.stringify(login.body)}`);
       expect(sessionCookie.length > 0, 'cookie sesi tidak tersimpan');
       const me = await api('/api/auth/me');
       expect(me.status === 200 && me.body.authenticated === true, `me ${me.status} ${JSON.stringify(me.body)}`);
       expect(me.body.authRequired === true, `authRequired=${me.body.authRequired}`);
       return 'login + sesi terbaca';
+    });
+
+    await check('POST /api/auth/register akun baru bersih + login kembali nobi', async () => {
+      const reg = await post('/api/auth/register', {
+        username: 'smoke_user',
+        password: 'kata-sandi-smoke-tes-123',
+        confirmPassword: 'kata-sandi-smoke-tes-123',
+      });
+      expect(reg.status === 201 && reg.body.username === 'smoke_user', `daftar ${reg.status} ${JSON.stringify(reg.body)}`);
+      const dash = await api('/api/dashboard');
+      expect(dash.body.user?.balanceIdr === 10_000_000 && dash.body.bots?.length === 0, 'akun baru harus bersih');
+      const back = await post('/api/auth/login', { username: 'nobi', password: TEST_PASSWORD });
+      expect(back.status === 200 && back.body.username === 'nobi', `login kembali ${back.status}`);
+      return 'akun baru terpisah, sesi kembali ke nobi';
     });
 
     await check('POST /api/engine/tick', async () => {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from "rea
 import { api, AUTH_EXPIRED_EVENT } from "./api";
 import type { AuthMe, Health } from "./types";
 import Login from "./pages/Login";
+import { RobotIcon } from "./components/ui";
 import Dashboard from "./pages/Dashboard";
 import Transactions from "./pages/Transactions";
 import Bots from "./pages/Bots";
@@ -12,19 +13,17 @@ type Tab = "dashboard" | "transaksi" | "bot" | "analitik" | "profil";
 
 const icons: Record<Tab, ReactElement> = {
   dashboard: (
-    <svg viewBox="0 0 24 24" aria-hidden><path d="M4 11 12 4l8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z" /></svg>
+    <svg viewBox="0 0 24 24" aria-hidden><path d="M12 3l9 8h-3v9a1 1 0 0 1-1 1h-4v-6H11v6H7a1 1 0 0 1-1-1v-9H3z" /></svg>
   ),
   transaksi: (
-    <svg viewBox="0 0 24 24" aria-hidden><path d="M7 4h13l-3-3M17 20H4l3 3" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+    <svg viewBox="0 0 24 24" aria-hidden><path d="M4 7h13l-3.5-3.5M20 17H7l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
   ),
-  bot: (
-    <svg viewBox="0 0 24 24" aria-hidden><rect x="5" y="9" width="14" height="10" rx="3" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M12 9V5M12 5h.01" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /><circle cx="9.5" cy="14" r="1.4" /><circle cx="14.5" cy="14" r="1.4" /></svg>
-  ),
+  bot: <RobotIcon />,
   analitik: (
-    <svg viewBox="0 0 24 24" aria-hidden><path d="M5 20V10M12 20V4M19 20v-7" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" /></svg>
+    <svg viewBox="0 0 24 24" aria-hidden><rect x="4" y="12" width="4" height="8" rx="1" /><rect x="10" y="7" width="4" height="13" rx="1" /><rect x="16" y="4" width="4" height="16" rx="1" /></svg>
   ),
   profil: (
-    <svg viewBox="0 0 24 24" aria-hidden><circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6z" /></svg>
+    <svg viewBox="0 0 24 24" aria-hidden><circle cx="12" cy="8" r="4.2" /><path d="M4 21c1.4-4.2 4.4-6.2 8-6.2s6.6 2 8 6.2z" /></svg>
   ),
 };
 
@@ -141,20 +140,6 @@ export default function App() {
 
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden>
-            <svg viewBox="0 0 64 64"><path d="M14 44 L26 30 L34 37 L50 18" fill="none" stroke="currentColor" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" /><circle cx="50" cy="18" r="6" fill="#2ee6a8" /></svg>
-          </span>
-          <span className="brand-name">Tuyul Trader</span>
-        </div>
-        {health && (
-          <span className="badge badge-green">
-            {health.mode === "paper" ? "Paper" : "Testnet"}
-          </span>
-        )}
-      </header>
-
       {health?.killSwitch && (
         <p className="kill-banner" role="alert">
           ⛔ Stop darurat aktif — semua bot berhenti trading. Matikan di halaman Profil.
@@ -162,7 +147,7 @@ export default function App() {
       )}
 
       <main className="main">
-        {tab === "dashboard" && <Dashboard goBots={() => setTab("bot")} />}
+        {tab === "dashboard" && <Dashboard goBots={() => setTab("bot")} health={health} />}
         {tab === "transaksi" && <Transactions />}
         {tab === "bot" && <Bots />}
         {tab === "analitik" && <Analytics />}

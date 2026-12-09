@@ -14,19 +14,27 @@ tidak dibutuhkan dan worker tetap proses terpisah. Dokumentasikan di README.
 - Koordinator: `package.json`, `tsconfig*.json`, `README.md`, integrasi akhir.
 
 ## API (base http://localhost:8787 lokal / origin yang sama di deploy, JSON)
-Auth satu pengguna: kata sandi awal env TUYUL_LOGIN_PASSWORD (hash scrypt
-di auth_user, env diabaikan setelah seed), sesi cookie httpOnly+Secure+
-SameSite=Lax (hash token di sessions), rate-limit login gagal per IP.
-Semua endpoint wajib sesi bila auth aktif, kecuali health, auth/me,
-auth/login, auth/logout, dan cron/tick (secret). Auth aktif bila mode
-deploy / env kata sandi terisi / auth_user sudah ada; lokal tanpa env
-boleh tanpa login. Mode deploy tanpa kata sandi awal = server menolak.
-- GET /api/auth/me -> {authenticated,authRequired}
-- POST /api/auth/login {password} -> {ok,authenticated,authRequired} + Set-Cookie; salah 401, terkunci 429
+Auth multi-akun: akun = users(username unik lower-case, password_hash
+scrypt). Daftar terbuka username 3-30 [a-z0-9_.-] + kata sandi min 8 +
+konfirmasi; duplikat 409. Akun legacy nobi: kata sandi awal env
+TUYUL_LOGIN_PASSWORD (env diabaikan setelah hash ada); state lama
+(auth_user/settings/kredensial/sesi global) termigrasi idempoten jadi
+milik nobi, hash sama. Sesi cookie httpOnly+Secure+SameSite=Lax
+(hash token + user_id di sessions), rate-limit login gagal & daftar
+per IP. Semua endpoint data ter-scope akun sesi (bot akun lain = 404);
+settings/killSwitch/kredensial per user_id; key env hanya fallback
+nobi. Endpoint wajib sesi bila auth aktif, kecuali health, auth/me,
+auth/login, auth/register, auth/logout, cron/tick (secret). Auth aktif
+bila mode deploy / env terisi / ada akun berkata sandi; lokal tanpa
+keduanya auto-login demo nobi. Mode deploy tanpa kata sandi awal nobi
+= server menolak.
+- GET /api/auth/me -> {authenticated,authRequired,username}
+- POST /api/auth/register {username,password,confirmPassword} -> 201 {ok,authenticated,authRequired,username} + Set-Cookie; akun baru saldo paper Rp10.000.000 bersih
+- POST /api/auth/login {username,password} -> {ok,authenticated,authRequired,username} + Set-Cookie; salah 401 generik, terkunci 429
 - POST /api/auth/logout -> {ok,authenticated:false} + cookie dihapus
-- POST /api/auth/change-password {currentPassword,newPassword} -> {ok} (sesi lain dicabut)
+- POST /api/auth/change-password {currentPassword,newPassword} -> {ok} (sesi lain akun itu dicabut)
 - GET|POST /api/cron/tick (Authorization Bearer TUYUL_CRON_SECRET/CRON_SECRET atau x-cron-secret) -> TickSummary
-- POST /api/engine/tick {} (sesi, throttle TUYUL_TICK_MIN_INTERVAL_MS default 60 dtk) -> TickSummary+{skipped} | {ok,skipped:true,reason:"throttle",nextInMs}
+- POST /api/engine/tick {} (sesi; hanya bot akun login, throttle per akun TUYUL_TICK_MIN_INTERVAL_MS default 60 dtk) -> TickSummary+{skipped} | {ok,skipped:true,reason:"throttle",nextInMs}; cron tick menjalankan bot semua akun, kill switch/kredensial per pemilik
 - GET /api/testnet-balance -> {configured,ok,source,balances:[{asset,free,locked,total}],message,ts} saldo testnet asli, terpisah dari paper; gagal = ok:false balances:[]
 - GET /api/health -> {ok:true, app:"Tuyul Trader", mode:"paper"|"testnet", killSwitch:boolean}
 - GET /api/dashboard -> {user:{name,balanceIdr}, profitTodayIdr, profitTodayPct, totalProfitIdr, totalProfitPct, winRate, totalTrades, activeBots, performance:[{label,valueIdr}], bots:[Bot], activity:[Activity]}
@@ -60,14 +68,16 @@ service-role (SUPABASE_URL+SUPABASE_SERVICE_ROLE_KEY server-only, RLS
 aktif tanpa policy publik, migrasi supabase/migrations/0001_tuyul.sql);
 tiap request hidrasi SQLite in-memory -> handler sama -> simpan snapshot
 bila mutasi. Master key di deploy wajib env TUYUL_MASTER_KEY.
-Tabel: users, bots, positions, orders(idempotency_key UNIQUE), transactions,
-settings, audit_log, exchange_credentials(environment PK 'testnet'|'live',
-api_key_enc, secret_enc, api_key_last4 — AES-256-GCM; hanya baris 'testnet'
-yang dipakai, live belum diaktifkan), auth_user(password_hash scrypt),
-sessions(token_hash), login_attempts(ip_hash), engine_state(history_json,
-realized_pnl_idr). Seed demo/paper jelas: user nobi, saldo Rp25.420.000,
-3 bot (BTC/USDT scalping aktif, ETH/USDT dca aktif, SOL/USDT grid jeda),
-transaksi contoh. Seed hanya bila DB kosong.
+Tabel: users(username unik lower, password_hash scrypt), bots(user_id),
+positions, orders(idempotency_key UNIQUE), transactions(user_id),
+settings(PK user_id+key), audit_log(user_id), exchange_credentials
+(PK user_id+environment 'testnet'|'live', api_key_enc, secret_enc,
+api_key_last4 — AES-256-GCM; hanya 'testnet' dipakai, live belum
+diaktifkan), auth_user(cermin legacy nobi), sessions(token_hash,user_id),
+login_attempts(ip_hash), register_attempts(ip_hash), engine_state
+(history_json, realized_pnl_idr). Seed demo/paper jelas hanya akun
+nobi: saldo Rp25.420.000, 3 bot, transaksi contoh; seed hanya bila DB
+kosong. Akun terdaftar: saldo paper Rp10.000.000, tanpa bot/transaksi.
 
 ## Worker / tick
 Lokal proses terpisah `npm run worker`; deploy endpoint tick cron/dashboard.

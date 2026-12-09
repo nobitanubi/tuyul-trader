@@ -5,6 +5,7 @@ export const AUTH_EXPIRED_EVENT = "tuyul:auth-expired";
 // cek sesi, dan kata sandi sekarang yang salah saat ganti kata sandi.
 const AUTH_PATHS_WITHOUT_REDIRECT = [
   "/api/auth/login",
+  "/api/auth/register",
   "/api/auth/me",
   "/api/auth/change-password",
 ];

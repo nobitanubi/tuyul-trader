@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy } from "../types";
-import { num, rp, rpSigned } from "../format";
-import { BotCard, ErrorBox, Loading, useLoad } from "../components/ui";
+import { num, pct, pctPlain, rp, rpCompactSigned, rpSigned, riskLabel, strategyLabel } from "../format";
+import { BotCard, ErrorBox, Loading, RobotIcon, useLoad } from "../components/ui";
 
 const PAIRS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"];
 
@@ -15,6 +15,7 @@ export default function Bots() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<string | number | null>(null);
+  const [detail, setDetail] = useState<string | number | null>(null);
 
   // form buat bot
   const [pair, setPair] = useState(PAIRS[0]);
@@ -125,26 +126,36 @@ export default function Bots() {
 
   return (
     <div className="page">
-      <div className="section-head">
-        <h1 className="page-title">Bot</h1>
-        <button type="button" className="btn btn-primary" onClick={() => setShowForm((v) => !v)}>
-          + Buat Bot
+      <div className="page-head">
+        <h1 className="page-title-big">Bot Saya</h1>
+        <button
+          type="button"
+          className="btn btn-outline-pill"
+          onClick={() => {
+            setShowForm(true);
+            document.getElementById("buat-bot")?.scrollIntoView({ behavior: "smooth" });
+          }}
+        >
+          <span className="plus-circle plus-purple" aria-hidden>+</span> Tambah Bot
         </button>
       </div>
 
-      <section className="stat-grid stat-grid-3" aria-label="Ringkasan bot">
-        <div className="card stat">
-          <span className="muted small">Total bot</span>
-          <strong>{num(data.summary.total)}</strong>
+      <section className="card bot-summary" aria-label="Ringkasan bot">
+        <div>
+          <RobotIcon className="summary-robot robot-purple" />
+          <span className="muted">{num(data.summary.total)} Bot</span>
+          <strong>{num(data.summary.total)} Bot</strong>
         </div>
-        <div className="card stat">
-          <span className="muted small">Aktif</span>
-          <strong className="pos">{num(data.summary.active)}</strong>
+        <div>
+          <RobotIcon className="summary-robot robot-green" />
+          <span className="muted">{num(data.summary.active)} Aktif</span>
+          <strong className="pos">{num(data.summary.active)} Aktif</strong>
         </div>
-        <div className="card stat">
-          <span className="muted small">Total PnL</span>
+        <div>
+          <span className="stat-icon pos" aria-hidden>↗</span>
+          <span className="muted">Total P&amp;L</span>
           <strong className={data.summary.totalPnlIdr >= 0 ? "pos" : "neg"}>
-            {rpSigned(data.summary.totalPnlIdr)}
+            {rpCompactSigned(data.summary.totalPnlIdr)} {data.summary.totalPnlIdr >= 0 ? "↗" : "↘"}
           </strong>
         </div>
       </section>
@@ -154,6 +165,7 @@ export default function Bots() {
 
       {showForm && (
         <form
+          id="buat-bot"
           className="card form"
           onSubmit={(e) => {
             e.preventDefault();
@@ -202,15 +214,15 @@ export default function Bots() {
       )}
 
       {data.bots.length === 0 ? (
-        <p className="card muted center">Belum ada bot. Tekan “+ Buat Bot” untuk mulai.</p>
+        <p className="card muted center">Belum ada bot. Tekan “Buat Bot Baru” untuk mulai.</p>
       ) : (
         <div className="stack">
           {data.bots.map((bot) => (
             <BotCard key={bot.id} bot={bot} busy={busy === bot.id} onToggle={(b) => void toggle(b)}>
-              <div className="bot-actions">
+              <div className="bot-actions bot-actions-2">
                 <button
                   type="button"
-                  className="btn btn-ghost"
+                  className="btn btn-outline"
                   onClick={() => {
                     if (editing === bot.id) {
                       setEditing(null);
@@ -222,17 +234,55 @@ export default function Bots() {
                     }
                   }}
                 >
-                  Atur modal &amp; risiko
+                  Atur
                 </button>
                 <button
                   type="button"
-                  className="btn btn-danger-ghost"
-                  disabled={busy === bot.id}
-                  onClick={() => remove(bot)}
+                  className="btn btn-detail"
+                  aria-expanded={detail === bot.id}
+                  onClick={() => setDetail(detail === bot.id ? null : bot.id)}
                 >
-                  Hapus
+                  Detail
                 </button>
               </div>
+              {detail === bot.id && (
+                <div className="bot-detail">
+                  <p>
+                    <span className="muted small">Status</span>
+                    <strong>{bot.status === "aktif" ? "Aktif" : "Jeda"}</strong>
+                  </p>
+                  <p>
+                    <span className="muted small">Strategi</span>
+                    <strong>{strategyLabel[bot.strategy] ?? bot.strategy}</strong>
+                  </p>
+                  <p>
+                    <span className="muted small">Modal</span>
+                    <strong>{rp(bot.capitalIdr)}</strong>
+                  </p>
+                  <p>
+                    <span className="muted small">Risiko</span>
+                    <strong>{riskLabel[bot.risk] ?? bot.risk}</strong>
+                  </p>
+                  <p>
+                    <span className="muted small">P&amp;L</span>
+                    <strong className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
+                      {rpSigned(bot.pnlIdr)} ({pct(bot.pnlPct)})
+                    </strong>
+                  </p>
+                  <p>
+                    <span className="muted small">Win rate</span>
+                    <strong>{pctPlain(bot.winRate)}</strong>
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-danger-ghost"
+                    disabled={busy === bot.id}
+                    onClick={() => remove(bot)}
+                  >
+                    Hapus bot
+                  </button>
+                </div>
+              )}
               {editing === bot.id && (
                 <form
                   className="form edit-form"
@@ -276,6 +326,18 @@ export default function Bots() {
           ))}
         </div>
       )}
+      <button
+        type="button"
+        className="btn btn-create-bot"
+        onClick={() => {
+          setShowForm(true);
+          requestAnimationFrame(() =>
+            document.getElementById("buat-bot")?.scrollIntoView({ behavior: "smooth" }),
+          );
+        }}
+      >
+        <span className="plus-circle plus-white" aria-hidden>+</span> Buat Bot Baru
+      </button>
     </div>
   );
 }

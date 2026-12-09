@@ -11,6 +11,7 @@ import { dirname, resolve } from 'node:path';
 import {
   deleteTestnetCredentials,
   ensureCredentialsTable,
+  migrateCredentialsTable,
   resolveTestnetCredentials,
   saveTestnetCredentials,
   testnetCredentialStatus,
@@ -24,19 +25,25 @@ import {
 import {
   authRequired,
   changePassword,
-  checkPassword,
   clearFailedLogins,
   clearedSessionCookie,
   clientIpHash,
   createSession,
   deleteSession,
+  ensureAccountColumns,
   ensureAuthTables,
   initAuth,
   isDeployMode,
+  legacyAccount,
   loginLockSeconds,
   recordFailedLogin,
+  recordRegisterAttempt,
+  registerAccount,
+  registerLockSeconds,
+  sessionAccount,
   sessionCookie,
-  validSessionTokenHash,
+  verifyLogin,
+  type Account,
 } from './auth.js';
 import {
   hydrateDb,
@@ -59,10 +66,14 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
 const DB_PATH = process.env.DB_PATH ?? 'data/tuyul.db';
 
 // `db` diinisialisasi di bawah; fungsi ini hanya dipanggil setelah itu.
-function isTestnetConfigured(): boolean {
-  return testnetCredentialStatus(db).configured;
-}
-const mode = (): 'paper' | 'testnet' => (isTestnetConfigured() ? 'testnet' : 'paper');
+// Mode & kredensial selalu per akun: key env server hanya fallback
+// akun legacy nobi, akun terdaftar lain wajib key sendiri.
+const allowEnvCredentials = (account: Account): boolean =>
+  account.username.toLowerCase() === 'nobi';
+const mode = (account: Account): 'paper' | 'testnet' =>
+  testnetCredentialStatus(db, account.id, allowEnvCredentials(account)).configured
+    ? 'testnet'
+    : 'paper';
 
 // ------------------------------------------------------------------- database
 
@@ -75,11 +86,13 @@ function createSchema(): void {
   ${isDeployMode() || DB_PATH === ':memory:' ? '' : 'PRAGMA journal_mode = WAL;'}
 
   CREATE TABLE IF NOT EXISTS users (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    name        TEXT    NOT NULL,
-    tier        TEXT    NOT NULL DEFAULT 'Premium',
-    balance_idr INTEGER NOT NULL DEFAULT 0,
-    created_at  TEXT    NOT NULL
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT    NOT NULL,
+    username      TEXT,
+    password_hash TEXT,
+    tier          TEXT    NOT NULL DEFAULT 'Premium',
+    balance_idr   INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT    NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS bots (
@@ -134,12 +147,15 @@ function createSchema(): void {
   );
 
   CREATE TABLE IF NOT EXISTS settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
+    user_id INTEGER NOT NULL DEFAULT 0,
+    key     TEXT NOT NULL,
+    value   TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
   );
 
   CREATE TABLE IF NOT EXISTS audit_log (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER,
     action     TEXT NOT NULL,
     detail     TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
@@ -152,9 +168,21 @@ function createSchema(): void {
 
 const nowIso = (): string => new Date().toISOString();
 
-function audit(action: string, detail: unknown): void {
-  db.prepare('INSERT INTO audit_log (action, detail, created_at) VALUES (?, ?, ?)')
-    .run(action, typeof detail === 'string' ? detail : JSON.stringify(detail), nowIso());
+function audit(action: string, detail: unknown, userId: number | null = null): void {
+  const cols = tableColumns('audit_log');
+  if (cols.has('user_id')) {
+    db.prepare('INSERT INTO audit_log (user_id, action, detail, created_at) VALUES (?, ?, ?, ?)')
+      .run(userId, action, typeof detail === 'string' ? detail : JSON.stringify(detail), nowIso());
+  } else {
+    db.prepare('INSERT INTO audit_log (action, detail, created_at) VALUES (?, ?, ?)')
+      .run(action, typeof detail === 'string' ? detail : JSON.stringify(detail), nowIso());
+  }
+}
+
+function tableColumns(table: string): Set<string> {
+  return new Set(
+    (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name),
+  );
 }
 
 // ------------------------------------------------------------------- settings
@@ -165,35 +193,41 @@ const SETTING_DEFAULTS: Record<string, string> = {
   maxDrawdownPct: '10',
   killSwitch: 'false',
 };
-function seedSettings(): void {
+function seedSettingsForUser(userId: number): void {
   for (const [key, value] of Object.entries(SETTING_DEFAULTS)) {
-    db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(key, value);
+    db.prepare('INSERT OR IGNORE INTO settings (user_id, key, value) VALUES (?, ?, ?)').run(
+      userId,
+      key,
+      value,
+    );
   }
 }
 
-function getSetting(key: string): string {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-    | { value: string }
-    | undefined;
+function getSetting(userId: number, key: string): string {
+  const row = db
+    .prepare('SELECT value FROM settings WHERE user_id = ? AND key = ?')
+    .get(userId, key) as { value: string } | undefined;
   return row?.value ?? SETTING_DEFAULTS[key] ?? '';
 }
-function setSetting(key: string, value: string): void {
+function setSetting(userId: number, key: string, value: string): void {
   db.prepare(
-    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-  ).run(key, value);
+    `INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?)
+     ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+  ).run(userId, key, value);
 }
-const killSwitchOn = (): boolean => getSetting('killSwitch') === 'true';
+const killSwitchOn = (userId: number): boolean =>
+  getSetting(userId, 'killSwitch') === 'true';
 
 interface Settings {
   notifications: boolean;
   maxRiskPct: number;
   maxDrawdownPct: number;
 }
-function readSettings(): Settings {
+function readSettings(userId: number): Settings {
   return {
-    notifications: getSetting('notifications') === 'true',
-    maxRiskPct: Number(getSetting('maxRiskPct')) || 0,
-    maxDrawdownPct: Number(getSetting('maxDrawdownPct')) || 0,
+    notifications: getSetting(userId, 'notifications') === 'true',
+    maxRiskPct: Number(getSetting(userId, 'maxRiskPct')) || 0,
+    maxDrawdownPct: Number(getSetting(userId, 'maxDrawdownPct')) || 0,
   };
 }
 
@@ -217,8 +251,10 @@ function seedIfEmpty(): void {
   db.exec('BEGIN');
   try {
     const user = db
-      .prepare('INSERT INTO users (name, tier, balance_idr, created_at) VALUES (?, ?, ?, ?)')
-      .run('nobi', 'Premium', 25_420_000, nowIso());
+      .prepare(
+        'INSERT INTO users (name, username, tier, balance_idr, created_at) VALUES (?, ?, ?, ?, ?)',
+      )
+      .run('nobi', 'nobi', 'Premium', 25_420_000, nowIso());
     const userId = Number(user.lastInsertRowid);
 
     const insertBot = db.prepare(
@@ -251,14 +287,58 @@ function seedIfEmpty(): void {
     insertTx.run(userId, null, 'XRP/USDT', 'STOP_LOSS', -120_000, 37_600, yesterdayAt(13, 15));
     insertTx.run(userId, null, 'BNB/USDT', 'SELL', 98_000, 11_120_000, yesterdayAt(9, 30));
 
-    audit('seed', { note: 'Seed demo/paper: user nobi, 3 bot, 6 transaksi contoh' });
+    audit('seed', { note: 'Seed demo/paper: user nobi, 3 bot, 6 transaksi contoh' }, userId);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
   }
 }
-/** Buat skema + seed + auth di database yang diberikan (file lokal / in-memory deploy). */
+/**
+ * Migrasi state lama satu-pengguna ke multi-akun (idempoten):
+ * settings/kredensial/sesi/audit lama menjadi milik akun legacy
+ * (user paling awal = nobi), tanpa menghapus data apa pun. Aman
+ * untuk snapshot Supabase lama maupun file SQLite lokal lama.
+ */
+function migrateLegacyState(): void {
+  ensureAccountColumns(db);
+  if (!tableColumns('audit_log').has('user_id')) {
+    db.exec('ALTER TABLE audit_log ADD COLUMN user_id INTEGER');
+  }
+  if (!tableColumns('sessions').has('user_id')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN user_id INTEGER');
+  }
+  const legacy = legacyAccount(db);
+  if (!legacy) return;
+  const legacyId = legacy.id;
+
+  // settings lama: PK key saja -> PK (user_id, key).
+  if (!tableColumns('settings').has('user_id')) {
+    db.exec(`
+      CREATE TABLE settings_new (
+        user_id INTEGER NOT NULL DEFAULT 0,
+        key     TEXT NOT NULL,
+        value   TEXT NOT NULL,
+        PRIMARY KEY (user_id, key)
+      );
+      INSERT INTO settings_new (user_id, key, value)
+        SELECT ${Number(legacyId)}, key, value FROM settings;
+      DROP TABLE settings;
+      ALTER TABLE settings_new RENAME TO settings;
+    `);
+  }
+  // Baris hasil hidrasi snapshot lama (user_id default 0) -> legacy.
+  db.prepare('UPDATE settings SET user_id = ? WHERE user_id IS NULL OR user_id = 0').run(legacyId);
+  migrateCredentialsTable(db, legacyId);
+  db.prepare('UPDATE sessions SET user_id = ? WHERE user_id IS NULL OR user_id = 0').run(legacyId);
+  db.prepare('UPDATE audit_log SET user_id = ? WHERE user_id IS NULL').run(legacyId);
+
+  // Setiap akun punya settings default sendiri.
+  const users = db.prepare('SELECT id FROM users').all() as { id: number }[];
+  for (const user of users) seedSettingsForUser(user.id);
+}
+
+/** Buat skema + seed + migrasi + auth di database yang diberikan (file lokal / in-memory deploy). */
 export function initDb(
   target: DatabaseSync,
   snapshot?: Record<string, Record<string, unknown>[]> | null,
@@ -267,9 +347,10 @@ export function initDb(
   createSchema();
   ensureEngineTable(db);
   ensureAuthTables(db);
+  ensureAccountColumns(db);
   if (snapshot) hydrateDb(db, snapshot);
-  seedSettings();
   seedIfEmpty();
+  migrateLegacyState();
   initAuth(db);
 }
 
@@ -291,14 +372,15 @@ const round1 = (n: number): number => Math.round(n * 10) / 10;
 interface UserRow {
   id: number;
   name: string;
+  username: string | null;
   tier: string;
   balance_idr: number;
 }
-function getUser(): UserRow {
-  const user = db.prepare('SELECT id, name, tier, balance_idr FROM users ORDER BY id LIMIT 1').get() as
-    | UserRow
-    | undefined;
-  if (!user) throw new HttpError(500, 'User belum ter-seed');
+function getUser(accountId: number): UserRow {
+  const user = db
+    .prepare('SELECT id, name, username, tier, balance_idr FROM users WHERE id = ?')
+    .get(accountId) as UserRow | undefined;
+  if (!user) throw new HttpError(500, 'Akun tidak ditemukan');
   return user;
 }
 
@@ -336,11 +418,18 @@ const toBot = (r: BotRow): Bot => ({
   winRate: round1(r.win_rate),
 });
 const BOT_COLS = 'id, pair, strategy, capital_idr, risk, status, pnl_idr, pnl_pct, win_rate';
-function listBots(): Bot[] {
-  return (db.prepare(`SELECT ${BOT_COLS} FROM bots ORDER BY id`).all() as unknown as BotRow[]).map(toBot);
+function listBots(userId: number): Bot[] {
+  return (
+    db
+      .prepare(`SELECT ${BOT_COLS} FROM bots WHERE user_id = ? ORDER BY id`)
+      .all(userId) as unknown as BotRow[]
+  ).map(toBot);
 }
-function getBotRow(id: number): BotRow {
-  const row = db.prepare(`SELECT ${BOT_COLS} FROM bots WHERE id = ?`).get(id) as BotRow | undefined;
+function getBotRow(id: number, userId: number): BotRow {
+  // Bot akun lain dijawab 404 yang sama seperti tidak ada (isolasi).
+  const row = db
+    .prepare(`SELECT ${BOT_COLS} FROM bots WHERE id = ? AND user_id = ?`)
+    .get(id, userId) as BotRow | undefined;
   if (!row) throw new HttpError(404, 'Bot tidak ditemukan');
   return row;
 }
@@ -366,12 +455,13 @@ const toTx = (r: TxRow) => ({
 // P&L terealisasi = SELL + STOP_LOSS (BUY bukan profit/rugi).
 const isClosed = (side: string): boolean => side === 'SELL' || side === 'STOP_LOSS';
 
-function allTransactions(): TxRow[] {
+function allTransactions(userId: number): TxRow[] {
   return db
     .prepare(
-      'SELECT id, pair, side, amount_idr, price_idr, created_at, bot_id FROM transactions ORDER BY created_at DESC, id DESC',
+      `SELECT id, pair, side, amount_idr, price_idr, created_at, bot_id
+       FROM transactions WHERE user_id = ? ORDER BY created_at DESC, id DESC`,
     )
-    .all() as unknown as TxRow[];
+    .all(userId) as unknown as TxRow[];
 }
 
 const localDateKey = (d: Date): string =>
@@ -556,25 +646,70 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const botMatch = path.match(/^\/api\/bots\/(\d+)(\/toggle)?$/);
   const marketMatch = path.match(/^\/api\/market\/([^/]+)$/);
 
-  // GET /api/health
-  if (method === 'GET' && path === '/api/health') {
-    return sendJson(res, 200, { ok: true, app: 'Tuyul Trader', mode: mode(), killSwitch: killSwitchOn() });
-  }
-
   // ------------------------------------------------------------- auth
   const cookieHeader = req.headers.cookie;
-  const sessionHash = validSessionTokenHash(db, cookieHeader);
-  const authenticated = !authRequired(db) || sessionHash !== null;
+  const session = sessionAccount(db, cookieHeader);
+  const sessionHash = session?.tokenHash ?? null;
+  const required = authRequired(db);
+  // Mode lokal tanpa kata sandi awal & belum ada akun terdaftar:
+  // auto-login akun demo legacy (nobi). Selain itu wajib sesi akun.
+  const account: Account | null = session?.account ?? (required ? null : legacyAccount(db));
+  const authenticated = account !== null;
+
+  // GET /api/health — publik; mode/killSwitch milik akun yang login
+  // (atau demo lokal), tanpa sesi tidak membocorkan keadaan akun mana pun.
+  if (method === 'GET' && path === '/api/health') {
+    return sendJson(res, 200, {
+      ok: true,
+      app: 'Tuyul Trader',
+      mode: account ? mode(account) : 'paper',
+      killSwitch: account ? killSwitchOn(account.id) : false,
+    });
+  }
 
   // GET /api/auth/me — publik, untuk frontend memutuskan layar login.
   if (method === 'GET' && path === '/api/auth/me') {
     return sendJson(res, 200, {
       authenticated,
-      authRequired: authRequired(db),
+      authRequired: required,
+      username: account?.username ?? null,
     });
   }
 
-  // POST /api/auth/login {password}
+  // POST /api/auth/register {username, password, confirmPassword}
+  // Daftar terbuka: akun baru saldo paper bersih, langsung login.
+  if (method === 'POST' && path === '/api/auth/register') {
+    const body = await readJsonBody(req);
+    const ipHash = clientIpHash(req.headers);
+    const locked = registerLockSeconds(db, ipHash);
+    if (locked > 0) {
+      return sendJson(
+        res,
+        429,
+        { error: `Terlalu banyak percobaan daftar. Coba lagi dalam ${locked} detik.` },
+        { 'Retry-After': String(locked) },
+      );
+    }
+    recordRegisterAttempt(db, ipHash);
+    const result = registerAccount(db, body.username, body.password, body.confirmPassword);
+    if (!result.ok) throw new HttpError(result.status, result.error);
+    seedSettingsForUser(result.account.id);
+    const token = createSession(db, result.account.id);
+    audit('auth.register', { username: result.account.username }, result.account.id);
+    return sendJson(
+      res,
+      201,
+      {
+        ok: true,
+        authenticated: true,
+        authRequired: true,
+        username: result.account.username,
+      },
+      { 'Set-Cookie': sessionCookie(token) },
+    );
+  }
+
+  // POST /api/auth/login {username, password}
   if (method === 'POST' && path === '/api/auth/login') {
     const body = await readJsonBody(req);
     const ipHash = clientIpHash(req.headers);
@@ -587,21 +722,27 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         { 'Retry-After': String(locked) },
       );
     }
-    if (!authRequired(db)) {
-      return sendJson(res, 200, { ok: true, authenticated: true, authRequired: false });
+    if (!required) {
+      return sendJson(res, 200, {
+        ok: true,
+        authenticated: true,
+        authRequired: false,
+        username: account?.username ?? null,
+      });
     }
-    if (!checkPassword(db, body.password)) {
+    const loggedIn = verifyLogin(db, body.username, body.password);
+    if (!loggedIn) {
       recordFailedLogin(db, ipHash);
       audit('auth.login_failed', {});
-      throw new HttpError(401, 'Kata sandi salah.');
+      throw new HttpError(401, 'Username atau kata sandi salah.');
     }
     clearFailedLogins(db, ipHash);
-    const token = createSession(db);
-    audit('auth.login', {});
+    const token = createSession(db, loggedIn.id);
+    audit('auth.login', { username: loggedIn.username }, loggedIn.id);
     return sendJson(
       res,
       200,
-      { ok: true, authenticated: true, authRequired: true },
+      { ok: true, authenticated: true, authRequired: true, username: loggedIn.username },
       { 'Set-Cookie': sessionCookie(token) },
     );
   }
@@ -647,8 +788,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return sendJson(res, 200, summary);
   }
 
-  // Semua endpoint di bawah ini wajib sesi (bila auth aktif).
-  if (!authenticated) {
+  // Semua endpoint di bawah ini wajib sesi akun (bila auth aktif);
+  // mode lokal tanpa auth memakai akun demo legacy sebagai `account`.
+  if (!account) {
     throw new HttpError(401, 'Silakan login dulu.');
   }
 
@@ -657,12 +799,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const body = await readJsonBody(req);
     const result = changePassword(
       db,
+      account.id,
       body.currentPassword,
       body.newPassword,
       sessionHash,
     );
     if (!result.ok) throw new HttpError(result.status, result.error);
-    audit('auth.change_password', {});
+    audit('auth.change_password', {}, account.id);
     return sendJson(res, 200, { ok: true });
   }
 
@@ -674,7 +817,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       5_000,
       Number(process.env.TUYUL_TICK_MIN_INTERVAL_MS) || 60_000,
     );
-    const last = Number(getSetting('lastEngineTickAt')) || 0;
+    const last = Number(getSetting(account.id, 'lastEngineTickAt')) || 0;
     const now = Date.now();
     if (now - last < minIntervalMs) {
       return sendJson(res, 200, {
@@ -684,21 +827,25 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         nextInMs: minIntervalMs - (now - last),
       });
     }
-    setSetting('lastEngineTickAt', String(now));
-    const summary = await runEngineTick(db, { bucketMs: minIntervalMs });
-    audit('engine.tick', { source: 'dashboard', ...summary });
+    setSetting(account.id, 'lastEngineTickAt', String(now));
+    const summary = await runEngineTick(db, { bucketMs: minIntervalMs, userId: account.id });
+    audit('engine.tick', { source: 'dashboard', ...summary }, account.id);
     return sendJson(res, 200, { ...summary, skipped: false });
   }
 
   // GET /api/dashboard
   if (method === 'GET' && path === '/api/dashboard') {
-    const user = getUser();
-    const txs = allTransactions();
+    const user = getUser(account.id);
+    const txs = allTransactions(account.id);
     const s = stats(txs, user.balance_idr);
     const profitTodayIdr = profitOn(txs, localDateKey(new Date()));
-    const bots = listBots();
+    const bots = listBots(account.id);
     const botStrategy = new Map(
-      (db.prepare('SELECT id, strategy FROM bots').all() as { id: number; strategy: string }[]).map(
+      (
+        db
+          .prepare('SELECT id, strategy FROM bots WHERE user_id = ?')
+          .all(account.id) as { id: number; strategy: string }[]
+      ).map(
         (b) => [b.id, b.strategy],
       ),
     );
@@ -713,14 +860,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       detail:
         t.bot_id && botStrategy.has(t.bot_id)
           ? `Bot ${t.pair} • ${botStrategy.get(t.bot_id)}`
-          : mode() === 'testnet'
+          : mode(account) === 'testnet'
             ? 'Binance testnet'
             : 'Paper trading',
       amountIdr: t.amount_idr,
       createdAt: t.created_at,
     }));
     return sendJson(res, 200, {
-      user: { name: user.name, balanceIdr: user.balance_idr },
+      user: { name: user.name, username: user.username ?? account.username, balanceIdr: user.balance_idr },
       profitTodayIdr,
       profitTodayPct: user.balance_idr > 0 ? round2((profitTodayIdr / user.balance_idr) * 100) : 0,
       totalProfitIdr: s.totalProfitIdr,
@@ -740,8 +887,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!['all', 'buy', 'sell', 'profit', 'loss'].includes(filter)) {
       throw bad('filter harus salah satu dari: all, buy, sell, profit, loss');
     }
-    const user = getUser();
-    const txs = allTransactions();
+    const user = getUser(account.id);
+    const txs = allTransactions(account.id);
     const s = stats(txs, user.balance_idr);
     const items = txs.filter((t) => {
       switch (filter) {
@@ -765,7 +912,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   // GET /api/bots
   if (method === 'GET' && path === '/api/bots') {
-    const bots = listBots();
+    const bots = listBots(account.id);
     return sendJson(res, 200, {
       bots,
       summary: {
@@ -783,15 +930,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const strategy = validEnum(body.strategy, STRATEGIES, 'strategy');
     const capitalIdr = validAmountIdr(body.capitalIdr, 'capitalIdr');
     const risk = validEnum(body.risk, RISKS, 'risk');
-    const user = getUser();
+    const user = getUser(account.id);
     const inserted = db
       .prepare(
         `INSERT INTO bots (user_id, pair, strategy, capital_idr, risk, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, 'aktif', ?, ?)`,
       )
       .run(user.id, pair, strategy, capitalIdr, risk, nowIso(), nowIso());
-    const bot = toBot(getBotRow(Number(inserted.lastInsertRowid)));
-    audit('bot.create', bot);
+    const bot = toBot(getBotRow(Number(inserted.lastInsertRowid), account.id));
+    audit('bot.create', bot, account.id);
     return sendJson(res, 201, { bot });
   }
 
@@ -802,17 +949,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
     if (method === 'POST' && isToggle) {
       await readJsonBody(req); // body opsional, tetap divalidasi bila ada
-      const row = getBotRow(id);
+      const row = getBotRow(id, account.id);
       const status = row.status === 'aktif' ? 'jeda' : 'aktif';
-      db.prepare('UPDATE bots SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), id);
-      const bot = toBot(getBotRow(id));
-      audit('bot.toggle', { id, status });
+      db.prepare('UPDATE bots SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(status, nowIso(), id, account.id);
+      const bot = toBot(getBotRow(id, account.id));
+      audit('bot.toggle', { id, status }, account.id);
       return sendJson(res, 200, { bot });
     }
 
     if (method === 'PATCH' && !isToggle) {
       const body = await readJsonBody(req);
-      getBotRow(id); // 404 bila tidak ada
+      getBotRow(id, account.id); // 404 bila tidak ada
       const updates: string[] = [];
       const values: (string | number)[] = [];
       if ('capitalIdr' in body) {
@@ -831,17 +978,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         throw bad('Tidak ada field valid untuk diubah (capitalIdr, risk, strategy)');
       }
       updates.push('updated_at = ?');
-      values.push(nowIso(), id);
-      db.prepare(`UPDATE bots SET ${updates.join(', ')} WHERE id = ?`).run(...values);
-      const bot = toBot(getBotRow(id));
-      audit('bot.update', bot);
+      values.push(nowIso(), id, account.id);
+      db.prepare(`UPDATE bots SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`).run(...values);
+      const bot = toBot(getBotRow(id, account.id));
+      audit('bot.update', bot, account.id);
       return sendJson(res, 200, { bot });
     }
 
     if (method === 'DELETE' && !isToggle) {
-      const row = getBotRow(id); // 404 bila tidak ada
-      db.prepare('DELETE FROM bots WHERE id = ?').run(id);
-      audit('bot.delete', { id, pair: row.pair });
+      const row = getBotRow(id, account.id); // 404 bila tidak ada
+      db.prepare('DELETE FROM bots WHERE id = ? AND user_id = ?').run(id, account.id);
+      audit('bot.delete', { id, pair: row.pair }, account.id);
       return sendJson(res, 200, { ok: true });
     }
   }
@@ -852,10 +999,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!['7d', '1m', '3m'].includes(period)) {
       throw bad('period harus salah satu dari: 7d, 1m, 3m');
     }
-    const user = getUser();
+    const user = getUser(account.id);
     const days = period === '7d' ? 7 : period === '1m' ? 30 : 90;
     const since = Date.now() - days * 86_400_000;
-    const txs = allTransactions().filter((t) => new Date(t.created_at).getTime() >= since);
+    const txs = allTransactions(account.id).filter((t) => new Date(t.created_at).getTime() >= since);
     const s = stats(txs, user.balance_idr);
 
     const series =
@@ -873,7 +1020,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       .map(([pair, profitIdr]) => ({ pair, profitIdr }))
       .sort((a, b) => b.profitIdr - a.profitIdr);
 
-    const bots = listBots();
+    const bots = listBots(account.id);
     const totalCapital = bots.reduce((sum, b) => sum + b.capitalIdr, 0);
     const capitalByPair = new Map<string, number>();
     for (const b of bots) capitalByPair.set(b.pair, (capitalByPair.get(b.pair) ?? 0) + b.capitalIdr);
@@ -900,16 +1047,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   // GET /api/profile
   if (method === 'GET' && path === '/api/profile') {
-    const user = getUser();
-    const credentials = testnetCredentialStatus(db);
+    const user = getUser(account.id);
+    const credentials = testnetCredentialStatus(db, account.id, allowEnvCredentials(account));
     return sendJson(res, 200, {
       name: user.name,
+      username: user.username ?? account.username,
       tier: user.tier,
       balanceIdr: user.balance_idr,
       exchangeConnected: credentials.configured,
       exchangeCredentials: credentials,
-      mode: mode(),
-      settings: readSettings(),
+      mode: mode(account),
+      settings: readSettings(account.id),
     });
   }
 
@@ -917,8 +1065,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // terakhir API key); secret/key penuh TIDAK PERNAH dikembalikan.
   if (method === 'GET' && path === '/api/exchange-credentials') {
     return sendJson(res, 200, {
-      ...testnetCredentialStatus(db),
-      mode: mode(),
+      ...testnetCredentialStatus(db, account.id, allowEnvCredentials(account)),
+      mode: mode(account),
     });
   }
 
@@ -937,24 +1085,24 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     } catch (err) {
       throw bad(err instanceof Error ? err.message : 'Key testnet tidak valid.');
     }
-    saveTestnetCredentials(db, { apiKey, apiSecret });
-    audit('exchange_credentials.save', { environment: 'testnet' });
+    saveTestnetCredentials(db, account.id, { apiKey, apiSecret });
+    audit('exchange_credentials.save', { environment: 'testnet' }, account.id);
     return sendJson(res, 200, {
-      ...testnetCredentialStatus(db),
-      mode: mode(),
+      ...testnetCredentialStatus(db, account.id, allowEnvCredentials(account)),
+      mode: mode(account),
     });
   }
 
   // DELETE /api/exchange-credentials — hapus key dari Pengaturan
   // (key dari env server, bila ada, tetap berlaku sebagai fallback).
   if (method === 'DELETE' && path === '/api/exchange-credentials') {
-    const deleted = deleteTestnetCredentials(db);
-    audit('exchange_credentials.delete', { environment: 'testnet', deleted });
+    const deleted = deleteTestnetCredentials(db, account.id);
+    audit('exchange_credentials.delete', { environment: 'testnet', deleted }, account.id);
     return sendJson(res, 200, {
       ok: true,
       deleted,
-      ...testnetCredentialStatus(db),
-      mode: mode(),
+      ...testnetCredentialStatus(db, account.id, allowEnvCredentials(account)),
+      mode: mode(account),
     });
   }
 
@@ -965,21 +1113,21 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     await readJsonBody(req); // body opsional, tetap divalidasi bila ada
     let resolved: ReturnType<typeof resolveTestnetCredentials>;
     try {
-      resolved = resolveTestnetCredentials(db);
+      resolved = resolveTestnetCredentials(db, account.id, allowEnvCredentials(account));
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Kredensial tersimpan tidak bisa dibaca.';
-      audit('exchange_credentials.test', { environment: 'testnet', ok: false });
+      audit('exchange_credentials.test', { environment: 'testnet', ok: false }, account.id);
       return sendJson(res, 200, { ok: false, message, environment: 'testnet', source: null });
     }
     if (!resolved) {
       throw bad('Key testnet belum terisi. Simpan dulu API Key + Secret Key testnet di Pengaturan.');
     }
     const result = await testTestnetConnection(resolved.credentials);
-    audit('exchange_credentials.test', {
-      environment: 'testnet',
-      source: resolved.source,
-      ok: result.ok,
-    });
+    audit(
+      'exchange_credentials.test',
+      { environment: 'testnet', source: resolved.source, ok: result.ok },
+      account.id,
+    );
     return sendJson(res, 200, {
       ok: result.ok,
       message: result.message,
@@ -994,20 +1142,20 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     let changed = false;
     if ('notifications' in body) {
       if (typeof body.notifications !== 'boolean') throw bad('notifications harus boolean');
-      setSetting('notifications', String(body.notifications));
+      setSetting(account.id, 'notifications', String(body.notifications));
       changed = true;
     }
     if ('maxRiskPct' in body) {
-      setSetting('maxRiskPct', String(validPct(body.maxRiskPct, 'maxRiskPct')));
+      setSetting(account.id, 'maxRiskPct', String(validPct(body.maxRiskPct, 'maxRiskPct')));
       changed = true;
     }
     if ('maxDrawdownPct' in body) {
-      setSetting('maxDrawdownPct', String(validPct(body.maxDrawdownPct, 'maxDrawdownPct')));
+      setSetting(account.id, 'maxDrawdownPct', String(validPct(body.maxDrawdownPct, 'maxDrawdownPct')));
       changed = true;
     }
     if (!changed) throw bad('Tidak ada field valid untuk diubah (notifications, maxRiskPct, maxDrawdownPct)');
-    const settings = readSettings();
-    audit('settings.update', settings);
+    const settings = readSettings(account.id);
+    audit('settings.update', settings, account.id);
     return sendJson(res, 200, { settings });
   }
 
@@ -1015,10 +1163,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (method === 'POST' && path === '/api/topup') {
     const body = await readJsonBody(req);
     const amountIdr = validAmountIdr(body.amountIdr, 'amountIdr');
-    const user = getUser();
+    const user = getUser(account.id);
     db.prepare('UPDATE users SET balance_idr = balance_idr + ? WHERE id = ?').run(amountIdr, user.id);
-    const balanceIdr = getUser().balance_idr;
-    audit('topup', { amountIdr, balanceIdr });
+    const balanceIdr = getUser(account.id).balance_idr;
+    audit('topup', { amountIdr, balanceIdr }, account.id);
     return sendJson(res, 200, { balanceIdr });
   }
 
@@ -1026,8 +1174,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (method === 'POST' && path === '/api/kill-switch') {
     const body = await readJsonBody(req);
     if (typeof body.enabled !== 'boolean') throw bad('enabled harus boolean');
-    setSetting('killSwitch', String(body.enabled));
-    audit('kill_switch', { enabled: body.enabled });
+    setSetting(account.id, 'killSwitch', String(body.enabled));
+    audit('kill_switch', { enabled: body.enabled }, account.id);
     return sendJson(res, 200, { killSwitch: body.enabled });
   }
 
@@ -1037,7 +1185,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (method === 'GET' && path === '/api/testnet-balance') {
     let resolved: ReturnType<typeof resolveTestnetCredentials> = null;
     try {
-      resolved = resolveTestnetCredentials(db);
+      resolved = resolveTestnetCredentials(db, account.id, allowEnvCredentials(account));
     } catch {
       return sendJson(res, 200, {
         configured: true,
@@ -1080,7 +1228,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     '/api/health', '/api/dashboard', '/api/transactions', '/api/bots',
     '/api/analytics', '/api/profile', '/api/settings', '/api/topup', '/api/kill-switch',
     '/api/exchange-credentials', '/api/exchange-credentials/test',
-    '/api/auth/me', '/api/auth/login', '/api/auth/logout',
+    '/api/auth/me', '/api/auth/login', '/api/auth/register', '/api/auth/logout',
     '/api/auth/change-password', '/api/cron/tick', '/api/engine/tick',
     '/api/testnet-balance',
   ];
@@ -1176,7 +1324,7 @@ if (isMain) {
   });
   server.listen(PORT, () => {
     console.log(
-      `Tuyul Trader API jalan di http://localhost:${PORT} (mode=${mode()}, db=${DB_PATH})`,
+      `Tuyul Trader API jalan di http://localhost:${PORT} (db=${DB_PATH})`,
     );
   });
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {

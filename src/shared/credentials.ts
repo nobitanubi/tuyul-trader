@@ -7,6 +7,10 @@
 // berizin 600 (default: di samping file DB, `data/.tuyul-master-key`,
 // sudah masuk .gitignore; bisa diarahkan lewat TUYUL_MASTER_KEY_FILE).
 //
+// Kredensial terikat per akun (user_id): key akun A tidak pernah
+// terlihat/terpakai akun B. Key dari env server hanya fallback untuk
+// akun legacy nobi (pemilik server), bukan untuk akun terdaftar lain.
+//
 // Tabel punya kolom `environment` ('testnet' | 'live') supaya siap
 // diperluas, TAPI saat ini hanya baris 'testnet' yang pernah ditulis
 // dan dibaca — live belum diaktifkan (butuh keputusan eksplisit nobi
@@ -179,14 +183,61 @@ export function decryptSecret(payload: string): string {
 export function ensureCredentialsTable(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS ${TABLE} (
-      environment  TEXT PRIMARY KEY CHECK (environment IN ('testnet','live')),
-      api_key_enc  TEXT NOT NULL,
-      secret_enc   TEXT NOT NULL,
+      user_id       INTEGER NOT NULL DEFAULT 0,
+      environment   TEXT NOT NULL CHECK (environment IN ('testnet','live')),
+      api_key_enc   TEXT NOT NULL,
+      secret_enc    TEXT NOT NULL,
       api_key_last4 TEXT NOT NULL,
-      created_at   TEXT NOT NULL,
-      updated_at   TEXT NOT NULL
+      created_at    TEXT NOT NULL,
+      updated_at    TEXT NOT NULL,
+      PRIMARY KEY (user_id, environment)
     );
   `);
+}
+
+/**
+ * Migrasi tabel kredensial lama (PK environment saja, satu pengguna)
+ * ke per-akun: baris lama menjadi milik akun legacy. Idempoten;
+ * baris hasil hidrasi snapshot lama (user_id default 0) juga diarahkan
+ * ke akun legacy.
+ */
+export function migrateCredentialsTable(
+  db: DatabaseSync,
+  legacyUserId: number,
+): void {
+  if (!tableExists(db)) {
+    ensureCredentialsTable(db);
+    return;
+  }
+  const cols = new Set(
+    (db.prepare(`PRAGMA table_info(${TABLE})`).all() as { name: string }[]).map(
+      (c) => c.name,
+    ),
+  );
+  if (!cols.has("user_id")) {
+    db.exec(`
+      CREATE TABLE ${TABLE}_new (
+        user_id       INTEGER NOT NULL DEFAULT 0,
+        environment   TEXT NOT NULL CHECK (environment IN ('testnet','live')),
+        api_key_enc   TEXT NOT NULL,
+        secret_enc    TEXT NOT NULL,
+        api_key_last4 TEXT NOT NULL,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL,
+        PRIMARY KEY (user_id, environment)
+      );
+      INSERT INTO ${TABLE}_new
+        (user_id, environment, api_key_enc, secret_enc, api_key_last4, created_at, updated_at)
+      SELECT ${Number(legacyUserId)}, environment, api_key_enc, secret_enc,
+             api_key_last4, created_at, updated_at FROM ${TABLE};
+      DROP TABLE ${TABLE};
+      ALTER TABLE ${TABLE}_new RENAME TO ${TABLE};
+    `);
+    return;
+  }
+  db.prepare(
+    `UPDATE ${TABLE} SET user_id = ? WHERE user_id IS NULL OR user_id = 0`,
+  ).run(legacyUserId);
 }
 
 function tableExists(db: DatabaseSync): boolean {
@@ -204,14 +255,23 @@ interface CredentialRow {
 
 function readRow(
   db: DatabaseSync,
+  userId: number,
   environment: CredentialEnvironment,
 ): CredentialRow | null {
   if (!tableExists(db)) return null;
+  const cols = new Set(
+    (db.prepare(`PRAGMA table_info(${TABLE})`).all() as { name: string }[]).map(
+      (c) => c.name,
+    ),
+  );
+  // Tabel lama belum termigrasi (sebelum initDb): jangan tebak pemilik.
+  if (!cols.has("user_id")) return null;
   const row = db
     .prepare(
-      `SELECT api_key_enc, secret_enc, api_key_last4 FROM ${TABLE} WHERE environment = ?`,
+      `SELECT api_key_enc, secret_enc, api_key_last4 FROM ${TABLE}
+       WHERE user_id = ? AND environment = ?`,
     )
-    .get(environment) as CredentialRow | undefined;
+    .get(userId, environment) as CredentialRow | undefined;
   return row ?? null;
 }
 
@@ -238,19 +298,21 @@ export function validateCredentialValue(
  */
 export function saveTestnetCredentials(
   db: DatabaseSync,
+  userId: number,
   credentials: ExchangeCredentials,
 ): void {
   ensureCredentialsTable(db);
   const now = new Date().toISOString();
   db.prepare(
-    `INSERT INTO ${TABLE} (environment, api_key_enc, secret_enc, api_key_last4, created_at, updated_at)
-     VALUES ('testnet', ?, ?, ?, ?, ?)
-     ON CONFLICT(environment) DO UPDATE SET
+    `INSERT INTO ${TABLE} (user_id, environment, api_key_enc, secret_enc, api_key_last4, created_at, updated_at)
+     VALUES (?, 'testnet', ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, environment) DO UPDATE SET
        api_key_enc = excluded.api_key_enc,
        secret_enc = excluded.secret_enc,
        api_key_last4 = excluded.api_key_last4,
        updated_at = excluded.updated_at`,
   ).run(
+    userId,
     encryptSecret(credentials.apiKey),
     encryptSecret(credentials.apiSecret),
     credentials.apiKey.slice(-4),
@@ -260,19 +322,23 @@ export function saveTestnetCredentials(
 }
 
 /** Hapus kredensial testnet dari pengaturan. True bila ada yang terhapus. */
-export function deleteTestnetCredentials(db: DatabaseSync): boolean {
+export function deleteTestnetCredentials(
+  db: DatabaseSync,
+  userId: number,
+): boolean {
   if (!tableExists(db)) return false;
   const result = db
-    .prepare(`DELETE FROM ${TABLE} WHERE environment = 'testnet'`)
-    .run();
+    .prepare(`DELETE FROM ${TABLE} WHERE user_id = ? AND environment = 'testnet'`)
+    .run(userId);
   return Number(result.changes) > 0;
 }
 
 /** Kredensial testnet dari pengaturan (terdekripsi, server/worker saja). */
 export function getStoredTestnetCredentials(
   db: DatabaseSync,
+  userId: number,
 ): ExchangeCredentials | null {
-  const row = readRow(db, "testnet");
+  const row = readRow(db, userId, "testnet");
   if (!row) return null;
   return {
     apiKey: decryptSecret(row.api_key_enc),
@@ -293,16 +359,24 @@ function envCredentials(): ExchangeCredentials | null {
  */
 export function resolveTestnetCredentials(
   db: DatabaseSync,
+  userId: number,
+  allowEnvFallback = false,
 ): { credentials: ExchangeCredentials; source: "settings" | "env" } | null {
-  const stored = getStoredTestnetCredentials(db);
+  const stored = getStoredTestnetCredentials(db, userId);
   if (stored) return { credentials: stored, source: "settings" };
-  const fromEnv = envCredentials();
+  // Env server milik operator: hanya akun legacy nobi yang boleh
+  // memakainya, akun terdaftar lain wajib key sendiri dari Pengaturan.
+  const fromEnv = allowEnvFallback ? envCredentials() : null;
   return fromEnv ? { credentials: fromEnv, source: "env" } : null;
 }
 
 /** Status aman untuk frontend: boolean + sumber + 4 char terakhir key. */
-export function testnetCredentialStatus(db: DatabaseSync): CredentialStatus {
-  const row = readRow(db, "testnet");
+export function testnetCredentialStatus(
+  db: DatabaseSync,
+  userId: number,
+  allowEnvFallback = false,
+): CredentialStatus {
+  const row = readRow(db, userId, "testnet");
   if (row) {
     return {
       configured: true,
@@ -311,7 +385,7 @@ export function testnetCredentialStatus(db: DatabaseSync): CredentialStatus {
       apiKeyLast4: row.api_key_last4,
     };
   }
-  const fromEnv = envCredentials();
+  const fromEnv = allowEnvFallback ? envCredentials() : null;
   if (fromEnv) {
     return {
       configured: true,

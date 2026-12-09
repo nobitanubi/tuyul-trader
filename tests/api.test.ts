@@ -128,7 +128,7 @@ before(async () => {
       const { status, body } = await api('/api/health');
       if (status === 200 && body?.ok === true) {
         // Auth aktif: login dulu, cookie sesi dipakai semua request berikut.
-        const login = await post('/api/auth/login', { password: TEST_PASSWORD });
+        const login = await post('/api/auth/login', { username: 'nobi', password: TEST_PASSWORD });
         if (login.status !== 200 || !sessionCookie) {
           throw new Error(
             `Login tes gagal (${login.status} ${JSON.stringify(login.body)}). Output:\n${serverOutput}`,
