@@ -16,6 +16,9 @@ function TestnetBalanceCard() {
   const { data, error, loading, reload } = useLoad<TestnetBalance>(() =>
     api.get("/api/testnet-balance"),
   );
+  const [showAll, setShowAll] = useState(false);
+  const balances = data?.balances ?? [];
+  const shownBalances = showAll ? balances : balances.slice(0, 8);
 
   return (
     <section className="card" aria-label="Saldo Testnet">
@@ -67,7 +70,7 @@ function TestnetBalanceCard() {
             </p>
           ) : (
             <ul className="activity-list">
-              {data.balances.map((b) => (
+              {shownBalances.map((b) => (
                 <li key={b.asset}>
                   <div>
                     <strong>{b.asset}</strong>
@@ -82,6 +85,11 @@ function TestnetBalanceCard() {
                 </li>
               ))}
             </ul>
+          )}
+          {balances.length > 8 && (
+            <button type="button" className="link-button" onClick={() => setShowAll(!showAll)}>
+              {showAll ? "Tampilkan lebih sedikit" : `Lihat semua ${balances.length} aset`}
+            </button>
           )}
           <p className="muted small">
             {data.source === "settings"
