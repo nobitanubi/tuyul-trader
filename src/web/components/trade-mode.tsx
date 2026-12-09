@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 export type TradeMode = "testnet" | "live";
 
 type TradeModeValue = {
+  accountName: string;
   mode: TradeMode;
   isLive: boolean;
   setMode: (mode: TradeMode) => void;
@@ -34,6 +35,7 @@ export function TradeModeProvider({ accountName, children }: { accountName: stri
   const value = useMemo<TradeModeValue>(() => {
     const isLive = mode === "live";
     return {
+      accountName,
       mode,
       isLive,
       setMode: (next) => {

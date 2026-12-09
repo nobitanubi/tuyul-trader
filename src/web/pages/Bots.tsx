@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import type { Bot, BotsData, Risk, Strategy } from "../types";
+import type { Bot, BotsData, Risk, Strategy, StrategyRecommendationData } from "../types";
 import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
-import { BotCard, ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
+import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
-import { CloseIcon, PlusIcon } from "../components/icons";
+import { CloseIcon, PlusIcon, RobotIcon, TargetIcon } from "../components/icons";
 
 const PAIRS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"];
 
@@ -30,6 +30,29 @@ export default function Bots({
   // Sorotan sesaat untuk bot yang ditunjuk dari beranda.
   const [highlightBotId, setHighlightBotId] = useState<string | number | null>(null);
   const focusHandledRef = useRef<string | number | null>(null);
+  // FAB "Buat Bot Baru" hanya muncul saat tombol atas (Tambah Bot)
+  // tidak terlihat di layar, mis. setelah halaman discroll ke bawah.
+  const topCreateButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [showCreateFab, setShowCreateFab] = useState(false);
+  const hasData = Boolean(data);
+
+  useEffect(() => {
+    const target = topCreateButtonRef.current;
+    if (!target) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setShowCreateFab(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => setShowCreateFab(!entry.isIntersecting),
+      { threshold: 0 },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasData]);
+
+  // Form buat bot baru berupa modal, dibuka tombol atas maupun FAB.
+  const openCreateForm = () => setShowForm(true);
 
   useEffect(() => {
     if (focusBotId === null) {
@@ -63,6 +86,45 @@ export default function Bots({
   const [capital, setCapital] = useState(1_000_000);
   const [risk, setRisk] = useState<Risk>("sedang");
   const [creating, setCreating] = useState(false);
+  // Rekomendasi cerdas berbasis indikator untuk aset terpilih di modal.
+  const [recommendation, setRecommendation] = useState<StrategyRecommendationData | null>(null);
+  const [recommendationLoading, setRecommendationLoading] = useState(false);
+
+  useEffect(() => {
+    if (!showForm) return;
+    let cancelled = false;
+    setRecommendationLoading(true);
+    setRecommendation(null);
+    api
+      .get<StrategyRecommendationData>(
+        `/api/strategy-recommendation?pair=${encodeURIComponent(pair)}`,
+      )
+      .then((data) => {
+        if (!cancelled) setRecommendation(data);
+      })
+      .catch(() => {
+        if (!cancelled)
+          setRecommendation({
+            available: false,
+            pair,
+            message: "Rekomendasi belum bisa dimuat dari data pasar testnet.",
+          });
+      })
+      .finally(() => {
+        if (!cancelled) setRecommendationLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showForm, pair]);
+
+  const applyRecommendation = () => {
+    const rec = recommendation?.recommendation;
+    if (!rec) return;
+    setStrategy(rec.strategy);
+    setRisk(rec.risk);
+    setCapital(rec.capitalIdr);
+  };
 
   // form edit
   const [editCapital, setEditCapital] = useState(0);
@@ -206,12 +268,10 @@ export default function Bots({
       <div className="page-head">
         <h1 className="page-title-big">Bot Saya</h1>
         <button
+          ref={topCreateButtonRef}
           type="button"
           className="btn btn-topup"
-          onClick={() => {
-            setShowForm(true);
-            document.getElementById("buat-bot")?.scrollIntoView({ behavior: "smooth" });
-          }}
+          onClick={openCreateForm}
         >
           <span className="plus-circle" aria-hidden><PlusIcon /></span> Tambah Bot
         </button>
@@ -236,19 +296,61 @@ export default function Bots({
         </dl>
       </section>
 
-      {notice && <p className="notice ok" role="status">{notice}</p>}
-      {actionError && <p className="notice err" role="alert">{actionError}</p>}
+      <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
+      <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
 
       {showForm && (
+        <div className="asset-modal-backdrop" role="presentation" onClick={() => setShowForm(false)}>
+        <div className="asset-modal create-bot-modal" role="dialog" aria-modal="true" aria-label="Buat bot baru" onClick={(e) => e.stopPropagation()}>
+          <div className="section-head">
+            <h2 className="card-title">Buat bot baru</h2>
+            <button type="button" className="icon-btn" aria-label="Tutup" title="Tutup" onClick={() => setShowForm(false)}>
+              <CloseIcon />
+            </button>
+          </div>
         <form
           id="buat-bot"
-          className="card form"
+          className="form create-bot-form"
           onSubmit={(e) => {
             e.preventDefault();
             void create();
           }}
         >
-          <h2 className="card-title">Buat bot baru</h2>
+          <section className="recommendation-box" aria-label="Rekomendasi strategi">
+            <p className="recommendation-title">
+              <TargetIcon /> Rekomendasi cerdas berbasis indikator
+            </p>
+            {recommendationLoading ? (
+              <p className="muted">Menganalisis kondisi pasar {pair} dari data testnet…</p>
+            ) : recommendation?.available && recommendation.recommendation ? (
+              <>
+                <p className="recommendation-main">
+                  {strategyLabel[recommendation.recommendation.strategy]} · Risiko{" "}
+                  {riskLabel[recommendation.recommendation.risk]} · Modal{" "}
+                  {rp(recommendation.recommendation.capitalIdr)}
+                </p>
+                <ul className="recommendation-reasons">
+                  {recommendation.recommendation.reasons.map((reason) => (
+                    <li key={reason}>{reason}</li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  className="btn btn-topup recommendation-apply"
+                  onClick={applyRecommendation}
+                >
+                  Pakai rekomendasi
+                </button>
+              </>
+            ) : (
+              <p className="muted">
+                {recommendation?.message ?? "Data pasar testnet belum cukup untuk rekomendasi."}
+              </p>
+            )}
+            <p className="muted recommendation-note">
+              Analisis aturan/indikator dari data testnet 60 menit terakhir, bukan janji profit.
+            </p>
+          </section>
           <label className="field">
             <span>Pair</span>
             <select value={pair} onChange={(e) => setPair(e.target.value)}>
@@ -287,6 +389,8 @@ export default function Bots({
             {creating ? "Membuat…" : `Buat bot ${pair} · ${rp(capital || 0)}`}
           </button>
         </form>
+        </div>
+        </div>
       )}
 
       {data.bots.length === 0 ? (
@@ -376,18 +480,20 @@ export default function Bots({
           ))}
         </div>
       )}
-      <button
-        type="button"
-        className="btn btn-create-bot"
-        onClick={() => {
-          setShowForm(true);
-          requestAnimationFrame(() =>
-            document.getElementById("buat-bot")?.scrollIntoView({ behavior: "smooth" }),
-          );
-        }}
-      >
-        <span className="plus-circle plus-white" aria-hidden><PlusIcon /></span> Buat Bot Baru
-      </button>
+      {showCreateFab && !showForm && (
+        <button
+          type="button"
+          className="btn btn-create-bot fab-create-bot"
+          aria-label="Buat Bot Baru"
+          title="Buat Bot Baru"
+          onClick={openCreateForm}
+        >
+          <span className="fab-icon-wrap" aria-hidden>
+            <RobotIcon className="fab-robot-icon" />
+            <span className="fab-plus-badge"><PlusIcon /></span>
+          </span>
+        </button>
+      )}
     </div>
   );
 }

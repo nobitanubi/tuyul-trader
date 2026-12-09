@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
-import { rp } from "../format";
-import { ErrorBox, Loading, Toggle, useLivePolling, useLoad } from "../components/ui";
+import { balanceToneClass, rp } from "../format";
+import { ErrorBox, Loading, Toast, Toggle, useLivePolling, useLoad } from "../components/ui";
 import { useTradeMode } from "../components/trade-mode";
 import { BellIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, KeyIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
 
@@ -249,7 +249,7 @@ export default function Profile({
           <strong className="profile-name">{data.username ?? data.name}</strong>
           <span className="tier-pill"><CrownIcon className="inline-icon" /> {data.tier}</span>
           <p className="profile-balance-label">{label.equity}</p>
-          <p className="profile-balance">{rp(data.balanceIdr)}</p>
+          <p className={`profile-balance ${balanceToneClass(data.balanceIdr)}`}>{rp(data.balanceIdr)}</p>
           <p className={data.exchangeConnected ? "pos small" : "muted small"}>
             <StatusDotIcon className="inline-icon status-dot-icon" /> {data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"}
             {" · "}Mode {label.modeName}{isLive ? " (terkunci)" : ""}
@@ -257,8 +257,8 @@ export default function Profile({
         </div>
       </section>
 
-      {notice && <p className="notice ok" role="status">{notice}</p>}
-      {actionError && <p className="notice err" role="alert">{actionError}</p>}
+      <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
+      <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
 
       <p className="settings-label">Pengaturan</p>
       <div className="menu-stack">

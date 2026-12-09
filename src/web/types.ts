@@ -26,6 +26,17 @@ export interface Bot {
     volatilityPct: number;
     trend: "naik" | "turun" | "sideways";
   } | null;
+  assetProfile?: {
+    label: "belum terukur" | "tenang" | "normal" | "volatil" | "sangat volatil";
+    volatilityPct: number | null;
+    entryThresholdPct: number;
+    takeProfitPct: number;
+    stopLossPct: number;
+    trailingArmPct: number;
+    trailingGivebackPct: number;
+    gridBandPct: number;
+  } | null;
+  trailing?: { active: boolean; peakPnlPct: number; lockPct: number | null } | null;
 }
 
 export interface Activity {
@@ -111,6 +122,28 @@ export interface TransactionsData {
 export interface BotsData {
   bots: Bot[];
   summary: { total: number; active: number; totalPnlIdr: number };
+}
+
+/** Rekomendasi cerdas berbasis indikator dari data testnet nyata. */
+export interface StrategyRecommendationData {
+  available: boolean;
+  pair: string;
+  message?: string;
+  price?: number | null;
+  indicators?: {
+    rsi: number;
+    momentumPct: number;
+    volatilityPct: number;
+    trend: "naik" | "turun" | "sideways";
+  };
+  recommendation?: {
+    strategy: Strategy;
+    risk: Risk;
+    capitalIdr: number;
+    capitalPct: number;
+    profileLabel: string;
+    reasons: string[];
+  };
 }
 
 export type Period = "7d" | "1m" | "3m";

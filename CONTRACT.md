@@ -100,7 +100,7 @@ src/shared/strategy.ts memutuskan buy/sell/hold, risk manager di
 src/shared/risk.ts memvalidasi (modal per bot, max drawdown, stop-loss),
 order paper dicatat idempotent (key unik per bot+interval+side+arah), transaksi +
 audit log ditulis. Scalping/grid dua arah (long + short) dengan konfirmasi
-tren SMA/RSI/momentum/volatilitas, TP > SL, cooldown 3 tick antar pembukaan;
+tren SMA/RSI/momentum/volatilitas, profil per aset dari volatilitas terukur aset itu (ambang masuk/TP/SL diskalakan 0,6x–1,8x, TP scalping dasar 0,6% = 2x SL), trailing kunci profit (aktif di ~40% TP, tutup bila mundur ~20% TP dari puncak; puncak persisten di engine_state.peak_pnl_pct), cooldown 3 tick antar pembukaan; tick dashboard ter-throttle default 2 detik;
 DCA tetap akumulasi long. Spot testnet tidak bisa short: short selalu
 paper (source paper-short), signed order testnet hanya long bila key terisi —
 prioritas dari Pengaturan (exchange_credentials terenkripsi, dibaca ulang

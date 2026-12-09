@@ -21,11 +21,13 @@ const icons: Record<Tab, ReactElement> = {
   profil: <ProfileIcon />,
 };
 
+// Urutan nav bawah: Analitik dan Transaksi ditukar posisinya,
+// Bot tetap di tengah menonjol.
 const TABS: { key: Tab; label: string }[] = [
   { key: "dashboard", label: "Dashboard" },
-  { key: "transaksi", label: "Transaksi" },
-  { key: "bot", label: "Bot" },
   { key: "analitik", label: "Analitik" },
+  { key: "bot", label: "Bot" },
+  { key: "transaksi", label: "Transaksi" },
   { key: "profil", label: "Profil" },
 ];
 
@@ -55,10 +57,10 @@ export default function App() {
         api.post("/api/engine/tick", {}).catch(() => undefined).finally(() => { inFlight = false; });
       };
       tick();
-      // Tick engine tercepat yang aman: 5 detik (server juga
-      // men-throttle). Animasi tampilan jauh lebih halus dari ini,
-      // tapi fetch Binance/Vercel/Supabase tidak di-spam.
-      window.setInterval(tick, 5_000);
+      // Tick engine 2 detik (server juga men-throttle 2 detik,
+      // guard inFlight anti tumpang-tindih). Lebih rapat dari ini
+      // mulai spam Binance/Vercel/Supabase tanpa data baru berarti.
+      window.setInterval(tick, 2_000);
     }
   }, []);
 

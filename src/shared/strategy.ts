@@ -19,6 +19,8 @@ export interface Position {
   avgPrice: number;
   /** Arah posisi; data lama tanpa field ini dianggap long. */
   direction?: Direction;
+  /** Profit % tertinggi yang pernah dicapai posisi ini (untuk trailing). */
+  peakPnlPct?: number;
 }
 
 export interface StrategyConfig {
@@ -29,6 +31,10 @@ export interface StrategyConfig {
   gridBandPct?: number;
   /** Ambang momentum minimum membuka posisi (%). */
   entryThresholdPct?: number;
+  /** Profit % minimum agar trailing kunci profit aktif. */
+  trailingArmPct?: number;
+  /** Mundur % dari puncak profit yang memicu tutup trailing. */
+  trailingGivebackPct?: number;
 }
 
 export interface StrategyInput {
@@ -52,22 +58,78 @@ export interface StrategyDecision {
 
 const DEFAULTS: Record<StrategyKind, Required<StrategyConfig>> = {
   // Risk/reward sehat: target profit 2x stop-loss.
-  scalping: { takeProfitPct: 0.9, stopLossPct: 0.45, buySizePct: 25, dcaEveryTicks: 4, gridBandPct: 0.6, entryThresholdPct: 0.25 },
-  dca: { takeProfitPct: 10, stopLossPct: 8, buySizePct: 10, dcaEveryTicks: 4, gridBandPct: 0.6, entryThresholdPct: 0.25 },
-  grid: { takeProfitPct: 1.2, stopLossPct: 0.6, buySizePct: 20, dcaEveryTicks: 4, gridBandPct: 0.6, entryThresholdPct: 0.25 },
+  scalping: { takeProfitPct: 0.6, stopLossPct: 0.3, buySizePct: 25, dcaEveryTicks: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 0.24, trailingGivebackPct: 0.12 },
+  dca: { takeProfitPct: 10, stopLossPct: 8, buySizePct: 10, dcaEveryTicks: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 4, trailingGivebackPct: 1.5 },
+  grid: { takeProfitPct: 0.9, stopLossPct: 0.45, buySizePct: 20, dcaEveryTicks: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 0.36, trailingGivebackPct: 0.18 },
 };
 
-/** Level TP/SL per strategi + level risiko; TP selalu > SL (2:1). */
+export type AssetProfileLabel = "belum terukur" | "tenang" | "normal" | "volatil" | "sangat volatil";
+
+export interface AssetProfile {
+  label: AssetProfileLabel;
+  /** Volatilitas terukur aset itu sendiri (% per tick); null bila riwayat belum cukup. */
+  volatilityPct: number | null;
+  entryThresholdPct: number;
+  takeProfitPct: number;
+  stopLossPct: number;
+  trailingArmPct: number;
+  trailingGivebackPct: number;
+  gridBandPct: number;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const r4 = (v: number) => Number(v.toFixed(4));
+
+/**
+ * Profil per aset dari volatilitas TERUKUR aset itu sendiri
+ * (simpangan return per tick dari riwayat harga bot), bukan label
+ * nama aset. Aset tenang (mis. BTC/ETH saat pasar sepi) mendapat
+ * ambang masuk + TP/SL lebih rapat sehingga target tidak kejauhan;
+ * aset volatil mendapat ruang lebih lebar agar tidak kena noise.
+ * Faktor diskalakan akar volatilitas terhadap acuan 0,05%/tick dan
+ * dibatasi 0,6x–1,8x; TP selalu 2x SL untuk scalping/grid.
+ * Tanpa riwayat cukup: profil dasar strategi (label belum terukur).
+ */
+export function assetProfile(
+  strategy: StrategyKind,
+  risk: string,
+  volatilityPct?: number | null,
+): AssetProfile {
+  const riskScale = risk.toLowerCase() === "rendah" ? 0.8 : risk.toLowerCase() === "tinggi" ? 1.25 : 1;
+  const base = DEFAULTS[strategy];
+  const vol = volatilityPct !== null && volatilityPct !== undefined && Number.isFinite(volatilityPct) && volatilityPct > 0
+    ? volatilityPct
+    : null;
+  const volFactor = vol === null ? 1 : clamp(Math.sqrt(vol / 0.05), 0.6, 1.8);
+  const label: AssetProfileLabel = vol === null
+    ? "belum terukur"
+    : vol < 0.035 ? "tenang" : vol < 0.09 ? "normal" : vol < 0.2 ? "volatil" : "sangat volatil";
+  // DCA jangka panjang: TP/SL tidak dirapatkan mengikuti tick.
+  const exitFactor = strategy === "dca" ? riskScale : clamp(volFactor * riskScale, 0.5, 2.1);
+  const takeProfitPct = r4(base.takeProfitPct * exitFactor);
+  const stopLossPct = r4(base.stopLossPct * exitFactor);
+  return {
+    label,
+    volatilityPct: vol === null ? null : r4(vol),
+    entryThresholdPct: r4(clamp(base.entryThresholdPct * volFactor, 0.1, 0.45)),
+    takeProfitPct,
+    stopLossPct,
+    // Trailing aktif setelah ~40% target tercapai, mundur ~20% target
+    // dari puncak = kunci profit (bukan menunggu TP penuh).
+    trailingArmPct: r4(takeProfitPct * 0.4),
+    trailingGivebackPct: r4(Math.max(0.05, takeProfitPct * 0.2)),
+    gridBandPct: r4(clamp(base.gridBandPct * volFactor, 0.25, 0.9)),
+  };
+}
+
+/** Level TP/SL per strategi + risiko + volatilitas aset; TP > SL. */
 export function strategyExitLevels(
   strategy: StrategyKind,
   risk: string,
+  volatilityPct?: number | null,
 ): { takeProfitPct: number; stopLossPct: number } {
-  const scale = risk.toLowerCase() === "rendah" ? 0.75 : risk.toLowerCase() === "tinggi" ? 1.35 : 1;
-  const base = DEFAULTS[strategy];
-  return {
-    takeProfitPct: Number((base.takeProfitPct * scale).toFixed(4)),
-    stopLossPct: Number((base.stopLossPct * scale).toFixed(4)),
-  };
+  const profile = assetProfile(strategy, risk, volatilityPct);
+  return { takeProfitPct: profile.takeProfitPct, stopLossPct: profile.stopLossPct };
 }
 
 function hold(reason: string): StrategyDecision {
@@ -123,6 +185,67 @@ export function computeIndicators(seriesInput: number[]): MarketIndicators | nul
   };
 }
 
+export interface StrategyRecommendation {
+  strategy: StrategyKind;
+  risk: "rendah" | "sedang";
+  /** Modal saran (Rp), porsi kecil dari saldo paper akun. */
+  capitalIdr: number;
+  capitalPct: number;
+  profileLabel: AssetProfileLabel;
+  reasons: string[];
+}
+
+/**
+ * Rekomendasi cerdas berbasis indikator (aturan deterministik dari
+ * tren/volatilitas/RSI/momentum data pasar nyata) — BUKAN model AI
+ * eksternal dan bukan janji profit. Indikator dihitung dari candle
+ * 1 menit 60 terakhir, jadi ambang volatilitasnya per menit.
+ * Risiko tidak pernah direkomendasikan "tinggi".
+ */
+export function recommendStrategy(
+  ind: MarketIndicators,
+  balanceIdr: number,
+): StrategyRecommendation {
+  const vol = ind.volatilityPct;
+  const profileLabel: AssetProfileLabel =
+    vol < 0.03 ? "tenang" : vol < 0.08 ? "normal" : vol < 0.18 ? "volatil" : "sangat volatil";
+  const fmt = (v: number, d = 2) => v.toFixed(d).replace(".", ",");
+  const base = [
+    `Tren ${ind.trend}, momentum ${ind.momentumPct >= 0 ? "+" : ""}${fmt(ind.momentumPct)}%, RSI ${fmt(ind.rsi, 0)}, volatilitas ${profileLabel} (${fmt(vol, 3)}%/menit).`,
+  ];
+  let strategy: StrategyKind;
+  let risk: "rendah" | "sedang";
+  let capitalPct: number;
+  if (vol >= 0.18) {
+    strategy = "dca"; risk = "rendah"; capitalPct = 3;
+    base.push("Pasar sangat volatil: akumulasi bertahap (DCA) risiko rendah lebih aman daripada mengejar gerakan.");
+  } else if (ind.rsi >= 72) {
+    strategy = "dca"; risk = "rendah"; capitalPct = 5;
+    base.push("RSI jenuh beli: jangan mengejar harga dengan scalping, DCA bertahap lebih masuk akal.");
+  } else if (ind.rsi <= 28) {
+    strategy = "dca"; risk = "rendah"; capitalPct = 5;
+    base.push("RSI jenuh jual: akumulasi bertahap (DCA) sambil menunggu tren berbalik terkonfirmasi.");
+  } else if (ind.trend !== "sideways" && Math.abs(ind.momentumPct) >= 0.2) {
+    strategy = "scalping";
+    risk = vol >= 0.08 ? "rendah" : "sedang";
+    capitalPct = risk === "sedang" ? 10 : 5;
+    base.push(`Tren ${ind.trend} terkonfirmasi momentum: scalping dua arah bisa mengikuti arah tren.`);
+  } else if (ind.trend === "sideways") {
+    strategy = "grid";
+    risk = vol >= 0.08 ? "rendah" : "sedang";
+    capitalPct = risk === "sedang" ? 10 : 5;
+    base.push("Harga bergerak menyamping (sideways): grid memanfaatkan ayunan dalam rentang.");
+  } else {
+    strategy = "grid"; risk = "rendah"; capitalPct = 5;
+    base.push("Sinyal tren belum kuat: grid risiko rendah sambil menunggu konfirmasi arah.");
+  }
+  const balance = Number.isFinite(balanceIdr) && balanceIdr > 0 ? balanceIdr : 10_000_000;
+  const rounded = Math.round((balance * capitalPct) / 100 / 50_000) * 50_000;
+  const capitalIdr = Math.min(balance, Math.max(100_000, rounded));
+  base.push(`Modal saran ${capitalPct}% dari saldo paper akun, dibulatkan.`);
+  return { strategy, risk, capitalIdr, capitalPct, profileLabel, reasons: base };
+}
+
 /**
  * Konfirmasi tren: momentum jendela pendek melewati ambang, mayoritas
  * gerakan terakhir searah, dan harga berada di sisi SMA pendek yang
@@ -164,7 +287,18 @@ function trendSignal(series: number[], thresholdPct: number): { direction: Direc
 
 export function decide(input: StrategyInput): StrategyDecision {
   const { strategy, price, history, position } = input;
-  const cfg = { ...DEFAULTS[strategy], ...input.config };
+  const measuredVol = computeIndicators([...history.filter((h) => Number.isFinite(h) && h > 0), price])?.volatilityPct ?? null;
+  const profile = assetProfile(strategy, "sedang", measuredVol);
+  const cfg = {
+    ...DEFAULTS[strategy],
+    entryThresholdPct: profile.entryThresholdPct,
+    takeProfitPct: profile.takeProfitPct,
+    stopLossPct: profile.stopLossPct,
+    trailingArmPct: profile.trailingArmPct,
+    trailingGivebackPct: profile.trailingGivebackPct,
+    gridBandPct: profile.gridBandPct,
+    ...input.config,
+  };
   const hasPosition = Boolean(position && position.qty > 0 && position.avgPrice > 0);
   const direction: Direction = position?.direction === "short" ? "short" : "long";
   if (!Number.isFinite(price) || price <= 0) return hold("harga tidak valid");
@@ -180,6 +314,19 @@ export function decide(input: StrategyInput): StrategyDecision {
     }
     if (pnlPct >= cfg.takeProfitPct) {
       return close(direction, `take-profit ${direction}: posisi +${pnlPct.toFixed(2)}% >= ${cfg.takeProfitPct}%`);
+    }
+    // Trailing kunci profit: pernah untung >= ambang aktif, lalu
+    // mundur sejauh giveback dari puncak -> tutup, kunci sisanya.
+    const peakPnlPct = Math.max(position!.peakPnlPct ?? pnlPct, pnlPct);
+    if (
+      peakPnlPct >= cfg.trailingArmPct &&
+      pnlPct > 0 &&
+      pnlPct <= peakPnlPct - cfg.trailingGivebackPct
+    ) {
+      return close(
+        direction,
+        `trailing ${direction}: kunci profit +${pnlPct.toFixed(2)}% (puncak +${peakPnlPct.toFixed(2)}%, mundur >= ${cfg.trailingGivebackPct}%)`,
+      );
     }
     // Pembalikan tren harus lebih kuat dari ambang masuk (hysteresis),
     // bukan noise turun/naik kecil seperti aturan lama.
@@ -204,7 +351,11 @@ export function decide(input: StrategyInput): StrategyDecision {
     // DCA boleh menambah long sesuai jadwal di bawah; strategi lain
     // menahan posisi sampai TP/SL/pembalikan terkonfirmasi.
     if (strategy !== "dca") {
-      return hold(`${strategy}: posisi ${direction} ${pnlPct.toFixed(2)}%, menunggu TP ${cfg.takeProfitPct}% / SL -${cfg.stopLossPct}%`);
+      const peak = Math.max(position!.peakPnlPct ?? pnlPct, pnlPct);
+      const trailNote = peak >= cfg.trailingArmPct
+        ? `, trailing aktif kunci >= +${Math.max(0, peak - cfg.trailingGivebackPct).toFixed(2)}%`
+        : "";
+      return hold(`${strategy}: posisi ${direction} ${pnlPct.toFixed(2)}%, menunggu TP ${cfg.takeProfitPct}% / SL -${cfg.stopLossPct}%${trailNote}`);
     }
   }
 

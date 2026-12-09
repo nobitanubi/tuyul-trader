@@ -55,7 +55,7 @@ import {
   supabaseConfig,
 } from './store.js';
 import { ensureBotEmergencyStopColumn, ensureEngineTable, ensureTransactionSides, runEngineTick } from './engine.js';
-import { computeIndicators, type MarketIndicators } from '../shared/strategy.js';
+import { assetProfile, computeIndicators, recommendStrategy, type AssetProfile, type MarketIndicators, type StrategyKind } from '../shared/strategy.js';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -407,6 +407,8 @@ interface Bot {
   winRate: number;
   positionDirection: 'long' | 'short' | null;
   marketIndicators: MarketIndicators | null;
+  assetProfile: AssetProfile | null;
+  trailing: { active: boolean; peakPnlPct: number; lockPct: number | null } | null;
 }
 const toBot = (r: BotRow): Bot => ({
   id: r.id,
@@ -421,6 +423,8 @@ const toBot = (r: BotRow): Bot => ({
   winRate: round1(r.win_rate),
   positionDirection: null,
   marketIndicators: null,
+  assetProfile: null,
+  trailing: null,
 });
 const BOT_COLS =
   'id, pair, strategy, capital_idr, risk, status, emergency_stopped, pnl_idr, pnl_pct, ' +
@@ -468,13 +472,15 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
   const prices = new Map(await Promise.all(pairs.map(async (pair) => [pair, await getPrice(pair)] as const)));
   const fx = positions.length ? await getUsdIdrRate() : null;
   const histories = new Map<number, number[]>();
+  const peaks = new Map<number, number>();
   try {
     for (const row of db.prepare(
-      `SELECT e.bot_id, e.history_json FROM engine_state e JOIN bots b ON b.id = e.bot_id WHERE b.user_id = ?`,
-    ).all(userId) as { bot_id: number; history_json: string }[]) {
+      `SELECT e.bot_id, e.history_json, COALESCE(e.peak_pnl_pct, 0) AS peak_pnl_pct FROM engine_state e JOIN bots b ON b.id = e.bot_id WHERE b.user_id = ?`,
+    ).all(userId) as { bot_id: number; history_json: string; peak_pnl_pct: number }[]) {
       try {
         const parsed = JSON.parse(row.history_json) as unknown;
         if (Array.isArray(parsed)) histories.set(row.bot_id, parsed.filter((v): v is number => typeof v === 'number' && v > 0));
+        peaks.set(row.bot_id, row.peak_pnl_pct ?? 0);
       } catch { /* riwayat rusak = indikator null */ }
     }
   } catch { /* engine_state belum ada */ }
@@ -495,6 +501,11 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
     const rounded = Math.round(pnlIdr);
     const currentPrice = prices.get(bot.pair)?.price ?? null;
     const history = histories.get(bot.id) ?? [];
+    const indicators = currentPrice !== null ? computeIndicators([...history, currentPrice]) : computeIndicators(history);
+    const strategyKind = (['scalping', 'dca', 'grid'].includes(bot.strategy) ? bot.strategy : 'scalping') as StrategyKind;
+    const profile = assetProfile(strategyKind, bot.risk, indicators?.volatilityPct ?? null);
+    const peakPnlPct = pos ? Math.max(peaks.get(bot.id) ?? 0, 0) : 0;
+    const trailingActive = Boolean(pos) && peakPnlPct >= profile.trailingArmPct;
     return {
       ...bot,
       pnlIdr: rounded,
@@ -504,7 +515,15 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
       pnlPct: bot.capitalIdr > 0 ? round2((rounded / bot.capitalIdr) * 100) : 0,
       pnlRealtime,
       positionDirection: pos ? (pos.side === 'SHORT' ? 'short' as const : 'long' as const) : null,
-      marketIndicators: currentPrice !== null ? computeIndicators([...history, currentPrice]) : computeIndicators(history),
+      marketIndicators: indicators,
+      assetProfile: profile,
+      trailing: pos
+        ? {
+            active: trailingActive,
+            peakPnlPct: round2(peakPnlPct),
+            lockPct: trailingActive ? round2(Math.max(0, peakPnlPct - profile.trailingGivebackPct)) : null,
+          }
+        : null,
     };
   });
 }
@@ -1054,7 +1073,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         return a.length === b.length && timingSafeEqual(a, b);
       });
     if (!secretOk) throw new HttpError(401, 'Secret cron tidak valid.');
-    const summary = await runEngineTick(db, { bucketMs: 5_000 });
+    const summary = await runEngineTick(db, { bucketMs: 2_000 });
     audit('engine.tick', { source: 'cron', ...summary });
     return sendJson(res, 200, summary);
   }
@@ -1081,12 +1100,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
 
   // POST /api/engine/tick — pemicu tick saat dashboard dibuka,
-  // di-throttle server agar tidak spam (default min 5 detik).
+  // di-throttle server agar tidak spam (default min 2 detik).
   if (method === 'POST' && path === '/api/engine/tick') {
     await readJsonBody(req);
     const minIntervalMs = Math.max(
       1_000,
-      Number(process.env.TUYUL_TICK_MIN_INTERVAL_MS) || 5_000,
+      Number(process.env.TUYUL_TICK_MIN_INTERVAL_MS) || 2_000,
     );
     const last = Number(getSetting(account.id, 'lastEngineTickAt')) || 0;
     const now = Date.now();
@@ -1237,6 +1256,39 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         active: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped).length,
         totalPnlIdr: bots.reduce((sum, b) => sum + b.pnlIdr, 0),
       },
+    });
+  }
+
+  // GET /api/strategy-recommendation?pair=BTC/USDT — rekomendasi
+  // cerdas berbasis indikator (aturan dari tren/volatilitas/RSI/
+  // momentum candle 1m 60 terakhir Binance Testnet), bukan model AI
+  // eksternal dan bukan janji profit.
+  if (method === 'GET' && path === '/api/strategy-recommendation') {
+    const pair = validPair(url.searchParams.get('pair'));
+    const [current, klines] = await Promise.all([
+      getPrice(pair),
+      getKlines(pair, '1m', 60),
+    ]);
+    const closes = (klines?.candles ?? []).map((c) => c.close);
+    const series = current.price !== null ? [...closes, current.price] : closes;
+    const indicators = computeIndicators(series);
+    if (!indicators) {
+      return sendJson(res, 200, {
+        available: false,
+        pair,
+        message: 'Data pasar testnet belum cukup untuk rekomendasi.',
+        ts: nowIso(),
+      });
+    }
+    const user = getUser(account.id);
+    return sendJson(res, 200, {
+      available: true,
+      pair,
+      price: current.price,
+      priceSource: current.source,
+      indicators,
+      recommendation: recommendStrategy(indicators, user.balance_idr),
+      ts: nowIso(),
     });
   }
 
@@ -1714,6 +1766,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     '/api/auth/me', '/api/auth/login', '/api/auth/register', '/api/auth/logout',
     '/api/auth/change-password', '/api/cron/tick', '/api/engine/tick',
     '/api/testnet-balance', '/api/bot-activity', '/api/bots/:id/activity-chart',
+    '/api/strategy-recommendation',
   ];
   if (knownPaths.includes(path) || botMatch || marketMatch) {
     throw new HttpError(405, `Method ${method} tidak diizinkan untuk ${path}`);

@@ -139,6 +139,20 @@ export function PlusIcon(p: IconProps) {
 export function MinusIcon(p: IconProps) {
   return <Base {...p}><path d="M5 12h14" /></Base>;
 }
+/** Mode grafik garis biasa. */
+export function LineChartIcon(p: IconProps) {
+  return <Base {...p}><path d="M4 4v15.5h16" opacity=".55" /><path d="m5 15.5 4.5-4.5 3.5 3L18.5 8" stroke="#2ee6a8" /><circle cx="18.5" cy="8" r="1.2" fill="#2ee6a8" stroke="none" /></Base>;
+}
+/** Mode grafik candlestick. */
+export function CandleChartIcon(p: IconProps) {
+  return (
+    <Base {...p}>
+      <path d="M7.5 4v3M7.5 16v4M16.5 3v4M16.5 15v5" />
+      <rect x="5" y="7" width="5" height="9" rx="1" fill="#fb7185" stroke="none" />
+      <rect x="14" y="7" width="5" height="8" rx="1" fill="#2ee6a8" stroke="none" />
+    </Base>
+  );
+}
 export function CheckIcon(p: IconProps) {
   return <Base {...p}><path d="m4.5 12.5 5 5L19.5 7" /></Base>;
 }

@@ -27,7 +27,7 @@ import {
   type TestnetCredentials,
 } from "../shared/binance.js";
 import { resolveTestnetCredentials } from "../shared/credentials.js";
-import { computeIndicators, decide, strategyExitLevels, type Direction, type StrategyKind } from "../shared/strategy.js";
+import { assetProfile, computeIndicators, decide, type Direction, type StrategyKind } from "../shared/strategy.js";
 import { riskPreset, validateRisk } from "../shared/risk.js";
 
 export function ensureEngineTable(db: DatabaseSync): void {
@@ -46,6 +46,7 @@ export function ensureEngineTable(db: DatabaseSync): void {
   );
   if (!cols.has("tick_count")) db.exec("ALTER TABLE engine_state ADD COLUMN tick_count INTEGER NOT NULL DEFAULT 0");
   if (!cols.has("last_trade_tick")) db.exec("ALTER TABLE engine_state ADD COLUMN last_trade_tick INTEGER NOT NULL DEFAULT -100");
+  if (!cols.has("peak_pnl_pct")) db.exec("ALTER TABLE engine_state ADD COLUMN peak_pnl_pct REAL NOT NULL DEFAULT 0");
 }
 
 /**
@@ -200,13 +201,14 @@ interface BotState {
   direction: Direction;
   tickCount: number;
   lastTradeTick: number;
+  peakPnlPct: number;
 }
 
 function loadState(db: DatabaseSync, bot: BotRow): BotState {
   ensureEngineTable(db);
   const row = db
-    .prepare("SELECT history_json, realized_pnl_idr, tick_count, last_trade_tick FROM engine_state WHERE bot_id = ?")
-    .get(bot.id) as { history_json: string; realized_pnl_idr: number; tick_count: number; last_trade_tick: number } | undefined;
+    .prepare("SELECT history_json, realized_pnl_idr, tick_count, last_trade_tick, peak_pnl_pct FROM engine_state WHERE bot_id = ?")
+    .get(bot.id) as { history_json: string; realized_pnl_idr: number; tick_count: number; last_trade_tick: number; peak_pnl_pct: number } | undefined;
   let history: number[] = [];
   if (row) {
     try {
@@ -233,18 +235,20 @@ function loadState(db: DatabaseSync, bot: BotRow): BotState {
     direction: position?.side === "SHORT" ? "short" : "long",
     tickCount: row?.tick_count ?? 0,
     lastTradeTick: row?.last_trade_tick ?? -100,
+    peakPnlPct: row?.peak_pnl_pct ?? 0,
   };
 }
 
 function saveState(db: DatabaseSync, botId: number, state: BotState): void {
   db.prepare(
-    `INSERT INTO engine_state (bot_id, history_json, realized_pnl_idr, tick_count, last_trade_tick, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO engine_state (bot_id, history_json, realized_pnl_idr, tick_count, last_trade_tick, peak_pnl_pct, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(bot_id) DO UPDATE SET
        history_json = excluded.history_json,
        realized_pnl_idr = excluded.realized_pnl_idr,
        tick_count = excluded.tick_count,
        last_trade_tick = excluded.last_trade_tick,
+       peak_pnl_pct = excluded.peak_pnl_pct,
        updated_at = excluded.updated_at`,
   ).run(
     botId,
@@ -252,6 +256,7 @@ function saveState(db: DatabaseSync, botId: number, state: BotState): void {
     state.realizedPnlIdr,
     state.tickCount,
     state.lastTradeTick,
+    state.peakPnlPct,
     nowIso(),
   );
 }
@@ -352,16 +357,31 @@ async function processBot(
   state.tickCount += 1;
   const cooldownTicksRemaining = Math.max(0, 3 - (state.tickCount - state.lastTradeTick));
   const indicators = computeIndicators([...state.history, price]);
-  const exitLevels = strategyExitLevels(strategy, bot.risk);
+  // Profil per aset dari volatilitas terukur aset bot ini sendiri.
+  const profile = assetProfile(strategy, bot.risk, indicators?.volatilityPct ?? null);
+  const exitLevels = { takeProfitPct: profile.takeProfitPct, stopLossPct: profile.stopLossPct };
+  if (state.qty > 0 && state.avgPriceIdr > 0) {
+    const rawPct = ((priceIdr - state.avgPriceIdr) / state.avgPriceIdr) * 100;
+    const pnlPctNow = state.direction === "long" ? rawPct : -rawPct;
+    state.peakPnlPct = Math.max(state.peakPnlPct, pnlPctNow);
+  } else {
+    state.peakPnlPct = 0;
+  }
   const decision = decide({
     strategy,
     price,
     history: state.history,
     position:
       state.qty > 0
-        ? { qty: state.qty, avgPrice: state.avgPriceIdr / rate, direction: state.direction }
+        ? { qty: state.qty, avgPrice: state.avgPriceIdr / rate, direction: state.direction, peakPnlPct: state.peakPnlPct }
         : null,
-    config: exitLevels,
+    config: {
+      ...exitLevels,
+      entryThresholdPct: profile.entryThresholdPct,
+      trailingArmPct: profile.trailingArmPct,
+      trailingGivebackPct: profile.trailingGivebackPct,
+      gridBandPct: profile.gridBandPct,
+    },
     cooldownTicksRemaining,
   });
   state.history.push(price);
@@ -462,12 +482,13 @@ async function processBot(
     state.avgPriceIdr = newQty > 0 ? (state.avgPriceIdr * state.qty + priceIdr * qty) / newQty : priceIdr;
     state.qty = newQty;
     state.direction = direction;
+    if (state.qty > 0 && deployedIdr === 0) state.peakPnlPct = 0;
   } else {
     realizedDelta = (direction === "long" ? priceIdr - state.avgPriceIdr : state.avgPriceIdr - priceIdr) * qty;
     state.realizedPnlIdr += realizedDelta;
     const remaining = state.qty - qty;
     state.qty = remaining > 1e-12 ? remaining : 0;
-    if (state.qty === 0) state.avgPriceIdr = 0;
+    if (state.qty === 0) { state.avgPriceIdr = 0; state.peakPnlPct = 0; }
   }
   state.lastTradeTick = state.tickCount;
 
@@ -558,7 +579,7 @@ export async function runEngineTick(
           )
           .all()
   ) as unknown as BotRow[];
-  const bucketMs = Math.max(250, options.bucketMs ?? 5_000);
+  const bucketMs = Math.max(250, options.bucketMs ?? 2_000);
   // Kredensial per pemilik bot, dibaca sekali per akun per tick.
   const credentialsByUser = new Map<
     number,

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { BotActionChartData } from "../types";
 import { relativeDateTime } from "../format";
-import { ChartMarkerIcon, ChartMarkerShape, ChevronLeftIcon, ChevronRightIcon, MinusIcon, PlusIcon, RefreshIcon, TrendDownIcon, TrendUpIcon, type ChartAction } from "./icons";
+import { ChartMarkerIcon, ChartMarkerShape, ChevronLeftIcon, ChevronRightIcon, CandleChartIcon, LineChartIcon, MinusIcon, PlusIcon, RefreshIcon, TrendDownIcon, TrendUpIcon, type ChartAction } from "./icons";
 import { useTradeMode } from "./trade-mode";
 import { computeIndicators } from "../../shared/strategy";
 
@@ -59,7 +59,7 @@ export function BotActionChart({
   const [data, setData] = useState<BotActionChartData | null>(null);
   const [livePoints, setLivePoints] = useState<LivePoint[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const { isLive, label } = useTradeMode();
+  const { isLive, label, accountName } = useTradeMode();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const visibleRef = useRef(true);
   const inFlightRef = useRef(false);
@@ -82,6 +82,23 @@ export function BotActionChart({
     if (z <= 1) setPan(0);
     else setPan((prev) => Math.min(prev, 1 - 1 / z));
   }, []);
+
+  // Posisi kontrol grafik tetap di kiri, urutan vertikal (CSS),
+  // tidak bisa digeser-geser.
+
+  // Mode grafik: garis biasa atau candlestick (OHLC kline nyata),
+  // pilihan tersimpan per akun+bot.
+  const chartModeKey = `tuyul:chart-mode:${accountName}:${botId}`;
+  const [chartMode, setChartMode] = useState<"line" | "candle">("line");
+  useEffect(() => {
+    try {
+      setChartMode(window.localStorage.getItem(chartModeKey) === "candle" ? "candle" : "line");
+    } catch { setChartMode("line"); }
+  }, [chartModeKey]);
+  const saveChartMode = useCallback((mode: "line" | "candle") => {
+    setChartMode(mode);
+    try { window.localStorage.setItem(chartModeKey, mode); } catch { /* abaikan */ }
+  }, [chartModeKey]);
 
   const load = useCallback(async (liveOnly: boolean) => {
     if (inFlightRef.current) return;
@@ -208,7 +225,7 @@ export function BotActionChart({
   // tinggi kolom kiri itu dan kartu keseluruhan lebih pendek.
   const w = mini ? 220 : 340;
   const h = mini ? 80 : 118;
-  const padL = 6;
+  const padL = mini ? 6 : 36; // ruang kontrol vertikal di kiri grafik
   const padR = mini ? 10 : 46;
   const padT = mini ? 16 : 10;
   const padB = mini ? 8 : 18;
@@ -222,9 +239,42 @@ export function BotActionChart({
   const tMax = tFullMax - (mini ? 0 : pan) * tSpan;
   const tMin = tMax - viewSpan;
   const visibleIdx = series.map((_, i) => i).filter((i) => times[i] >= tMin - viewSpan * 0.02 && times[i] <= tMax + viewSpan * 0.02);
+  // Candlestick dari OHLC kline nyata; candle berjalan diperbarui
+  // dari harga live teramati (close/high/low), menit baru sesudah
+  // kline terakhir diagregasi dari titik live menit itu.
+  const displayCandles = (() => {
+    const out = candles.map((c) => ({ ...c }));
+    for (const point of livePoints) {
+      const t = new Date(point.ts).getTime();
+      const last = out[out.length - 1];
+      if (!last) break;
+      const lastT = new Date(last.ts).getTime();
+      if (t < lastT) continue;
+      if (t < lastT + 60_000) {
+        last.close = point.price;
+        last.high = Math.max(last.high, point.price);
+        last.low = Math.min(last.low, point.price);
+      } else {
+        const bucket = Math.floor(t / 60_000) * 60_000;
+        out.push({
+          ts: new Date(bucket).toISOString(),
+          open: point.price, high: point.price, low: point.price, close: point.price,
+        });
+      }
+    }
+    return out;
+  })();
+  const visibleCandles = displayCandles.filter((c) => {
+    const t = new Date(c.ts).getTime() + 30_000;
+    return t >= tMin - viewSpan * 0.02 && t <= tMax + viewSpan * 0.02;
+  });
+  const candleMode = !mini && chartMode === "candle" && visibleCandles.length > 0;
   const visPrices = visibleIdx.map((i) => prices[i]);
-  const pMin = visPrices.length ? Math.min(...visPrices) : 0;
-  const pMax = visPrices.length ? Math.max(...visPrices) : 1;
+  const scalePrices = candleMode
+    ? visibleCandles.flatMap((c) => [c.high, c.low])
+    : visPrices;
+  const pMin = scalePrices.length ? Math.min(...scalePrices) : 0;
+  const pMax = scalePrices.length ? Math.max(...scalePrices) : 1;
   const pRange = pMax - pMin || Math.max(pMax * 0.002, 1e-9);
   const x = (t: number) =>
     tMax === tMin ? (padL + w - padR) / 2 : padL + ((t - tMin) / (tMax - tMin)) * (w - padL - padR);
@@ -243,6 +293,9 @@ export function BotActionChart({
       })
       .filter(Boolean)
       .join(" ");
+  const candleWidth = visibleCandles.length
+    ? Math.min(10, Math.max(1.6, ((w - padL - padR) / Math.max(visibleCandles.length, 1)) * 0.62))
+    : 3;
   const indicators = computeIndicators(prices);
   const priceAt = (t: number): number | null => {
     if (!series.length) return null;
@@ -282,7 +335,7 @@ export function BotActionChart({
             )}
           </span>
         </div>
-        {(() => {
+        {!mini && (() => {
           const stopped = emergencyStopped ?? data?.bot.emergencyStopped;
           const status = botStatus ?? data?.bot.status;
           const badge = stopped
@@ -290,7 +343,7 @@ export function BotActionChart({
             : status === "aktif"
               ? currentPrice === null
                 ? { cls: "status-pause", text: "Aktif · Offline" }
-                : { cls: "status-on", text: mini ? "Aktif · Live" : "Aktif · Live 1 dtk" }
+                : { cls: "status-on", text: "Aktif · Live 1 dtk" }
               : status === "jeda"
                 ? { cls: "status-pause", text: "Pause" }
                 : { cls: "status-off", text: "Nonaktif" };
@@ -314,11 +367,27 @@ export function BotActionChart({
       {data && series.length > 0 && (
         <div className="bot-chart-plot">
         {!mini && (
-          <div className="chart-zoom-controls" role="group" aria-label="Zoom grafik">
-            <button type="button" className="chart-zoom-btn" aria-label="Zoom keluar" title="Zoom keluar" disabled={zoom <= 1} onClick={() => applyZoom(zoom / 1.6)}><MinusIcon /></button>
-            <span className="chart-zoom-level" aria-live="polite">{zoom.toLocaleString("id-ID", { maximumFractionDigits: 1 })}x</span>
+          <div
+            className="chart-zoom-controls"
+            role="group" aria-label="Kontrol grafik: zoom dan mode garis/candlestick"
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
             <button type="button" className="chart-zoom-btn" aria-label="Zoom masuk" title="Zoom masuk" disabled={zoom >= 12} onClick={() => applyZoom(zoom * 1.6)}><PlusIcon /></button>
+            <span className="chart-zoom-level" aria-live="polite">{zoom.toLocaleString("id-ID", { maximumFractionDigits: 1 })}x</span>
+            <button type="button" className="chart-zoom-btn" aria-label="Zoom keluar" title="Zoom keluar" disabled={zoom <= 1} onClick={() => applyZoom(zoom / 1.6)}><MinusIcon /></button>
             <button type="button" className="chart-zoom-btn" aria-label="Reset zoom" title="Reset zoom" disabled={zoom <= 1 && pan === 0} onClick={() => { setZoom(1); setPan(0); }}><RefreshIcon /></button>
+            <span className="chart-controls-divider" aria-hidden />
+            <button
+              type="button" className={`chart-zoom-btn chart-mode-btn${chartMode === "line" ? " is-active" : ""}`}
+              aria-label="Mode grafik garis" title="Grafik garis" aria-pressed={chartMode === "line"}
+              onClick={() => saveChartMode("line")}
+            ><LineChartIcon /></button>
+            <button
+              type="button" className={`chart-zoom-btn chart-mode-btn${chartMode === "candle" ? " is-active" : ""}`}
+              aria-label="Mode grafik candlestick" title="Candlestick" aria-pressed={chartMode === "candle"}
+              onClick={() => saveChartMode("candle")}
+            ><CandleChartIcon /></button>
           </div>
         )}
         <svg
@@ -369,14 +438,27 @@ export function BotActionChart({
             </g>
           ))}
           <g clipPath={`url(#botClip-${botId})`}>
-          {series.length > 1 && <polygon points={area} fill={`url(#botFill-${botId})`} />}
-          {series.length > 1 && (
+          {!candleMode && series.length > 1 && <polygon points={area} fill={`url(#botFill-${botId})`} />}
+          {!candleMode && series.length > 1 && (
             <polyline
               points={line} fill="none"
               stroke={up ? "#4ade80" : "#fb7185"} strokeWidth="1.4" vectorEffect="non-scaling-stroke"
               strokeLinecap="round" strokeLinejoin="round"
             />
           )}
+          {candleMode && visibleCandles.map((c) => {
+            const cx = x(new Date(c.ts).getTime() + 30_000);
+            const rising = c.close >= c.open;
+            const color = rising ? "#4ade80" : "#fb7185";
+            const bodyTop = y(Math.max(c.open, c.close));
+            const bodyHeight = Math.max(1.2, Math.abs(y(c.open) - y(c.close)));
+            return (
+              <g key={c.ts} className={rising ? "chart-candle-up" : "chart-candle-down"}>
+                <line x1={cx} x2={cx} y1={y(c.high)} y2={y(c.low)} stroke={color} strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
+                <rect x={cx - candleWidth / 2} y={bodyTop} width={candleWidth} height={bodyHeight} rx="0.6" fill={color} />
+              </g>
+            );
+          })}
           {series.length > 2 && (
             <>
               <polyline points={smaLine(20)} fill="none" className="chart-sma-slow" strokeWidth="1.4" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" opacity="0.85" />
@@ -384,11 +466,6 @@ export function BotActionChart({
             </>
           )}
           </g>
-          {indicators && (
-            <text x={padL + 2} y={padT + 2} className="chart-indicator-legend">
-              SMA5 · SMA20 · RSI {indicators.rsi.toLocaleString("id-ID", { maximumFractionDigits: 0 })} · Mom {indicators.momentumPct >= 0 ? "+" : ""}{indicators.momentumPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%
-            </text>
-          )}
           {markers.map(({ event, t, price }) => {
             const marker = MARKERS[event.action];
             return (
@@ -413,6 +490,14 @@ export function BotActionChart({
         </div>
       )}
 
+      {!mini && indicators && (
+        <div className="chart-indicator-row" aria-label="Indikator grafik">
+          <span><i className="legend-line legend-sma-fast" aria-hidden />SMA5</span>
+          <span><i className="legend-line legend-sma-slow" aria-hidden />SMA20</span>
+          <span>RSI {indicators.rsi.toLocaleString("id-ID", { maximumFractionDigits: 0 })}</span>
+          <span>Mom {indicators.momentumPct >= 0 ? "+" : ""}{indicators.momentumPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+        </div>
+      )}
       {!mini && (
         <div className="bot-chart-foot">
           <span className="chart-legend">

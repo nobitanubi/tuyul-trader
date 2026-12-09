@@ -1,18 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { DashboardData, TestnetBalance } from "../types";
-import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
-import { BotCard, ErrorBox, Loading, Performance24Chart, useLivePolling, useLoad } from "../components/ui";
-import { CloseIcon, EyeIcon, PieIcon, PlusIcon, RefreshIcon, RobotIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
+import { assetAmount, balanceToneClass, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
+import { BotCard, ErrorBox, Loading, Performance24Chart, Toast, useLivePolling, useLoad } from "../components/ui";
+import { CloseIcon, EyeIcon, PieIcon, PlusIcon, RefreshIcon, RobotIcon, SwapIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { BotActionChart } from "../components/BotActionChart";
 import { useTradeMode } from "../components/trade-mode";
 
 const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
-
-/** Warna angka saldo aset: hijau bila plus, merah bila minus, netral bila nol. */
-function balanceToneClass(total: number): string {
-  return total > 0 ? "pos" : total < 0 ? "neg" : "balance-zero";
-}
 
 /**
  * Saldo akun Binance Testnet asli (signed GET account), terpisah dari
@@ -282,7 +277,8 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
                   <span className="balance-asset">{b.asset}</span>
                   <span className={`balance-amount ${balanceToneClass(b.total)}`}>{assetAmount(b.total)}</span>
                   <span className="muted small balance-detail">
-                    Bebas {assetAmount(b.free)} · Terkunci {assetAmount(b.locked)}
+                    Bebas <span className={balanceToneClass(b.free)}>{assetAmount(b.free)}</span>
+                    {" · "}Terkunci <span className={balanceToneClass(b.locked)}>{assetAmount(b.locked)}</span>
                   </span>
                 </li>
               ))}
@@ -343,11 +339,13 @@ export default function Dashboard({
 
   async function topup() {
     if (!Number.isFinite(amount) || amount <= 0) {
+      setNotice(null);
       setActionError("Nominal top up harus lebih dari Rp0.");
       return;
     }
     setTopping(true);
     setActionError(null);
+    setNotice(null);
     try {
       const { balanceIdr, contributedIdr } = await api.post<{
         balanceIdr: number;
@@ -388,7 +386,7 @@ export default function Dashboard({
         <p className="greeting hero-greeting">Halo {displayName}</p>
         <p className="hero-label">{label.equity}</p>
         <div className="hero-main">
-          <p className="hero-balance">{rp(data.user.balanceIdr)}</p>
+          <p className={`hero-balance ${balanceToneClass(data.user.balanceIdr)}`}>{rp(data.user.balanceIdr)}</p>
           <div className={`hero-profit ${data.profitTodayIdr >= 0 ? "pos" : "neg"}`}>
             <strong>
               {data.profitTodayIdr >= 0 ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />} {rpSigned(data.profitTodayIdr)} ({pct(data.profitTodayPct)})
@@ -441,13 +439,19 @@ export default function Dashboard({
         {isLive ? <LiveBalanceLocked /> : <TestnetBalanceSection open={testnetOpen} accountKey={displayName} />}
       </section>
 
-      {notice && <p className="notice ok" role="status">{notice}</p>}
-      {actionError && <p className="notice err" role="alert">{actionError}</p>}
+      <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
+      <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
 
       <section className="kpi-grid" aria-label="Ringkasan performa">
         <article className="card kpi-card">
-<TrendUpIcon className="kpi-icon kpi-icon-profit" />
-          <p className="kpi-label">Total Profit</p>
+{data.totalProfitIdr > 0 ? (
+            <TrendUpIcon className="kpi-icon kpi-icon-profit" />
+          ) : data.totalProfitIdr < 0 ? (
+            <TrendDownIcon className="kpi-icon kpi-icon-loss" />
+          ) : (
+            <SwapIcon className="kpi-icon kpi-icon-neutral" />
+          )}
+          <p className="kpi-label">Total Profit/Loss</p>
           <p className={`kpi-value ${data.totalProfitIdr > 0 ? "pos" : data.totalProfitIdr < 0 ? "neg" : "balance-zero"}`}>
             {rpSigned(data.totalProfitIdr)}
           </p>

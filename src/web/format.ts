@@ -33,6 +33,11 @@ export function num(value: number): string {
   return value.toLocaleString("id-ID");
 }
 
+/** Warna angka saldo: hijau bila plus, merah bila minus, netral bila nol. */
+export function balanceToneClass(value: number): string {
+  return value > 0 ? "pos" : value < 0 ? "neg" : "balance-zero";
+}
+
 /** Jumlah aset kripto (bukan Rupiah): sampai 8 angka desimal. */
 export function assetAmount(value: number): string {
   return value.toLocaleString("id-ID", { maximumFractionDigits: 8 });

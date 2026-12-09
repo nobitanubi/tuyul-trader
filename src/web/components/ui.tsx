@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot } from "../types";
-import { pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
-import { PauseIcon, PlayIcon, RobotIcon, SlidersIcon, StopIcon, SwapIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
+import { balanceToneClass, pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
+import { CheckIcon, CloseIcon, PauseIcon, PlayIcon, RobotIcon, ShieldIcon, SlidersIcon, StopIcon, SwapIcon, TargetIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
 import { useTradeMode } from "./trade-mode";
 
 export { RobotIcon };
@@ -96,6 +96,60 @@ export function ErrorBox({
       <p>{message}</p>
       <button type="button" className="btn btn-primary" onClick={onRetry}>
         Coba lagi
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Notifikasi aksi (sukses/error) sebagai overlay melayang:
+ * fixed di atas navigasi bawah, tidak menggeser layout halaman,
+ * hilang otomatis setelah 3 detik (animasi keluar 0,3 detik).
+ */
+export function Toast({
+  message,
+  tone,
+  onDismiss,
+}: {
+  message: string | null;
+  tone: "ok" | "err";
+  onDismiss: () => void;
+}) {
+  const [leaving, setLeaving] = useState(false);
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+
+  useEffect(() => {
+    if (!message) return;
+    setLeaving(false);
+    const hide = window.setTimeout(() => setLeaving(true), 3_000);
+    const done = window.setTimeout(() => dismissRef.current(), 3_300);
+    return () => {
+      window.clearTimeout(hide);
+      window.clearTimeout(done);
+    };
+  }, [message]);
+
+  if (!message) return null;
+  return (
+    <div
+      className={`toast toast-${tone}${leaving ? " toast-leaving" : ""}`}
+      role={tone === "err" ? "alert" : "status"}
+      aria-live={tone === "err" ? "assertive" : "polite"}
+    >
+      {tone === "ok" ? (
+        <CheckIcon className="toast-icon" />
+      ) : (
+        <WarningIcon className="toast-icon" />
+      )}
+      <span className="toast-text">{message}</span>
+      <button
+        type="button"
+        className="toast-close"
+        aria-label="Tutup notifikasi"
+        onClick={onDismiss}
+      >
+        <CloseIcon />
       </button>
     </div>
   );
@@ -532,7 +586,7 @@ export function BotCard({
         <dl className="kv-grid kv-grid-4">
           <div className="kv">
             <dt>Saldo Realtime{stale ? " (basi)" : ""}</dt>
-            <dd>
+            <dd className={balanceToneClass(bot.balanceRealtimeIdr ?? bot.capitalIdr + bot.pnlIdr)}>
               {rp(bot.balanceRealtimeIdr ?? bot.capitalIdr + bot.pnlIdr)}
               <span className="kv-sub kv-sub-muted">Modal {rp(bot.capitalIdr)}</span>
             </dd>
@@ -564,6 +618,18 @@ export function BotCard({
           <span>Momentum {bot.marketIndicators.momentumPct >= 0 ? "+" : ""}{bot.marketIndicators.momentumPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
           <span>Vol {bot.marketIndicators.volatilityPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
           {!simple && <span>SMA5/20 {bot.marketIndicators.smaFast.toLocaleString("id-ID", { maximumFractionDigits: 2 })}/{bot.marketIndicators.smaSlow.toLocaleString("id-ID", { maximumFractionDigits: 2 })}</span>}
+        </p>
+      )}
+      {!simple && bot.assetProfile && (
+        <p className="bot-indicators bot-profile" aria-label="Profil aset dan target bot">
+          <span><TargetIcon className="inline-icon" /> Aset {bot.assetProfile.label}</span>
+          <span>TP +{bot.assetProfile.takeProfitPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+          <span>SL -{bot.assetProfile.stopLossPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+          {bot.trailing?.active ? (
+            <span className="pos"><ShieldIcon className="inline-icon" /> Trailing kunci ≥ +{(bot.trailing.lockPct ?? 0).toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+          ) : (
+            <span className="muted"><ShieldIcon className="inline-icon" /> Trailing aktif ≥ +{bot.assetProfile.trailingArmPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+          )}
         </p>
       )}
       {children}

@@ -201,7 +201,7 @@ Batasan deploy yang jujur:
 
 - Cron Vercel Hobby terbatas (jadwal di `vercel.json` harian
   `0 0 * * *` UTC). Di luar itu bot paper bergerak saat dashboard
-  dibuka (tick ter-throttle default 5 detik) — bukan bot 24 jam
+  dibuka (tick ter-throttle default 2 detik) — bukan bot 24 jam
   realtime. Untuk 24 jam sungguhan perlu VPS/worker terpisah.
 - Binance testnet bisa ter-geo-block dari region server Vercel
   tertentu; harga lalu tidak tersedia (engine tidak trading) dan
