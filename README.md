@@ -138,7 +138,11 @@ Aturan keamanan:
   7 detik (berhenti saat tab tidak terlihat): status + harga pasar
   realtime Binance Testnet tiap bot dan umpan keputusan/aksi engine
   terakhir (beli/jual/tahan, harga yang dipakai, alasan, waktu) dari
-  log server akun yang login.
+  log server akun yang login. Selain itu tiap kartu bot (halaman Bot
+  dan Dashboard) punya grafik aksi bot itu sendiri: deret harga
+  testnet nyata dari audit keputusan bot tersebut + harga kini,
+  penanda beli/jual/tahan-analisa/pause/stop darurat, dan daftar aksi
+  terakhir bot itu saja, polling 7 detik.
 
 Variabel env lengkap ada di `.env.example`.
 
@@ -218,7 +222,13 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
   belum teruji live sampai key testnet diisi (Pengaturan/`.env`) dan
   jaringan mengizinkan — dari VM pengembangan, testnet.binance.vision
   ter-geo-block sehingga tes koneksi melaporkan gagal apa adanya.
-- Konversi USD→IDR memakai kurs asumsi `USD_IDR_RATE`, bukan kurs live.
+- Konversi USD→IDR memakai kurs Frankfurter (referensi ECB harian,
+  cache 15 menit); `USD_IDR_RATE` hanya override eksplisit operator.
+  Kurs gagal diambil = tick dilewati, tanpa kurs karangan. Angka
+  uang tampil persis (tanpa pembulatan ringkas jt/rb) supaya modal
+  kartu/detail/form selalu sama; ekuitas paper = modal disetor +
+  profit terealisasi + belum terealisasi posisi terbuka pada harga
+  testnet kini.
 - Strategi scalping/DCA/grid versi sederhana untuk paper/testnet; bukan
   saran keuangan dan belum tentu profit.
 - Lokal: worker dan API berbagi file SQLite yang sama. Deploy: snapshot

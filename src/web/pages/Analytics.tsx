@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { AnalyticsData, Period } from "../types";
-import { num, pct, pctPlain, rpCompactSigned } from "../format";
+import { num, pct, pctPlain, rpSigned } from "../format";
 import { ErrorBox, LineChart, Loading, useLoad } from "../components/ui";
 
 const PERIODS: { key: Period; label: string }[] = [
@@ -89,7 +89,7 @@ export default function Analytics() {
             </div>
             <p className="muted">Total Profit</p>
             <p className={`profit-big ${data.totalProfitIdr >= 0 ? "pos" : "neg"}`}>
-              {rpCompactSigned(data.totalProfitIdr)}
+              {rpSigned(data.totalProfitIdr)}
             </p>
             <LineChart series={data.series} height={170} />
           </section>
@@ -123,10 +123,12 @@ export default function Analytics() {
                 <div>
                   <span className="muted small">Profit Factor</span>
                   <strong>
-                    {data.profitFactor.toLocaleString("id-ID", {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
+                    {data.profitFactor === null
+                      ? "—"
+                      : data.profitFactor.toLocaleString("id-ID", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
                   </strong>
                 </div>
               </div>
@@ -149,7 +151,7 @@ export default function Analytics() {
                       />
                     </div>
                     <strong className={p.profitIdr >= 0 ? "pos" : "neg"}>
-                      {rpCompactSigned(p.profitIdr)}
+                      {rpSigned(p.profitIdr)}
                     </strong>
                   </li>
                 ))}
@@ -170,7 +172,7 @@ export default function Analytics() {
                         style={{ background: ALLOC_COLORS[i % ALLOC_COLORS.length] }}
                         aria-hidden
                       />
-                      {a.pair.split("/")[0]} {pctPlain(a.pct, 0)}
+                      {a.pair.split("/")[0]} {pctPlain(a.pct, 1)}
                     </li>
                   ))}
                 </ul>

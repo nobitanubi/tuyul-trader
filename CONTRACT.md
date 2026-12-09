@@ -60,10 +60,11 @@ CredentialStatus = {configured:boolean,source:'settings'|'env'|null,environment:
 - POST /api/topup {amountIdr} -> {balanceIdr}
 - POST /api/kill-switch {enabled:boolean} -> {killSwitch:boolean}
 - GET /api/market/:symbol -> {symbol,price:number|null,source:"binance-testnet"|"unavailable",ts} (realtime saja, tanpa mock)
+- GET /api/bots/:id/activity-chart -> {ts,bot,currentPrice:number|null,priceSource,points:[{ts,price,action,label}],events:[BotActivityEvent]} grafik aksi bot itu saja (deret harga dari audit keputusan bot itu + harga kini testnet; bot akun lain 404). Web: grafik di tiap kartu bot (Bot+Dashboard) polling 7 dtk, penanda beli/jual/tahan/pause/stop darurat + daftar aksi terakhir bot itu; panel global Pantau Aksi Bot tetap ada.
 - GET /api/bot-activity -> {ts,bots:[{id,pair,strategy,status,emergencyStopped,price:number|null,priceSource:"binance-testnet"|"unavailable",lastAction,lastActionAt}],events:[{id,botId,pair,action,label,detail,price:number|null,createdAt}]} pantau aksi bot realtime akun sesi (status+harga realtime tiap bot, umpan audit/decision log terakhir maks 50; aksi bot akun lain tidak terlihat). Engine menulis audit bot.decision terstruktur {botId,pair,action:buy|sell|hold|price_unavailable|risk_rejected,price,reason} tiap tick bot. Panel web di halaman Bot polling 7 dtk, berhenti saat tab tidak terlihat. Kartu bot: tepat 3 tombol sejajar (Atur & Detail satu blok gabungan pengaturan+detail, Pause/Lanjut atau Aktifkan lagi, Stop Darurat); tanpa font bold di web.
 Error: {error:string} + status 4xx. Validasi input wajib.
 
-Bot = {id,pair,strategy,capitalIdr,risk,status:"aktif"|"jeda",emergencyStopped:boolean,pnlPct,pnlIdr,winRate} (winRate dari transaksi tertutup bot itu; 0 bila belum ada)
+Bot = {id,pair,strategy,capitalIdr,risk,status:"aktif"|"jeda",emergencyStopped:boolean,pnlPct,pnlIdr,winRate,pnlRealtime} (modal persis capitalIdr tersimpan di semua tampilan tanpa pembulatan ringkas; pnlIdr = terealisasi transaksi tertutup bot itu + belum terealisasi posisi terbuka pada harga testnet kini, pnlPct basis capitalIdr terkini; winRate dari transaksi tertutup bot itu; 0 bila belum ada)
 Tx = {id,pair,side:"BUY"|"SELL"|"STOP_LOSS",amountIdr,priceIdr,createdAt}
 Activity = {id,text,detail,amountIdr|null,createdAt}
 
@@ -110,3 +111,13 @@ Deploy: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, TUYUL_MASTER_KEY (wajib),
 TUYUL_CRON_SECRET + CRON_SECRET (nilai sama), TUYUL_TICK_MIN_INTERVAL_MS.
 Binance: BINANCE_TESTNET_API_KEY, BINANCE_TESTNET_API_SECRET,
 BINANCE_TESTNET_BASE_URL (default testnet, guard), USD_IDR_RATE.
+
+Audit angka realtime: ekuitas paper (dashboard/profil) = modal disetor
+(balance_idr awal+topup) + profit terealisasi + belum terealisasi posisi
+terbuka harga testnet kini; persen profit/drawdown basis modal disetor
+(drawdown basis ekuitas puncak); totalTrades = transaksi tertutup;
+profitFactor null bila tanpa loss; alokasi modal persen 1 desimal total
+tepat 100,0; bot aktif mengecualikan jeda/stop darurat; kurs USD/IDR
+Frankfurter cache 15 mnt (USD_IDR_RATE hanya override eksplisit), gagal
+= tick dilewati. Batas risiko profil dipakai engine: maxRiskPct membatasi
+nilai buy per transaksi (% modal bot), maxDrawdownPct menggantikan preset.

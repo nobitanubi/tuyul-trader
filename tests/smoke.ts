@@ -267,6 +267,14 @@ async function main(): Promise<void> {
       return 'pause/stop terkunci/aktifkan lagi jalan';
     });
 
+    await check('GET /api/bots/:id/activity-chart (grafik per bot)', async () => {
+      expect(createdBotId !== null, 'bot smoke belum tercipta');
+      const { status, body } = await api(`/api/bots/${createdBotId}/activity-chart`);
+      expect(status === 200 && Array.isArray(body.points) && Array.isArray(body.events), `status ${status}`);
+      expect(body.events.every((e: any) => e.botId === createdBotId), 'event harus milik bot ini saja');
+      return `titik=${body.points.length} event=${body.events.length}`;
+    });
+
     await check('DELETE /api/bots/:id', async () => {
       expect(createdBotId !== null, 'bot smoke belum tercipta');
       const { status, body } = await api(`/api/bots/${createdBotId}`, { method: 'DELETE' });

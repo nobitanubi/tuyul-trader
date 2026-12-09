@@ -14,6 +14,7 @@ export interface Bot {
   pnlPct: number;
   pnlIdr: number;
   winRate: number;
+  pnlRealtime?: boolean;
 }
 
 export interface Activity {
@@ -87,7 +88,7 @@ export interface AnalyticsData {
   winRate: number;
   totalTrades: number;
   maxDrawdownPct: number;
-  profitFactor: number;
+  profitFactor: number | null;
   profitByPair: { pair: string; profitIdr: number }[];
   allocation: { pair: string; pct: number }[];
 }
@@ -148,5 +149,14 @@ export interface BotActivityData {
     lastAction: string | null;
     lastActionAt: string | null;
   }[];
+  events: BotActivityEvent[];
+}
+
+export interface BotActionChartData {
+  ts: string;
+  bot: Bot;
+  currentPrice: number | null;
+  priceSource: "binance-testnet" | "unavailable";
+  points: { ts: string; price: number; action: string; label: string }[];
   events: BotActivityEvent[];
 }

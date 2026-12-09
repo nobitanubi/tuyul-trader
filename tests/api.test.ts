@@ -341,9 +341,10 @@ describe('API Tuyul Trader', () => {
       const { status, body } = await api(`/api/analytics?period=${period}`);
       assert.equal(status, 200, `period ${period}: ${JSON.stringify(body)}`);
       assert.equal(body.period, period);
-      for (const field of ['totalProfitIdr', 'totalProfitPct', 'winRate', 'totalTrades', 'maxDrawdownPct', 'profitFactor']) {
+      for (const field of ['totalProfitIdr', 'totalProfitPct', 'winRate', 'totalTrades', 'maxDrawdownPct']) {
         assertNumber(body[field], `analytics.${field}`);
       }
+      assert.ok(body.profitFactor === null || typeof body.profitFactor === 'number', 'profitFactor number|null');
       assert.ok(Array.isArray(body.series), 'series harus array');
       for (const point of body.series) {
         assert.equal(typeof point.label, 'string');

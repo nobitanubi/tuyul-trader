@@ -20,6 +20,7 @@ import {
 import {
   getPrice,
   getTestnetAccountBalances,
+  getUsdIdrRate,
   testTestnetConnection,
 } from '../shared/binance.js';
 import {
@@ -410,7 +411,7 @@ const toBot = (r: BotRow): Bot => ({
   risk: r.risk,
   status: r.status,
   emergencyStopped: Boolean(r.emergency_stopped),
-  pnlPct: round2(r.pnl_pct),
+  pnlPct: r.capital_idr > 0 ? round2((r.pnl_idr / r.capital_idr) * 100) : 0,
   pnlIdr: r.pnl_idr,
   winRate: round1(r.win_rate),
 });
@@ -432,6 +433,86 @@ function getBotRow(id: number, userId: number): BotRow {
     .get(id, userId) as BotRow | undefined;
   if (!row) throw new HttpError(404, 'Bot tidak ditemukan');
   return row;
+}
+
+/**
+ * Bot dengan P&L realtime: terealisasi dari transaksi tertutup bot itu
+ * + belum terealisasi posisi terbuka pada harga Binance Testnet saat
+ * ini (x kurs USD/IDR terkini). Bila harga/kurs tidak tersedia dan ada
+ * posisi terbuka, pnlRealtime=false dan P&L hanya yang terealisasi —
+ * tidak memakai angka basi tanpa label.
+ */
+async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boolean })[]> {
+  const bots = listBots(userId);
+  if (bots.length === 0) return bots.map((b) => ({ ...b, pnlRealtime: true }));
+  const realized = new Map<number, number>(
+    (db.prepare(
+      `SELECT bot_id, COALESCE(SUM(amount_idr),0) AS total FROM transactions
+       WHERE user_id = ? AND bot_id IS NOT NULL AND side IN ('SELL','STOP_LOSS') GROUP BY bot_id`,
+    ).all(userId) as { bot_id: number; total: number }[]).map((r) => [r.bot_id, r.total]),
+  );
+  const positions = db.prepare(
+    `SELECT p.bot_id, p.quantity, p.entry_price FROM positions p
+     JOIN bots b ON b.id = p.bot_id
+     WHERE b.user_id = ? AND p.status = 'open' AND p.quantity > 0`,
+  ).all(userId) as { bot_id: number; quantity: number; entry_price: number }[];
+  const posByBot = new Map(positions.map((r) => [r.bot_id, r]));
+  const pairs = [...new Set(bots.filter((b) => posByBot.has(b.id)).map((b) => b.pair))];
+  const prices = new Map(await Promise.all(pairs.map(async (pair) => [pair, await getPrice(pair)] as const)));
+  const fx = pairs.length ? await getUsdIdrRate() : null;
+  return bots.map((bot) => {
+    const realizedIdr = realized.get(bot.id) ?? 0;
+    const pos = posByBot.get(bot.id);
+    let pnlIdr = realizedIdr;
+    let pnlRealtime = true;
+    if (pos) {
+      const price = prices.get(bot.pair)?.price ?? null;
+      if (price !== null && fx) {
+        pnlIdr = realizedIdr + (price * fx.rate - pos.entry_price) * pos.quantity;
+      } else {
+        pnlRealtime = false;
+      }
+    }
+    const rounded = Math.round(pnlIdr);
+    return {
+      ...bot,
+      pnlIdr: rounded,
+      pnlPct: bot.capitalIdr > 0 ? round2((rounded / bot.capitalIdr) * 100) : 0,
+      pnlRealtime,
+    };
+  });
+}
+
+async function realtimeBot(userId: number, botId: number) {
+  const bots = await realtimeBots(userId);
+  const bot = bots.find((b) => b.id === botId);
+  if (!bot) throw new HttpError(404, 'Bot tidak ditemukan');
+  return bot;
+}
+
+/**
+ * Ekuitas paper realtime = modal disetor (balance_idr: awal + top up)
+ * + profit terealisasi semua transaksi tertutup + belum terealisasi
+ * posisi terbuka pada harga testnet kini. ts = waktu hitung.
+ */
+async function paperEquity(userId: number): Promise<{
+  balanceIdr: number; contributedIdr: number; realizedIdr: number;
+  unrealizedIdr: number; pnlRealtime: boolean; ts: string;
+}> {
+  const user = getUser(userId);
+  const bots = await realtimeBots(userId);
+  const txs = allTransactions(userId);
+  const realizedIdr = txs.filter((t) => isClosed(t.side)).reduce((sum, t) => sum + t.amount_idr, 0);
+  const botPnl = bots.reduce((sum, b) => sum + b.pnlIdr, 0);
+  const unrealizedIdr = botPnl - realizedIdr;
+  return {
+    balanceIdr: user.balance_idr + realizedIdr + unrealizedIdr,
+    contributedIdr: user.balance_idr,
+    realizedIdr,
+    unrealizedIdr,
+    pnlRealtime: bots.every((b) => b.pnlRealtime),
+    ts: nowIso(),
+  };
 }
 
 interface TxRow {
@@ -513,21 +594,28 @@ function stats(txs: TxRow[], balanceIdr: number) {
   let cumulative = 0;
   let peak = 0;
   let maxDd = 0;
+  let maxDdBasis = balanceIdr;
   for (const t of [...closed].reverse()) {
     cumulative += t.amount_idr;
     peak = Math.max(peak, cumulative);
-    maxDd = Math.max(maxDd, peak - cumulative);
+    if (peak - cumulative > maxDd) {
+      maxDd = peak - cumulative;
+      // Basis persen = ekuitas pada puncak sebelum drawdown
+      // (modal disetor + profit kumulatif puncak), bukan saldo kini.
+      maxDdBasis = balanceIdr + peak;
+    }
   }
 
   return {
     totalProfitIdr,
     totalProfitPct: balanceIdr > 0 ? round2((totalProfitIdr / balanceIdr) * 100) : 0,
     winRate: closed.length ? round1((wins.length / closed.length) * 100) : 0,
-    totalTrades: txs.length,
+    totalTrades: closed.length,
     profitCount: wins.length,
     lossCount: losses.length,
-    maxDrawdownPct: balanceIdr > 0 ? round2((maxDd / balanceIdr) * 100) : 0,
-    profitFactor: grossLoss > 0 ? round2(grossProfit / grossLoss) : grossProfit > 0 ? grossProfit : 0,
+    maxDrawdownPct: maxDdBasis > 0 ? round2((maxDd / maxDdBasis) * 100) : 0,
+    // Tanpa loss, profit factor tak terdefinisi (bukan angka karangan).
+    profitFactor: grossLoss > 0 ? round2(grossProfit / grossLoss) : null,
   };
 }
 
@@ -573,6 +661,48 @@ async function getMarketPrice(rawSymbol: string) {
   if (!/^[A-Z0-9]{2,20}$/.test(symbol)) throw bad('symbol tidak valid, contoh "BTCUSDT"');
   return getPrice(symbol);
 }
+
+const ACTIVITY_LABELS: Record<string, string> = {
+  hold: 'Tahan/Analisa', buy: 'Beli', sell: 'Jual',
+  price_unavailable: 'Harga tidak tersedia', risk_rejected: 'Ditolak risk manager',
+  'engine.tick': 'Tick engine', kill_switch: 'Stop darurat global',
+  'bot.create': 'Bot dibuat', 'bot.update': 'Pengaturan bot diubah',
+  'bot.delete': 'Bot dihapus', 'bot.toggle': 'Status bot diubah',
+  'bot.pause': 'Bot dijeda (Pause)', 'bot.resume': 'Bot dilanjutkan',
+  'bot.emergency_stop': 'Stop darurat bot', 'bot.reactivate': 'Bot diaktifkan lagi',
+  'bot.action_rejected_locked': 'Aksi ditolak (bot terkunci)',
+  testnet_order_failed: 'Order testnet gagal', engine_error: 'Error engine',
+};
+interface AuditRow { id: number; action: string; detail: string; created_at: string }
+function parseAuditEvent(row: AuditRow, botById: Map<number, Bot>) {
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const value = JSON.parse(row.detail) as unknown;
+    if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+  } catch { parsed = null; }
+  const action = row.action === 'bot.decision' && typeof parsed?.action === 'string' ? parsed.action : row.action;
+  const botId = typeof parsed?.botId === 'number' ? parsed.botId : typeof parsed?.id === 'number' ? parsed.id : null;
+  const pair = typeof parsed?.pair === 'string' ? parsed.pair : botId !== null ? (botById.get(botId)?.pair ?? null) : null;
+  let detail = row.detail;
+  if (parsed) {
+    if (typeof parsed.reason === 'string') detail = parsed.reason;
+    else if (row.action === 'engine.tick') detail = `Bot dicek ${Number(parsed.botsChecked ?? 0)}, order ${Number(parsed.orders ?? 0)}, tahan ${Number(parsed.holds ?? 0)}, ditolak ${Number(parsed.rejected ?? 0)}`;
+    else if (typeof parsed.status === 'string') detail = `Status: ${parsed.status}`;
+    else if (pair) detail = pair;
+  }
+  return {
+    id: row.id, botId, pair, action,
+    label: ACTIVITY_LABELS[action] ?? action,
+    detail,
+    price: typeof parsed?.price === 'number' ? parsed.price : null,
+    createdAt: row.created_at,
+  };
+}
+const ACTIVITY_ACTIONS = `'bot.decision', 'buy', 'sell', 'price_unavailable',
+  'risk_rejected', 'testnet_order_failed', 'engine_error',
+  'engine.tick', 'kill_switch', 'bot.create', 'bot.update',
+  'bot.delete', 'bot.toggle', 'bot.pause', 'bot.resume',
+  'bot.emergency_stop', 'bot.reactivate', 'bot.action_rejected_locked'`;
 
 // ---------------------------------------------------------------------- http
 
@@ -839,7 +969,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const txs = allTransactions(account.id);
     const s = stats(txs, user.balance_idr);
     const profitTodayIdr = profitOn(txs, localDateKey(new Date()));
-    const bots = listBots(account.id);
+    const bots = await realtimeBots(account.id);
+    const equity = await paperEquity(account.id);
     const botStrategy = new Map(
       (
         db
@@ -867,14 +998,21 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       createdAt: t.created_at,
     }));
     return sendJson(res, 200, {
-      user: { name: user.name, username: user.username ?? account.username, balanceIdr: user.balance_idr },
+      user: { name: user.name, username: user.username ?? account.username, balanceIdr: equity.balanceIdr },
+      contributedIdr: equity.contributedIdr,
+      unrealizedIdr: equity.unrealizedIdr,
+      pnlRealtime: equity.pnlRealtime,
+      balanceTs: equity.ts,
       profitTodayIdr,
-      profitTodayPct: user.balance_idr > 0 ? round2((profitTodayIdr / user.balance_idr) * 100) : 0,
-      totalProfitIdr: s.totalProfitIdr,
-      totalProfitPct: s.totalProfitPct,
+      // Basis persen = modal disetor (awal + top up), bukan ekuitas kini.
+      profitTodayPct: equity.contributedIdr > 0 ? round2((profitTodayIdr / equity.contributedIdr) * 100) : 0,
+      // Total profit = ekuitas kini - modal disetor (terealisasi +
+      // belum terealisasi posisi terbuka pada harga testnet kini).
+      totalProfitIdr: equity.balanceIdr - equity.contributedIdr,
+      totalProfitPct: equity.contributedIdr > 0 ? round2(((equity.balanceIdr - equity.contributedIdr) / equity.contributedIdr) * 100) : 0,
       winRate: s.winRate,
       totalTrades: s.totalTrades,
-      activeBots: bots.filter((b) => b.status === 'aktif').length,
+      activeBots: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped).length,
       performance: profitSeries(txs, 7, 1, (start) => DAY_LABELS[start.getDay()]),
       bots,
       activity,
@@ -912,12 +1050,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   // GET /api/bots
   if (method === 'GET' && path === '/api/bots') {
-    const bots = listBots(account.id);
+    const bots = await realtimeBots(account.id);
     return sendJson(res, 200, {
       bots,
       summary: {
         total: bots.length,
-        active: bots.filter((b) => b.status === 'aktif').length,
+        active: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped).length,
         totalPnlIdr: bots.reduce((sum, b) => sum + b.pnlIdr, 0),
       },
     });
@@ -937,7 +1075,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
          VALUES (?, ?, ?, ?, ?, 'aktif', ?, ?)`,
       )
       .run(user.id, pair, strategy, capitalIdr, risk, nowIso(), nowIso());
-    const bot = toBot(getBotRow(Number(inserted.lastInsertRowid), account.id));
+    const bot = await realtimeBot(account.id, Number(inserted.lastInsertRowid));
     audit('bot.create', bot, account.id);
     return sendJson(res, 201, { bot });
   }
@@ -982,7 +1120,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         db.prepare('UPDATE bots SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(status, nowIso(), id, account.id);
         audit(action === 'toggle' ? 'bot.toggle' : `bot.${action}`, { id, pair: row.pair, status }, account.id);
       }
-      const bot = toBot(getBotRow(id, account.id));
+      const bot = await realtimeBot(account.id, id);
       return sendJson(res, 200, { bot });
     }
 
@@ -1009,7 +1147,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       updates.push('updated_at = ?');
       values.push(nowIso(), id, account.id);
       db.prepare(`UPDATE bots SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`).run(...values);
-      const bot = toBot(getBotRow(id, account.id));
+      const bot = await realtimeBot(account.id, id);
       audit('bot.update', bot, account.id);
       return sendJson(res, 200, { bot });
     }
@@ -1036,14 +1174,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const rows = db
       .prepare(
         `SELECT id, action, detail, created_at FROM audit_log
-         WHERE user_id = ? AND action IN (
-           'bot.decision', 'buy', 'sell', 'price_unavailable',
-           'risk_rejected', 'testnet_order_failed', 'engine_error',
-           'engine.tick', 'kill_switch', 'bot.create', 'bot.update',
-           'bot.delete', 'bot.toggle', 'bot.pause', 'bot.resume',
-           'bot.emergency_stop', 'bot.reactivate',
-           'bot.action_rejected_locked'
-         )
+         WHERE user_id = ? AND action IN (${ACTIVITY_ACTIONS})
          ORDER BY created_at DESC, id DESC LIMIT 50`,
       )
       .all(account.id) as unknown as {
@@ -1053,74 +1184,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       created_at: string;
     }[];
     const botById = new Map(bots.map((b) => [Number(b.id), b]));
-    const labels: Record<string, string> = {
-      hold: 'Tahan',
-      buy: 'Beli',
-      sell: 'Jual',
-      price_unavailable: 'Harga tidak tersedia',
-      risk_rejected: 'Ditolak risk manager',
-      'engine.tick': 'Tick engine',
-      kill_switch: 'Stop darurat global',
-      'bot.create': 'Bot dibuat',
-      'bot.update': 'Pengaturan bot diubah',
-      'bot.delete': 'Bot dihapus',
-      'bot.toggle': 'Status bot diubah',
-      'bot.pause': 'Bot dijeda',
-      'bot.resume': 'Bot dilanjutkan',
-      'bot.emergency_stop': 'Stop darurat bot',
-      'bot.reactivate': 'Bot diaktifkan lagi',
-      'bot.action_rejected_locked': 'Aksi ditolak (bot terkunci)',
-      testnet_order_failed: 'Order testnet gagal',
-      engine_error: 'Error engine',
-    };
-    const events = rows.map((row) => {
-      let parsed: Record<string, unknown> | null = null;
-      try {
-        const value = JSON.parse(row.detail) as unknown;
-        if (value && typeof value === 'object' && !Array.isArray(value)) {
-          parsed = value as Record<string, unknown>;
-        }
-      } catch {
-        parsed = null;
-      }
-      const decisionAction =
-        row.action === 'bot.decision' && typeof parsed?.action === 'string'
-          ? parsed.action
-          : row.action;
-      const botId =
-        typeof parsed?.botId === 'number'
-          ? parsed.botId
-          : typeof parsed?.id === 'number'
-            ? parsed.id
-            : null;
-      const pair =
-        typeof parsed?.pair === 'string'
-          ? parsed.pair
-          : botId !== null
-            ? (botById.get(botId)?.pair ?? null)
-            : null;
-      let detail = row.detail;
-      if (parsed) {
-        if (typeof parsed.reason === 'string') detail = parsed.reason;
-        else if (row.action === 'engine.tick') {
-          detail = `Bot dicek ${Number(parsed.botsChecked ?? 0)}, order ${Number(parsed.orders ?? 0)}, tahan ${Number(parsed.holds ?? 0)}, ditolak ${Number(parsed.rejected ?? 0)}`;
-        } else if (typeof parsed.status === 'string') {
-          detail = `Status: ${parsed.status}`;
-        } else if (pair) {
-          detail = pair;
-        }
-      }
-      return {
-        id: row.id,
-        botId,
-        pair,
-        action: decisionAction,
-        label: labels[decisionAction] ?? decisionAction,
-        detail,
-        price: typeof parsed?.price === 'number' ? parsed.price : null,
-        createdAt: row.created_at,
-      };
-    });
+    const events = rows.map((row) => parseAuditEvent(row, botById));
     return sendJson(res, 200, {
       ts: nowIso(),
       bots: bots.map((bot) => {
@@ -1139,6 +1203,38 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         };
       }),
       events,
+    });
+  }
+
+  // GET /api/bots/:id/activity-chart — grafik aksi bot ini saja:
+  // deret harga dari audit keputusan bot itu (harga testnet nyata saat
+  // tick) + harga kini, penanda beli/jual/tahan/pause/stop darurat,
+  // dan daftar aksi terakhir bot itu. Bot akun lain = 404.
+  const chartMatch = path.match(/^\/api\/bots\/(\d+)\/activity-chart$/);
+  if (method === 'GET' && chartMatch) {
+    const botId = Number(chartMatch[1]);
+    const bot = await realtimeBot(account.id, botId); // 404 isolasi akun
+    const rows = db.prepare(
+      `SELECT id, action, detail, created_at FROM audit_log
+       WHERE user_id = ? AND action IN (${ACTIVITY_ACTIONS})
+       ORDER BY created_at DESC, id DESC LIMIT 500`,
+    ).all(account.id) as unknown as AuditRow[];
+    const botById = new Map([[bot.id, bot as Bot]]);
+    const events = rows.map((row) => parseAuditEvent(row, botById))
+      .filter((e) => e.botId === botId);
+    const points = events
+      .filter((e) => e.price !== null)
+      .slice(0, 100)
+      .reverse()
+      .map((e) => ({ ts: e.createdAt, price: e.price as number, action: e.action, label: e.label }));
+    const current = await getPrice(bot.pair);
+    return sendJson(res, 200, {
+      ts: nowIso(),
+      bot,
+      currentPrice: current.price,
+      priceSource: current.source,
+      points,
+      events: events.slice(0, 20),
     });
   }
 
@@ -1173,12 +1269,20 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const totalCapital = bots.reduce((sum, b) => sum + b.capitalIdr, 0);
     const capitalByPair = new Map<string, number>();
     for (const b of bots) capitalByPair.set(b.pair, (capitalByPair.get(b.pair) ?? 0) + b.capitalIdr);
-    const allocation =
-      totalCapital > 0
-        ? [...capitalByPair.entries()]
-            .map(([pair, capital]) => ({ pair, pct: round1((capital / totalCapital) * 100) }))
-            .sort((a, b) => b.pct - a.pct)
-        : [];
+    // Persen alokasi 1 desimal dengan sisa terbesar: total tepat 100,0.
+    const allocation = (() => {
+      if (totalCapital <= 0) return [];
+      const raw = [...capitalByPair.entries()].map(([pair, capital]) => ({
+        pair, exact: (capital / totalCapital) * 1000, // per-mille
+      }));
+      const floored = raw.map((r) => ({ pair: r.pair, tenths: Math.floor(r.exact), rem: r.exact - Math.floor(r.exact) }));
+      let left = 1000 - floored.reduce((sum, r) => sum + r.tenths, 0);
+      for (const r of [...floored].sort((a, b) => b.rem - a.rem)) {
+        if (left <= 0) break;
+        r.tenths += 1; left -= 1;
+      }
+      return floored.map((r) => ({ pair: r.pair, pct: r.tenths / 10 })).sort((a, b) => b.pct - a.pct);
+    })();
 
     return sendJson(res, 200, {
       period,
@@ -1197,12 +1301,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // GET /api/profile
   if (method === 'GET' && path === '/api/profile') {
     const user = getUser(account.id);
+    const equity = await paperEquity(account.id);
     const credentials = testnetCredentialStatus(db, account.id, allowEnvCredentials(account));
     return sendJson(res, 200, {
       name: user.name,
       username: user.username ?? account.username,
       tier: user.tier,
-      balanceIdr: user.balance_idr,
+      balanceIdr: equity.balanceIdr,
+      contributedIdr: equity.contributedIdr,
+      balanceTs: equity.ts,
       exchangeConnected: credentials.configured,
       exchangeCredentials: credentials,
       mode: mode(account),
@@ -1314,7 +1421,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const amountIdr = validAmountIdr(body.amountIdr, 'amountIdr');
     const user = getUser(account.id);
     db.prepare('UPDATE users SET balance_idr = balance_idr + ? WHERE id = ?').run(amountIdr, user.id);
-    const balanceIdr = getUser(account.id).balance_idr;
+    const balanceIdr = (await paperEquity(account.id)).balanceIdr;
     audit('topup', { amountIdr, balanceIdr }, account.id);
     return sendJson(res, 200, { balanceIdr });
   }
@@ -1379,7 +1486,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     '/api/exchange-credentials', '/api/exchange-credentials/test',
     '/api/auth/me', '/api/auth/login', '/api/auth/register', '/api/auth/logout',
     '/api/auth/change-password', '/api/cron/tick', '/api/engine/tick',
-    '/api/testnet-balance', '/api/bot-activity',
+    '/api/testnet-balance', '/api/bot-activity', '/api/bots/:id/activity-chart',
   ];
   if (knownPaths.includes(path) || botMatch || marketMatch) {
     throw new HttpError(405, `Method ${method} tidak diizinkan untuk ${path}`);

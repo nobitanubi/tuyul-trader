@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy } from "../types";
-import { num, pct, pctPlain, rp, rpCompactSigned, rpSigned, riskLabel, strategyLabel } from "../format";
+import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { BotCard, ErrorBox, Loading, RobotIcon, useLoad } from "../components/ui";
 import { BotMonitor } from "../components/BotMonitor";
+import { BotActionChart } from "../components/BotActionChart";
 
 const PAIRS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"];
 
@@ -30,16 +31,23 @@ export default function Bots() {
   const [editRisk, setEditRisk] = useState<Risk>("sedang");
   const [editStrategy, setEditStrategy] = useState<Strategy>("scalping");
 
-  function applyBots(bots: Bot[]) {
-    setData({
-      bots,
-      summary: {
-        total: bots.length,
-        active: bots.filter((b) => b.status === "aktif" && !b.emergencyStopped).length,
-        totalPnlIdr: bots.reduce((s, b) => s + b.pnlIdr, 0),
-      },
+  // Selalu dari state terakhir (functional) supaya angka kartu —
+  // termasuk modal — langsung sinkron dengan respons server terbaru.
+  function applyBots(next: Bot[] | ((prev: Bot[]) => Bot[])) {
+    setData((prev) => {
+      const bots = typeof next === "function" ? next(prev?.bots ?? []) : next;
+      return {
+        bots,
+        summary: {
+          total: bots.length,
+          active: bots.filter((b) => b.status === "aktif" && !b.emergencyStopped).length,
+          totalPnlIdr: bots.reduce((sum, b) => sum + b.pnlIdr, 0),
+        },
+      };
     });
   }
+  const replaceBot = (updated: Bot) =>
+    applyBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
 
   async function run(fn: () => Promise<void>) {
     setActionError(null);
@@ -56,7 +64,7 @@ export default function Bots() {
       setBusy(bot.id);
       try {
         const { bot: updated } = await api.post<{ bot: Bot }>(`/api/bots/${bot.id}/toggle`);
-        if (data) applyBots(data.bots.map((b) => (b.id === updated.id ? updated : b)));
+        replaceBot(updated);
         setNotice(
           updated.status === "aktif"
             ? `Bot ${updated.pair} diaktifkan.`
@@ -81,7 +89,7 @@ export default function Bots() {
         const { bot: updated } = await api.post<{ bot: Bot }>(
           `/api/bots/${bot.id}/${action}`,
         );
-        if (data) applyBots(data.bots.map((b) => (b.id === updated.id ? updated : b)));
+        replaceBot(updated);
         setNotice(
           action === "emergency-stop"
             ? `Bot ${updated.pair} kena stop darurat dan terkunci.`
@@ -104,8 +112,7 @@ export default function Bots() {
           capitalIdr: Math.round(capital),
           risk,
         });
-        if (data) applyBots([bot, ...data.bots]);
-        else await reload();
+        applyBots((prev) => [bot, ...prev]);
         setShowForm(false);
         setNotice(`Bot ${bot.pair} berhasil dibuat.`);
       } finally {
@@ -124,9 +131,13 @@ export default function Bots() {
           risk: editRisk,
           strategy: editStrategy,
         });
-        if (data) applyBots(data.bots.map((b) => (b.id === updated.id ? updated : b)));
-        setOpenPanel(null);
-        setNotice(`Pengaturan bot ${updated.pair} disimpan.`);
+        replaceBot(updated);
+        // Form + detail langsung memakai nilai tersimpan dari server
+        // (modal persis sama di kartu, detail, dan form).
+        setEditCapital(updated.capitalIdr);
+        setEditRisk(updated.risk);
+        setEditStrategy(updated.strategy);
+        setNotice(`Pengaturan bot ${updated.pair} disimpan. Modal ${rp(updated.capitalIdr)}.`);
       } finally {
         setBusy(null);
       }
@@ -138,7 +149,7 @@ export default function Bots() {
       setBusy(bot.id);
       try {
         await api.delete<{ ok: boolean }>(`/api/bots/${bot.id}`);
-        if (data) applyBots(data.bots.filter((b) => b.id !== bot.id));
+        applyBots((prev) => prev.filter((b) => b.id !== bot.id));
         setNotice(`Bot ${bot.pair} dihapus.`);
       } finally {
         setBusy(null);
@@ -181,7 +192,7 @@ export default function Bots() {
           <span className="stat-icon pos" aria-hidden>↗</span>
           <span className="muted">Total P&amp;L</span>
           <strong className={data.summary.totalPnlIdr >= 0 ? "pos" : "neg"}>
-            {rpCompactSigned(data.summary.totalPnlIdr)} {data.summary.totalPnlIdr >= 0 ? "↗" : "↘"}
+            {rpSigned(data.summary.totalPnlIdr)} {data.summary.totalPnlIdr >= 0 ? "↗" : "↘"}
           </strong>
         </div>
       </section>
@@ -265,6 +276,7 @@ export default function Bots() {
               onEmergencyStop={(b) => void botAction(b, "emergency-stop")}
               onReactivate={(b) => void botAction(b, "reactivate")}
             >
+              <BotActionChart botId={bot.id} pair={bot.pair} />
               {openPanel === bot.id && (
                 <div className="bot-panel">
                   <div className="bot-detail">

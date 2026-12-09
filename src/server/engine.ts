@@ -22,6 +22,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   getPrice,
+  getUsdIdrRate,
   placeTestnetOrder,
   type TestnetCredentials,
 } from "../shared/binance.js";
@@ -80,7 +81,6 @@ interface BotRow {
 }
 
 const nowIso = (): string => new Date().toISOString();
-const usdIdrRate = (): number => Number(process.env.USD_IDR_RATE) || 16_000;
 
 function audit(
   db: DatabaseSync,
@@ -131,6 +131,17 @@ function killSwitchOn(db: DatabaseSync, userId: number): boolean {
     .prepare("SELECT value FROM settings WHERE user_id = ? AND key = 'killSwitch'")
     .get(userId) as { value: string } | undefined;
   return row?.value === "true";
+}
+
+function userRiskSettings(db: DatabaseSync, userId: number): { maxRiskPct: number | null; maxDrawdownPct: number | null } {
+  const read = (key: string): number | null => {
+    try {
+      const row = db.prepare("SELECT value FROM settings WHERE user_id = ? AND key = ?").get(userId, key) as { value: string } | undefined;
+      const n = Number(row?.value);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    } catch { return null; }
+  };
+  return { maxRiskPct: read("maxRiskPct"), maxDrawdownPct: read("maxDrawdownPct") };
 }
 
 function isLegacyOwner(db: DatabaseSync, userId: number): boolean {
@@ -263,7 +274,6 @@ async function processBot(
   bucketMs: number,
   summary: TickSummary,
 ): Promise<void> {
-  const rate = usdIdrRate();
   const state = loadState(db, bot);
   const { price, source } = await getPrice(bot.pair);
   if (price === null) {
@@ -276,6 +286,16 @@ async function processBot(
     });
     return;
   }
+  const fx = await getUsdIdrRate();
+  if (!fx) {
+    summary.holds += 1;
+    auditDecision(db, bot, "price_unavailable", {
+      price,
+      reason: "Kurs USD/IDR realtime tidak tersedia, tick dilewati (tanpa kurs karangan)",
+    });
+    return;
+  }
+  const rate = fx.rate;
   const priceIdr = price * rate;
   const strategy = (["scalping", "dca", "grid"].includes(bot.strategy)
     ? bot.strategy
@@ -304,11 +324,15 @@ async function processBot(
 
   const side = decision.action === "buy" ? "BUY" : "SELL";
   const deployedIdr = state.qty * state.avgPriceIdr;
+  const riskSettings = userRiskSettings(db, bot.user_id);
   const orderAmountIdr =
     decision.action === "buy"
       ? Math.min(
           (bot.capital_idr * decision.sizePct) / 100,
           Math.max(0, bot.capital_idr - deployedIdr),
+          riskSettings.maxRiskPct !== null
+            ? (bot.capital_idr * riskSettings.maxRiskPct) / 100
+            : Number.POSITIVE_INFINITY,
         )
       : state.qty * priceIdr * (decision.sizePct / 100);
   const positionPnlPct =
@@ -329,7 +353,13 @@ async function processBot(
         ? ((state.realizedPnlIdr + unrealized) / bot.capital_idr) * 100
         : 0,
     positionPnlPct,
-    config: { maxCapitalPerBotIdr: bot.capital_idr, ...riskPreset(bot.risk) },
+    config: {
+      maxCapitalPerBotIdr: bot.capital_idr,
+      ...riskPreset(bot.risk),
+      ...(riskSettings.maxDrawdownPct !== null
+        ? { maxDrawdownPct: riskSettings.maxDrawdownPct }
+        : {}),
+    },
   });
 
   if (!verdict.allowed) {
@@ -440,6 +470,7 @@ async function processBot(
     price,
     priceIdr: Math.round(priceIdr),
     orderSource,
+    usdIdrRate: rate,
     reason: decision.reason,
   });
   summary.orders += 1;

@@ -123,6 +123,36 @@ export async function getPrice(
   }
 }
 
+// --- Kurs USD/IDR -----------------------------------------------------------
+// Angka IDR aplikasi berasal dari harga USDT testnet x kurs USD/IDR.
+// Kurs diambil dari Frankfurter (data referensi ECB, diperbarui harian)
+// dan di-cache 15 menit; env USD_IDR_RATE hanya override eksplisit
+// operator/tes. Gagal ambil kurs = null (tanpa kurs karangan), engine
+// melewati tick dan angka unrealized ditandai tidak realtime.
+export interface UsdIdrRate { rate: number; source: "frankfurter" | "env"; date: string | null; ts: string }
+let fxCache: { value: UsdIdrRate; expiresAt: number } | null = null;
+export async function getUsdIdrRate(now: number = Date.now()): Promise<UsdIdrRate | null> {
+  const override = Number(process.env.USD_IDR_RATE);
+  if (Number.isFinite(override) && override > 0) {
+    return { rate: override, source: "env", date: null, ts: new Date(now).toISOString() };
+  }
+  if (fxCache && fxCache.expiresAt > now) return fxCache.value;
+  try {
+    const res = await fetch("https://api.frankfurter.dev/v1/latest?base=USD&symbols=IDR", {
+      signal: AbortSignal.timeout(3_000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as { date?: string; rates?: { IDR?: number } };
+    const rate = Number(data.rates?.IDR);
+    if (!Number.isFinite(rate) || rate <= 0) throw new Error("kurs tidak valid");
+    const value: UsdIdrRate = { rate, source: "frankfurter", date: data.date ?? null, ts: new Date(now).toISOString() };
+    fxCache = { value, expiresAt: now + 15 * 60_000 };
+    return value;
+  } catch {
+    return null;
+  }
+}
+
 // --- Signed order testnet ----------------------------------------------------
 
 export interface TestnetOrderInput {

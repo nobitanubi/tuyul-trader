@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot } from "../types";
-import { pct, rp, rpCompact, riskLabel, strategyLabel } from "../format";
+import { pct, rp, riskLabel, strategyLabel } from "../format";
 
 export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
@@ -243,7 +243,7 @@ export function BotCard({
               Strategi: <strong>{strategy}</strong>
             </p>
             <p className="bot-meta">
-              Modal: <strong>{rpCompact(bot.capitalIdr)}</strong>
+              Modal: <strong>{rp(bot.capitalIdr)}</strong>
             </p>
           </div>
           <div className="bot-side">
@@ -281,7 +281,7 @@ export function BotCard({
         </div>
         <div>
           <span className="muted small">Modal:</span>
-          <strong>{rpCompact(bot.capitalIdr)}</strong>
+          <strong>{rp(bot.capitalIdr)}</strong>
         </div>
         <div>
           <span className="muted small">Risiko:</span>

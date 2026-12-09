@@ -243,7 +243,7 @@ export default function Profile({
         <div className="profile-info">
           <strong className="profile-name">{data.username ?? data.name}</strong>
           <span className="tier-pill">♛ {data.tier}</span>
-          <p className="profile-balance-label">Modal Simulasi (Paper)</p>
+          <p className="profile-balance-label">Ekuitas Simulasi (Paper)</p>
           <p className="profile-balance">{rp(data.balanceIdr)}</p>
           <p className={data.exchangeConnected ? "pos small" : "muted small"}>
             ● {data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"}

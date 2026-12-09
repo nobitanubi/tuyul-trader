@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { Bot, DashboardData, Health, TestnetBalance } from "../types";
-import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpCompactSigned, rpSigned } from "../format";
+import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
 import { BotCard, ErrorBox, LineChart, Loading, RobotIcon, useLoad } from "../components/ui";
+import { BotActionChart } from "../components/BotActionChart";
 
 const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
 
@@ -198,7 +199,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
       <p className="greeting">Halo {displayName}</p>
 
       <section className="hero card">
-        <p className="hero-label">Modal Simulasi (Paper) — bukan uang asli</p>
+        <p className="hero-label">Ekuitas Simulasi (Paper) — bukan uang asli</p>
         <div className="hero-main">
           <p className="hero-balance">{rp(data.user.balanceIdr)}</p>
           <div className={`hero-profit ${data.profitTodayIdr >= 0 ? "pos" : "neg"}`}>
@@ -250,7 +251,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
           <span className="stat-icon pos" aria-hidden>↗</span>
           <span className="muted">Total Profit</span>
           <strong className={data.totalProfitIdr >= 0 ? "pos" : "neg"}>
-            {rpCompactSigned(data.totalProfitIdr)}
+            {rpSigned(data.totalProfitIdr)}
           </strong>
         </div>
         <div className="card stat stat-center">
@@ -286,7 +287,9 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
         ) : (
           <div className="card bot-list-card">
             {activeBots.map((bot) => (
-              <BotCard key={bot.id} bot={bot} compact busy={busyBot === bot.id} onOpenPanel={goBots} onToggle={toggleBot} onEmergencyStop={(b) => void botAction(b, "emergency-stop")} onReactivate={(b) => void botAction(b, "reactivate")} />
+              <BotCard key={bot.id} bot={bot} compact busy={busyBot === bot.id} onOpenPanel={goBots} onToggle={toggleBot} onEmergencyStop={(b) => void botAction(b, "emergency-stop")} onReactivate={(b) => void botAction(b, "reactivate")}>
+                <BotActionChart botId={bot.id} pair={bot.pair} />
+              </BotCard>
             ))}
           </div>
         )}
@@ -312,7 +315,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
                   </div>
                   {a.amountIdr !== null && (
                     <strong className={a.amountIdr >= 0 ? "pos" : "neg"}>
-                      {rpCompactSigned(a.amountIdr)}
+                      {rpSigned(a.amountIdr)}
                     </strong>
                   )}
                 </li>
