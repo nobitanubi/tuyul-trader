@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Bot } from "../types";
 import { balanceToneClass, balanceVsCapitalToneClass, pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
-import { CheckIcon, CloseIcon, PauseIcon, PlayIcon, RobotIcon, ShieldIcon, SlidersIcon, StopIcon, SwapIcon, TargetIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
+import { CheckIcon, ChevronRightIcon, CloseIcon, PauseIcon, PlayIcon, RobotIcon, ShieldIcon, SlidersIcon, StopIcon, SwapIcon, TargetIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
 import { useTradeMode } from "./trade-mode";
 import { CustomCheckbox } from "./controls";
 import { NotificationBell } from "./NotificationBell";
@@ -192,6 +192,20 @@ export function Toast({
         <CloseIcon />
       </button>
     </div>
+  );
+}
+
+/** Menu lanjutan: tertutup default agar halaman utama tetap sederhana. */
+export function AdvancedSection({ heading, description, children }: { heading: string; description: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="advanced-section">
+      <button type="button" className={`advanced-toggle ${open ? "is-open" : ""}`} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span><strong>{heading}</strong><small>{description}</small></span>
+        <ChevronRightIcon className="advanced-chevron" />
+      </button>
+      {open && <div className="advanced-content">{children}</div>}
+    </section>
   );
 }
 
@@ -575,6 +589,7 @@ export function BotCard({
   // Varian simpel (beranda): Profit/Loss saja, tanpa tombol aksi; seluruh
   // kartu diklik untuk menuju bot ini di halaman Bot.
   const clickable = simple && Boolean(onSelect);
+  const [showTechnical, setShowTechnical] = useState(false);
   return (
     <article
       id={`bot-card-${bot.id}`}
@@ -651,7 +666,7 @@ export function BotCard({
             </dd>
           </div>
           <div className="kv">
-            <dt>Win Rate</dt>
+            <dt>Transaksi Untung</dt>
             <dd>{bot.winRate.toLocaleString("id-ID")}%</dd>
           </div>
           <div className="kv">
@@ -660,7 +675,12 @@ export function BotCard({
           </div>
         </dl>
       )}
-      {bot.marketIndicators && (
+      {!simple && (
+        <button type="button" className="link-btn bot-technical-toggle" aria-expanded={showTechnical} onClick={() => setShowTechnical((v) => !v)}>
+          {showTechnical ? "Sembunyikan detail teknis" : "Lihat detail teknis"}
+        </button>
+      )}
+      {showTechnical && bot.marketIndicators && (
         <p className="bot-indicators" aria-label="Indikator pergerakan harga pasar">
           <span className={bot.marketIndicators.trend === "naik" ? "pos" : bot.marketIndicators.trend === "turun" ? "neg" : "muted"}>
             {bot.marketIndicators.trend === "naik" ? <TrendUpIcon className="inline-icon" /> : bot.marketIndicators.trend === "turun" ? <TrendDownIcon className="inline-icon" /> : <SwapIcon className="inline-icon" />}
@@ -672,7 +692,7 @@ export function BotCard({
           {!simple && <span>SMA5/20 {bot.marketIndicators.smaFast.toLocaleString("id-ID", { maximumFractionDigits: 2 })}/{bot.marketIndicators.smaSlow.toLocaleString("id-ID", { maximumFractionDigits: 2 })}</span>}
         </p>
       )}
-      {!simple && bot.assetProfile && (
+      {showTechnical && !simple && bot.assetProfile && (
         <p className="bot-indicators bot-profile" aria-label="Profil aset dan target bot">
           <span><TargetIcon className="inline-icon" /> Aset {bot.assetProfile.label}</span>
           <span>TP +{bot.assetProfile.takeProfitPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>

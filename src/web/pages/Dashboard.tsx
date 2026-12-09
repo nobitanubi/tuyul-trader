@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { Bot, DashboardData, TestnetBalance } from "../types";
 import { assetAmount, balanceToneClass, convertedBalanceText, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned, type ConversionCurrency } from "../format";
-import { BotCard, ErrorBox, Loading, Performance24Chart, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
+import { AdvancedSection, BotCard, ErrorBox, Loading, Performance24Chart, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { CheckIcon, CloseIcon, EyeIcon, PieIcon, PlusIcon, RefreshIcon, RobotIcon, SwapIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { BotActionChart } from "../components/BotActionChart";
 import { MoneyInput } from "../components/MoneyInput";
@@ -590,7 +590,7 @@ export default function Dashboard({
         </article>
         <article className="card kpi-card">
           <PieIcon className="kpi-icon pie-icon" />
-          <p className="kpi-label">Win Rate</p>
+          <p className="kpi-label">Transaksi Untung</p>
           <p className="kpi-value">{pctPlain(data.winRate, 0)}</p>
         </article>
         <article className="card kpi-card">
@@ -600,8 +600,9 @@ export default function Dashboard({
         </article>
       </section>
 
+      <AdvancedSection heading="Lihat detail lainnya" description="Grafik hasil 24 jam dan aktivitas terbaru">
       <section>
-        <h2 className="section-title">Performa 1 Hari (24 Jam)</h2>
+        <h2 className="section-title">Hasil 1 Hari (24 Jam)</h2>
         <div className="card chart-card">
           <Performance24Chart series={data.performance} summary={data.performance24h} />
         </div>
@@ -667,6 +668,7 @@ export default function Dashboard({
           )}
         </div>
       </section>
+      </AdvancedSection>
 
     </div>
   );

@@ -1888,3 +1888,17 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .notif-item-btn { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px; background: rgba(23,31,82,.55); border: 1px solid rgba(124,108,240,.2); border-radius: 12px; padding: 10px 12px; color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
 .notif-unread .notif-item-btn { border-color: rgba(46,230,168,.55); }
 .notif-kind { font-size: .72rem; text-transform: uppercase; letter-spacing: .6px; color: var(--mint, #2ee6a8); }
+
+/* UI sederhana: fitur teknis di menu lanjutan tertutup default */
+.advanced-section{display:flex;flex-direction:column;gap:10px}
+.advanced-toggle{width:100%;min-height:58px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 15px;border:1px solid rgba(124,108,240,.32);border-radius:16px;background:linear-gradient(160deg,#171f52,#12183f);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.advanced-toggle span{display:flex;flex-direction:column;gap:2px;min-width:0}
+.advanced-toggle strong{font-size:1rem}
+.advanced-toggle small{color:var(--muted);line-height:1.35}
+.advanced-chevron{width:20px;height:20px;flex:0 0 auto;transition:transform .18s ease}
+.advanced-toggle.is-open .advanced-chevron{transform:rotate(90deg)}
+.advanced-content{display:flex;flex-direction:column;gap:14px}
+.advanced-content>.card{margin:0}
+@media (prefers-reduced-motion:reduce){.advanced-chevron{transition:none}}
+
+.bot-technical-toggle{align-self:flex-start;margin-top:8px}

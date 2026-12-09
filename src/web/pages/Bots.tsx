@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy, StrategyRecommendationData } from "../types";
 import { balanceToneClass, num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
-import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
+import { AdvancedSection, BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
 import { MoneyInput } from "../components/MoneyInput";
 import { ConfirmDialog, CustomCheckbox, CustomSelect, NumberField, SearchField } from "../components/controls";
@@ -695,14 +695,15 @@ export default function Bots({
         </section>
       )}
 
-      <section className="card" aria-label="Reservasi modal dan posisi terbuka">
-        <h2 className="card-title">Reservasi Modal &amp; Posisi Terbuka</h2>
+      <AdvancedSection heading="Detail modal & pencarian" description="Sisa modal, posisi terbuka, cari, saring, dan urutkan bot">
+      <section className="card" aria-label="Modal terpakai dan posisi terbuka">
+        <h2 className="card-title">Modal Terpakai &amp; Posisi Terbuka</h2>
         <dl className="kv-grid kv-grid-3">
-          <div className="kv"><dt>Ekuitas terealisasi</dt><dd>{data.summary.accountEquityIdr == null ? "—" : rp(data.summary.accountEquityIdr)}</dd></div>
-          <div className="kv"><dt>Modal tereservasi bot</dt><dd>{data.summary.reservedCapitalIdr == null ? "—" : rp(data.summary.reservedCapitalIdr)}</dd></div>
+          <div className="kv"><dt>Saldo hasil transaksi</dt><dd>{data.summary.accountEquityIdr == null ? "—" : rp(data.summary.accountEquityIdr)}</dd></div>
+          <div className="kv"><dt>Modal dipakai bot</dt><dd>{data.summary.reservedCapitalIdr == null ? "—" : rp(data.summary.reservedCapitalIdr)}</dd></div>
           <div className="kv"><dt>Sisa modal tersedia</dt><dd className={(data.summary.availableCapitalIdr ?? 0) < 0 ? "neg" : "pos"}>{data.summary.availableCapitalIdr == null ? "—" : rp(data.summary.availableCapitalIdr)}</dd></div>
         </dl>
-        {data.summary.tier && <p className="muted small">Tier {data.summary.tier.label}: {num(data.summary.tier.usedBots)}/{num(data.summary.tier.maxBots)} bot terpakai.</p>}
+        {data.summary.tier && <p className="muted small">Paket {data.summary.tier.label}: {num(data.summary.tier.usedBots)}/{num(data.summary.tier.maxBots)} bot terpakai.</p>}
         {openBots.length === 0 ? <p className="muted small">Tidak ada posisi terbuka.</p> : (
           <ul className="pair-bars pair-bars-wide">{openBots.map((bot) => (
             <li key={bot.id}><span className="pair-name">{bot.pair} · {bot.openPosition?.direction}</span><span className="muted small">masuk {rp(bot.openPosition?.entryPriceIdr ?? 0)} · kini {bot.openPosition?.currentPriceIdr == null ? "—" : rp(bot.openPosition.currentPriceIdr)}</span><strong className={(bot.openPosition?.unrealizedPnlIdr ?? 0) >= 0 ? "pos" : "neg"}>{bot.openPosition?.unrealizedPnlIdr == null ? "—" : rpSigned(bot.openPosition.unrealizedPnlIdr)}</strong></li>
@@ -728,6 +729,7 @@ export default function Bots({
           </div>
         )}
       </section>
+      </AdvancedSection>
 
       <div className="toast-stack">
 

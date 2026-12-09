@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
 import { balanceToneClass, rp } from "../format";
-import { ErrorBox, Loading, Toast, Toggle, useLivePolling, useToast, useLoad } from "../components/ui";
+import { AdvancedSection, ErrorBox, Loading, Toast, Toggle, useLivePolling, useToast, useLoad } from "../components/ui";
 import { useTradeMode } from "../components/trade-mode";
 import { ConfirmDialog, PasswordField } from "../components/controls";
 import { AccountSecurity, NotificationSettings } from "../components/AccountSecurity";
@@ -271,8 +271,9 @@ export default function Profile({
       </section>
 
 
-      <section className="card" aria-label="Tier dan kuota">
-        <h2 className="card-title">Tier {data.tier}</h2>
+      <AdvancedSection heading="Paket & admin" description="Batas jumlah bot dan pengelolaan pengguna">
+      <section className="card" aria-label="Paket dan batas bot">
+        <h2 className="card-title">Paket {data.tier}</h2>
         <p className="muted small">
           {data.tierInfo
             ? `Kuota bot ${data.tierInfo.usedBots}/${data.tierInfo.maxBots} terpakai, sisa ${data.tierInfo.remainingBots}. Gratis maks 5 bot, Premium maks 20 bot.`
@@ -304,6 +305,7 @@ export default function Profile({
           )}
         </section>
       )}
+      </AdvancedSection>
       <div className="toast-stack">
 
 
@@ -424,7 +426,7 @@ export default function Profile({
         {menuRow(
           "security",
           <ShieldIcon />,
-          "Keamanan dan PIN",
+          "Keamanan akun",
           authRequired ? (
             <>
               <h2 className="card-title">Ganti kata sandi</h2>
@@ -476,10 +478,12 @@ export default function Profile({
                   Ganti kata sandi
                 </button>
               </form>
+              <AdvancedSection heading="Keamanan lanjutan" description="Verifikasi tambahan, sesi login, data pribadi, dan hapus akun">
               <AccountSecurity
                 username={data.username ?? data.name}
                 onDeleted={onLogout}
               />
+              </AdvancedSection>
             </>
           ) : (
             <p className="muted small">

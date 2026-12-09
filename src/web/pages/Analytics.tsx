@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { AnalyticsData, BacktestResult, OpsStatus, Period, Risk, Strategy } from "../types";
 import { num, pct, pctPlain, rp, rpSigned } from "../format";
-import { ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
+import { AdvancedSection, ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
 import { CustomSelect } from "../components/controls";
 import { MoneyInput } from "../components/MoneyInput";
 import { DrawdownIcon, ListIcon, ScaleIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
@@ -69,7 +69,7 @@ function OpsCard() {
   useLivePolling(reload, 15_000);
   return (
     <section className="card">
-      <h2 className="card-title">Status Operasional</h2>
+      <h2 className="card-title">Status Sistem</h2>
       {error && !data ? (
         <p className="notice err" role="alert">{error}</p>
       ) : data ? (
@@ -131,9 +131,9 @@ function BacktestCard() {
 
   return (
     <section className="card">
-      <h2 className="card-title">Backtest (Binance Testnet)</h2>
+      <h2 className="card-title">Uji Strategi dari Data Lama (Backtest)</h2>
       <p className="muted small">
-        Uji strategi pada candle historis testnet dengan fee/spread/slippage
+        Simulasi strategi memakai data harga lama, termasuk biaya transaksi
         yang sama seperti engine. Bukan janji hasil berikutnya.
       </p>
       <div className="form">
@@ -214,11 +214,11 @@ function BacktestCard() {
               <strong className="kpi-value">{num(result.closedTrades)}</strong>
             </div></div>
             <div className="metric-card"><div>
-              <span className="muted small">Win Rate</span>
+              <span className="muted small">Transaksi Untung</span>
               <strong className="kpi-value">{pctPlain(result.winRatePct, 0)}</strong>
             </div></div>
             <div className="metric-card"><div>
-              <span className="muted small">Drawdown Maks</span>
+              <span className="muted small">Penurunan Terbesar</span>
               <strong className="kpi-value neg">-{pctPlain(result.maxDrawdownPct)}</strong>
             </div></div>
             <div className="metric-card"><div>
@@ -226,7 +226,7 @@ function BacktestCard() {
               <strong className="kpi-value">{rpSigned(-(result.totalFeesIdr + result.totalExecutionCostIdr))}</strong>
             </div></div>
           </div>
-          <h3 className="card-title alloc-title">Walk-Forward (4 segmen)</h3>
+          <h3 className="card-title alloc-title">Uji Bertahap (4 bagian)</h3>
           <p className="muted small">
             Segmen untung {pctPlain(result.walkForward.profitableFoldPct, 0)}
             {result.walkForward.worstFoldReturnPct !== null &&
@@ -294,7 +294,7 @@ export default function Analytics() {
 
           <section className="card">
             <div className="section-head">
-              <h2 className="card-title">Performa Portfolio</h2>
+              <h2 className="card-title">Hasil Bot</h2>
               <span className={`pct-pill ${data.totalProfitPct >= 0 ? "" : "pct-pill-neg"}`}>
                 {pct(data.totalProfitPct)} {data.totalProfitPct >= 0 ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />}
               </span>
@@ -307,33 +307,33 @@ export default function Analytics() {
           </section>
 
           <section className="card">
-            <h2 className="card-title">Ringkasan Performa</h2>
+            <h2 className="card-title">Ringkasan</h2>
             <div className="metric-grid">
               <div className="metric-card">
                 <span className="metric-icon icon-target" aria-hidden><TargetIcon /></span>
                 <div>
-                  <span className="muted small">Win Rate</span>
+                  <span className="muted small">Transaksi Untung</span>
                   <strong className="kpi-value">{pctPlain(data.winRate, 0)}</strong>
                 </div>
               </div>
               <div className="metric-card">
                 <span className="metric-icon pos" aria-hidden><ListIcon /></span>
                 <div>
-                  <span className="muted small">Total Trade</span>
+                  <span className="muted small">Total Transaksi</span>
                   <strong className="kpi-value">{num(data.totalTrades)}</strong>
                 </div>
               </div>
               <div className="metric-card">
                 <span className="metric-icon neg" aria-hidden><DrawdownIcon /></span>
                 <div>
-                  <span className="muted small">Drawdown Maks</span>
+                  <span className="muted small">Penurunan Terbesar</span>
                   <strong className="kpi-value neg">-{pctPlain(Math.abs(data.maxDrawdownPct))}</strong>
                 </div>
               </div>
               <div className="metric-card">
                 <span className="metric-icon icon-scale" aria-hidden><ScaleIcon /></span>
                 <div>
-                  <span className="muted small">Profit Factor</span>
+                  <span className="muted small">Perbandingan Untung/Rugi</span>
                   <strong className="kpi-value">
                     {data.profitFactor === null
                       ? "—"
@@ -348,10 +348,11 @@ export default function Analytics() {
           </section>
 
 
+          <AdvancedSection heading="Detail hasil" description="Saldo dari waktu ke waktu, rincian bot, dan pembagian modal">
           {data.equitySeries && data.equity && (
             <section className="card">
-              <h2 className="card-title">Kurva Ekuitas</h2>
-              <p className="muted small">Ekuitas kini {rp(data.equity.balanceIdr)} · modal disetor {rp(data.equity.contributedIdr)} · terealisasi {rpSigned(data.equity.realizedIdr)} · belum terealisasi {rpSigned(data.equity.unrealizedIdr)}{data.equity.realtime ? "" : " (harga basi/tidak tersedia)"}. Grafik = perubahan ekuitas dari awal periode; topup dipisahkan dari Profit/Loss.</p>
+              <h2 className="card-title">Saldo dari Waktu ke Waktu</h2>
+              <p className="muted small">Saldo kini {rp(data.equity.balanceIdr)} · modal disetor {rp(data.equity.contributedIdr)} · terealisasi {rpSigned(data.equity.realizedIdr)} · belum terealisasi {rpSigned(data.equity.unrealizedIdr)}{data.equity.realtime ? "" : " (harga basi/tidak tersedia)"}. Grafik = perubahan saldo dari awal periode; topup dipisahkan dari Profit/Loss.</p>
               <LineChart series={data.equitySeries.map((pt) => ({ label: pt.label, valueIdr: pt.equityIdr - (data.equitySeries?.[0]?.equityIdr ?? 0) }))} height={150} />
               <p className="muted small">{data.equity.note} Topup tercatat: {num(data.equity.topupCount)}.</p>
               {data.benchmark && (
@@ -367,7 +368,7 @@ export default function Analytics() {
 
           {data.advanced && (
             <section className="card">
-              <h2 className="card-title">Analitik Lanjutan</h2>
+              <h2 className="card-title">Rincian Tambahan</h2>
               <div className="metric-grid">
                 <div className="metric-card"><div><span className="muted small">Expectancy / trade</span><strong className="kpi-value">{signedOrDash(data.advanced.expectancyIdr)}</strong></div></div>
                 <div className="metric-card"><div><span className="muted small">Rata-rata Win</span><strong className="kpi-value pos">{signedOrDash(data.advanced.averageWinIdr)}</strong></div></div>
@@ -449,10 +450,13 @@ export default function Analytics() {
               </div>
             )}
           </section>
+          </AdvancedSection>
         </>
       ) : null}
-      <OpsCard />
-      <BacktestCard />
+      <AdvancedSection heading="Uji strategi & status sistem" description="Backtest memakai data lama; status sistem untuk pemeriksaan teknis">
+        <OpsCard />
+        <BacktestCard />
+      </AdvancedSection>
     </div>
   );
 }
