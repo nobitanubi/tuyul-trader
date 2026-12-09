@@ -18,6 +18,17 @@ describe("judul Strategi + akordeon Rekomendasi/Pelajari", () => {
     assert.match(bots, /aria-expanded=\{open === "pelajari"\}/);
   });
 
+  it("kedua akordeon default tertutup saat modal dibuka", () => {
+    assert.match(
+      bots,
+      /useState<"rekomendasi" \| "pelajari" \| null>\(null\)/,
+    );
+    assert.doesNotMatch(
+      bots,
+      /useState<"rekomendasi" \| "pelajari" \| null>\("(?:rekomendasi|pelajari)"\)/,
+    );
+  });
+
   it("rekomendasi mempertahankan konten narasi yang ada", () => {
     assert.match(bots, /<RecommendationBox pair=\{pair\} loading=\{loading\} data=\{data\} onApply=\{onApply\} \/>/);
     assert.match(bots, /Rekomendasi cerdas berbasis indikator/);

@@ -105,6 +105,51 @@ export function ensureBotEmergencyStopColumn(db: DatabaseSync): void {
   }
 }
 
+/**
+ * TP/SL per bot (migrasi idempoten): kolom baru di bots, bot lama
+ * di-backfill dari nilai efektif yang sebelumnya dipakai engine
+ * (profil strategi + risiko + volatilitas terukur riwayat bot itu).
+ * Nilai manual yang sudah tersimpan tidak pernah ditimpa migrasi.
+ */
+export function ensureBotTpSlColumns(db: DatabaseSync): void {
+  const cols = new Set(
+    (db.prepare("PRAGMA table_info(bots)").all() as { name: string }[]).map((c) => c.name),
+  );
+  if (cols.size === 0) return;
+  if (!cols.has("take_profit_pct")) db.exec("ALTER TABLE bots ADD COLUMN take_profit_pct REAL");
+  if (!cols.has("stop_loss_pct")) db.exec("ALTER TABLE bots ADD COLUMN stop_loss_pct REAL");
+  const rows = db.prepare(
+    `SELECT id, strategy, risk, take_profit_pct, stop_loss_pct FROM bots
+     WHERE take_profit_pct IS NULL OR stop_loss_pct IS NULL
+        OR take_profit_pct <= 0 OR stop_loss_pct <= 0`,
+  ).all() as { id: number; strategy: string; risk: string; take_profit_pct: number | null; stop_loss_pct: number | null }[];
+  for (const row of rows) {
+    let volatilityPct: number | null = null;
+    try {
+      const state = db.prepare("SELECT history_json FROM engine_state WHERE bot_id = ?").get(row.id) as { history_json: string } | undefined;
+      const history = state ? JSON.parse(state.history_json) as unknown : null;
+      if (Array.isArray(history)) {
+        volatilityPct = computeIndicators(history.filter((v): v is number => typeof v === "number" && v > 0))?.volatilityPct ?? null;
+      }
+    } catch { /* tanpa riwayat: profil dasar strategi+risiko */ }
+    const strategy = (["scalping", "dca", "grid"].includes(row.strategy) ? row.strategy : "scalping") as StrategyKind;
+    const profile = assetProfile(strategy, row.risk, volatilityPct);
+    db.prepare("UPDATE bots SET take_profit_pct = ?, stop_loss_pct = ? WHERE id = ?").run(
+      row.take_profit_pct !== null && row.take_profit_pct > 0 ? row.take_profit_pct : profile.takeProfitPct,
+      row.stop_loss_pct !== null && row.stop_loss_pct > 0 ? row.stop_loss_pct : profile.stopLossPct,
+      row.id,
+    );
+  }
+}
+
+/** TP/SL efektif bot: nilai per bot tersimpan, fallback profil aset. */
+export function botTpSl(bot: BotRow, profile: { takeProfitPct: number; stopLossPct: number }): { takeProfitPct: number; stopLossPct: number } {
+  return {
+    takeProfitPct: bot.take_profit_pct !== null && bot.take_profit_pct !== undefined && bot.take_profit_pct > 0 ? bot.take_profit_pct : profile.takeProfitPct,
+    stopLossPct: bot.stop_loss_pct !== null && bot.stop_loss_pct !== undefined && bot.stop_loss_pct > 0 ? bot.stop_loss_pct : profile.stopLossPct,
+  };
+}
+
 export interface TickSummary {
   ok: true;
   killSwitch: boolean;
@@ -127,6 +172,8 @@ interface BotRow {
   close_on_target?: number;
   close_target_tp_pct?: number | null;
   close_target_sl_pct?: number | null;
+  take_profit_pct?: number | null;
+  stop_loss_pct?: number | null;
 }
 
 const nowIso = (): string => new Date().toISOString();
@@ -180,17 +227,6 @@ function killSwitchOn(db: DatabaseSync, userId: number): boolean {
     .prepare("SELECT value FROM settings WHERE user_id = ? AND key = 'killSwitch'")
     .get(userId) as { value: string } | undefined;
   return row?.value === "true";
-}
-
-function userRiskSettings(db: DatabaseSync, userId: number): { maxRiskPct: number | null; maxDrawdownPct: number | null } {
-  const read = (key: string): number | null => {
-    try {
-      const row = db.prepare("SELECT value FROM settings WHERE user_id = ? AND key = ?").get(userId, key) as { value: string } | undefined;
-      const n = Number(row?.value);
-      return Number.isFinite(n) && n > 0 ? n : null;
-    } catch { return null; }
-  };
-  return { maxRiskPct: read("maxRiskPct"), maxDrawdownPct: read("maxDrawdownPct") };
 }
 
 function isLegacyOwner(db: DatabaseSync, userId: number): boolean {
@@ -372,7 +408,9 @@ async function processBot(
   const indicators = computeIndicators([...state.history, price]);
   // Profil per aset dari volatilitas terukur aset bot ini sendiri.
   const profile = assetProfile(strategy, bot.risk, indicators?.volatilityPct ?? null);
-  const exitLevels = { takeProfitPct: profile.takeProfitPct, stopLossPct: profile.stopLossPct };
+  // TP/SL per bot dari form Atur & Detail yang benar-benar dipakai
+  // engine bot ini (fallback profil aset untuk data sangat lama).
+  const exitLevels = botTpSl(bot, profile);
   if (state.qty > 0 && state.avgPriceIdr > 0) {
     const rawPct = ((priceIdr - state.avgPriceIdr) / state.avgPriceIdr) * 100;
     const pnlPctNow = state.direction === "long" ? rawPct : -rawPct;
@@ -391,8 +429,8 @@ async function processBot(
     config: {
       ...exitLevels,
       entryThresholdPct: profile.entryThresholdPct,
-      trailingArmPct: profile.trailingArmPct,
-      trailingGivebackPct: profile.trailingGivebackPct,
+      trailingArmPct: Number((exitLevels.takeProfitPct * 0.4).toFixed(4)),
+      trailingGivebackPct: Number(Math.max(0.05, exitLevels.takeProfitPct * 0.2).toFixed(4)),
       gridBandPct: profile.gridBandPct,
     },
     cooldownTicksRemaining,
@@ -454,14 +492,10 @@ async function processBot(
   const isOpen = decision.intent === "open";
   const direction = decision.direction;
   const deployedIdr = state.qty * state.avgPriceIdr;
-  const riskSettings = userRiskSettings(db, bot.user_id);
   const orderAmountIdr = isOpen
     ? Math.min(
         (bot.capital_idr * decision.sizePct) / 100,
         Math.max(0, bot.capital_idr - deployedIdr),
-        riskSettings.maxRiskPct !== null
-          ? (bot.capital_idr * riskSettings.maxRiskPct) / 100
-          : Number.POSITIVE_INFINITY,
       )
     : state.qty * priceIdr * (decision.sizePct / 100);
   if (isOpen && !(orderAmountIdr > 0)) {
@@ -496,7 +530,7 @@ async function processBot(
     positionPnlPct,
     config: {
       maxCapitalPerBotIdr: bot.capital_idr,
-      maxDrawdownPct: riskSettings.maxDrawdownPct ?? riskPreset(bot.risk).maxDrawdownPct,
+      maxDrawdownPct: riskPreset(bot.risk).maxDrawdownPct,
       stopLossPct: exitLevels.stopLossPct,
     },
   });
@@ -643,9 +677,10 @@ export async function emergencyStopBot(
 ): Promise<{ closedPosition: EmergencyClose | null; closeOnTarget: CloseOnTarget | null }> {
   ensureEngineTable(db);
   ensureBotEmergencyStopColumn(db);
+  ensureBotTpSlColumns(db);
   ensureTransactionSides(db);
   const bot = db.prepare(
-    "SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr FROM bots WHERE id = ? AND user_id = ?",
+    "SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, take_profit_pct, stop_loss_pct FROM bots WHERE id = ? AND user_id = ?",
   ).get(botId, userId) as BotRow | undefined;
   if (!bot) throw new EmergencyStopError(404, "Bot tidak ditemukan");
   const position = db.prepare(
@@ -668,7 +703,7 @@ export async function emergencyStopBot(
     const volatilityPct = computeIndicators(state.history)?.volatilityPct ?? null;
     const strategy = (["scalping", "dca", "grid"].includes(bot.strategy) ? bot.strategy : "scalping") as StrategyKind;
     const profile = assetProfile(strategy, bot.risk, volatilityPct);
-    const closeOnTarget = { takeProfitPct: profile.takeProfitPct, stopLossPct: profile.stopLossPct };
+    const closeOnTarget = botTpSl(bot, profile);
     db.prepare(
       `UPDATE bots SET emergency_stopped = 0, close_on_target = 1,
          close_target_tp_pct = ?, close_target_sl_pct = ?, status = 'jeda', updated_at = ?
@@ -794,6 +829,7 @@ export async function runEngineTick(
 ): Promise<TickSummary> {
   ensureEngineTable(db);
   ensureBotEmergencyStopColumn(db);
+  ensureBotTpSlColumns(db);
   ensureTransactionSides(db);
   const scopedKill =
     options.userId !== undefined ? killSwitchOn(db, options.userId) : false;
@@ -815,13 +851,13 @@ export async function runEngineTick(
     options.userId !== undefined
       ? db
           .prepare(
-            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct
+            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct
              FROM bots WHERE ((status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0) OR COALESCE(close_on_target, 0) = 1) AND user_id = ? ORDER BY id`,
           )
           .all(options.userId)
       : db
           .prepare(
-            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct
+            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct
              FROM bots WHERE (status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0) OR COALESCE(close_on_target, 0) = 1 ORDER BY id`,
           )
           .all()

@@ -40,23 +40,23 @@ keduanya auto-login demo nobi. Mode deploy tanpa kata sandi awal nobi
 - GET /api/dashboard -> {user:{name,balanceIdr}, profitTodayIdr, profitTodayPct, totalProfitIdr, totalProfitPct, winRate, totalTrades, activeBots, performance:[{label,valueIdr,startAt}] (24 bucket profit terealisasi per jam, 24 jam terakhir Asia/Jakarta, label "HH.00"), performance24h:{totalIdr,totalPct,best:{label,valueIdr},worst:{label,valueIdr},currentHourLabel,bots:[{botId,pair,strategy,totalIdr,valuesIdr[24]}]}, bots:[Bot], activity:[Activity]}
 - GET /api/transactions?filter=all|buy|sell|stop_loss|profit|loss&asset=BTC/USDT -> {summary:{profitTodayIdr,count,profitCount,lossCount,buyCount,sellCount,stopLossCount,openCount}, assets:[pair nyata], items:[Tx]}
 - GET /api/bots -> {bots:[Bot], summary:{total,active,totalPnlIdr}}
-- POST /api/bots {pair,strategy:"scalping"|"dca"|"grid",capitalIdr,risk:"rendah"|"sedang"|"tinggi"} -> 201 {bot}
-- PATCH /api/bots/:id {capitalIdr?,risk?,strategy?} -> {bot}
+- POST /api/bots {pair,strategy:"scalping"|"dca"|"grid",capitalIdr,risk:"rendah"|"sedang"|"tinggi",takeProfitPct?,stopLossPct?} -> 201 {bot} (TP/SL default dari strategi+risiko)
+- PATCH /api/bots/:id {capitalIdr?,risk?,strategy?,takeProfitPct?,stopLossPct?} -> {bot} (TP/SL per bot 0,01–100%, TP>SL, dipakai engine bot itu; risiko diganti tanpa TP/SL eksplisit = TP/SL auto-isi dari strategi+risiko baru+volatilitas bot, edit manual tidak ditimpa kecuali risiko diganti lagi)
 - POST /api/bots/:id/toggle -> {bot} (409 bila bot stop darurat terkunci)
 - POST /api/bots/:id/pause -> {bot} status jeda (409 bila terkunci)
 - POST /api/bots/:id/resume -> {bot} status aktif (409 bila terkunci)
-- POST /api/bots/:id/emergency-stop {mode?:"now"|"target"} -> {bot, emergencyClose, closeOnTarget}. mode now (default): emergencyStopped:true, status jeda, terkunci; posisi terbuka ditutup pada harga realtime (long paper/testnet, short paper), emergencyClose berisi arah/harga masuk/harga tutup/P&L terealisasi atau null bila tanpa posisi; harga tidak tersedia -> 503 tanpa perubahan. mode target (posisi terbuka): bot status jeda + closeOnTarget {takeProfitPct,stopLossPct} dibekukan dari profil aset saat dipilih, tidak membuka posisi baru, engine memantau exit saja dan menutup posisi saat TP/SL tersentuh lalu emergencyStopped:true/terkunci (kartu warna stop); tanpa posisi langsung stop terkunci. Bot membawa openPosition (arah, harga masuk, harga kini, P&L berjalan Rp+%) untuk modal peringatan 3 tombol sejajar: batal ikon saja, Tutup saat target, Tutup/Stop sekarang. Pause tidak menutup posisi.
+- POST /api/bots/:id/emergency-stop {mode?:"now"|"target"} -> {bot, emergencyClose, closeOnTarget}. mode now (default): emergencyStopped:true, status jeda, terkunci; posisi terbuka ditutup pada harga realtime (long paper/testnet, short paper), emergencyClose berisi arah/harga masuk/harga tutup/P&L terealisasi atau null bila tanpa posisi; harga tidak tersedia -> 503 tanpa perubahan. mode target (posisi terbuka): bot status jeda + closeOnTarget {takeProfitPct,stopLossPct} dibekukan dari TP/SL per bot saat dipilih, tidak membuka posisi baru, engine memantau exit saja dan menutup posisi saat TP/SL tersentuh lalu emergencyStopped:true/terkunci (kartu warna stop); tanpa posisi langsung stop terkunci. Bot membawa openPosition (arah, harga masuk, harga kini, P&L berjalan Rp+%) untuk modal peringatan 3 tombol sejajar: batal ikon saja, Tutup saat target, Tutup/Stop sekarang. Pause tidak menutup posisi.
 - POST /api/bots/:id/reactivate -> {bot} emergencyStopped:false, status aktif (satu-satunya pembuka kunci stop darurat)
   Semua aksi bot ter-scope akun (bot akun lain 404) + audit log.
 - DELETE /api/bots/:id -> {ok:true}
 - GET /api/analytics?period=7d|1m|3m -> {period,totalProfitIdr,totalProfitPct,series:[{label,valueIdr}],winRate,totalTrades,maxDrawdownPct,profitFactor,profitByPair:[{pair,profitIdr}],allocation:[{pair,pct}]}
-- GET /api/profile -> {name,tier,balanceIdr,exchangeConnected:boolean,exchangeCredentials:CredentialStatus,mode,settings:{notifications:boolean,maxRiskPct,maxDrawdownPct}}
+- GET /api/profile -> {name,tier,balanceIdr,exchangeConnected:boolean,exchangeCredentials:CredentialStatus,mode,settings:{notifications:boolean}}
 - GET /api/exchange-credentials -> CredentialStatus + {mode}
 - POST /api/exchange-credentials {apiKey,secretKey} -> CredentialStatus + {mode} (simpan terenkripsi; environment selain 'testnet' ditolak 400)
 - DELETE /api/exchange-credentials -> {ok,deleted} + CredentialStatus + {mode}
 - POST /api/exchange-credentials/test -> {ok,message,environment:'testnet',source} (signed GET account, tanpa order; gagal = ok:false)
 CredentialStatus = {configured:boolean,source:'settings'|'env'|null,environment:'testnet',apiKeyLast4:string|null} — secret/key penuh tidak pernah dikembalikan.
-- PATCH /api/settings {notifications?,maxRiskPct?,maxDrawdownPct?} -> {settings}
+- PATCH /api/settings {notifications?} -> {settings} (pengaturan risiko/TP-SL global Profil dihapus; field lain ditolak 400)
 - POST /api/topup {amountIdr} -> {balanceIdr}
 - POST /api/kill-switch {enabled:boolean} -> {killSwitch:boolean}
 - GET /api/market/:symbol -> {symbol,price:number|null,source:"binance-testnet"|"unavailable",ts} (realtime saja, tanpa mock)
@@ -64,7 +64,7 @@ CredentialStatus = {configured:boolean,source:'settings'|'env'|null,environment:
 - GET /api/bot-activity -> {ts,bots:[{id,pair,strategy,status,emergencyStopped,price:number|null,priceSource,lastAction,lastActionAt}],events} pantau aksi bot realtime akun sesi. Tanpa panel pantau terpisah di web (pantau per kartu bot). Polling angka realtime web (semua GET baca-saja, berhenti saat tab tersembunyi, tanpa flicker): Dashboard & Bot 1 dtk, Transaksi & Analitik 2 dtk, Profil & saldo Testnet 5 dtk, grafik per bot 1 dtk + interpolasi tampilan requestAnimationFrame (~16ms/frame, bukan data baru). Kartu bot padat: identitas -> status -> grid angka kunci -> grafik -> aksi terakhir -> tepat 3 tombol sejajar (Atur & Detail satu blok, Pause/Lanjut atau Aktifkan lagi, Stop Darurat); tanpa font bold.
 Error: {error:string} + status 4xx. Validasi input wajib.
 
-Bot = {id,pair,strategy,capitalIdr,risk,status:"aktif"|"jeda",emergencyStopped:boolean,closeOnTarget:{takeProfitPct,stopLossPct}|null,pnlPct,pnlIdr,winRate,pnlRealtime,positionDirection:"long"|"short"|null,marketIndicators:{smaFast,smaSlow,rsi,momentumPct,volatilityPct,trend:"naik"|"turun"|"sideways"}|null} (modal persis capitalIdr tersimpan di semua tampilan tanpa pembulatan ringkas; pnlIdr = terealisasi transaksi tertutup bot itu + belum terealisasi posisi terbuka pada harga testnet kini, pnlPct basis capitalIdr terkini; winRate dari transaksi tertutup bot itu; 0 bila belum ada)
+Bot = {id,pair,strategy,capitalIdr,risk,status:"aktif"|"jeda",emergencyStopped:boolean,takeProfitPct,stopLossPct,closeOnTarget:{takeProfitPct,stopLossPct}|null,pnlPct,pnlIdr,winRate,pnlRealtime,positionDirection:"long"|"short"|null,marketIndicators:{smaFast,smaSlow,rsi,momentumPct,volatilityPct,trend:"naik"|"turun"|"sideways"}|null} (modal persis capitalIdr tersimpan di semua tampilan tanpa pembulatan ringkas; pnlIdr = terealisasi transaksi tertutup bot itu + belum terealisasi posisi terbuka pada harga testnet kini, pnlPct basis capitalIdr terkini; winRate dari transaksi tertutup bot itu; 0 bila belum ada)
 Tx = {id,pair,side:"BUY"|"SELL"|"STOP_LOSS"|"SHORT"|"COVER"|"COVER_STOP_LOSS",amountIdr,priceIdr,createdAt} (SHORT buka short paper, COVER tutup short)
 Activity = {id,text,detail,amountIdr|null,createdAt}
 
@@ -75,7 +75,7 @@ service-role (SUPABASE_URL+SUPABASE_SERVICE_ROLE_KEY server-only, RLS
 aktif tanpa policy publik, migrasi supabase/migrations/0001_tuyul.sql);
 tiap request hidrasi SQLite in-memory -> handler sama -> simpan snapshot
 bila mutasi. Master key di deploy wajib env TUYUL_MASTER_KEY.
-Tabel: users(username unik lower, password_hash scrypt), bots(user_id, emergency_stopped),
+Tabel: users(username unik lower, password_hash scrypt), bots(user_id, emergency_stopped, take_profit_pct, stop_loss_pct — bot lama di-backfill dari TP/SL efektif strategi+risiko+volatilitas sebelumnya, manual tidak ditimpa migrasi),
 positions, orders(idempotency_key UNIQUE), transactions(user_id),
 settings(PK user_id+key), audit_log(user_id), exchange_credentials
 (PK user_id+environment 'testnet'|'live', api_key_enc, secret_enc,
@@ -122,5 +122,6 @@ terbuka harga testnet kini; persen profit/drawdown basis modal disetor
 profitFactor null bila tanpa loss; alokasi modal persen 1 desimal total
 tepat 100,0; bot aktif mengecualikan jeda/stop darurat; kurs USD/IDR
 Frankfurter cache 15 mnt (USD_IDR_RATE hanya override eksplisit), gagal
-= tick dilewati. Batas risiko profil dipakai engine: maxRiskPct membatasi
-nilai buy per transaksi (% modal bot), maxDrawdownPct menggantikan preset.
+= tick dilewati. TP/SL per bot (form Atur & Detail) dipakai engine bot
+itu untuk exit + trailing (arm 40% TP, giveback 20% TP) + freeze tutup
+saat target; tidak ada lagi batas risiko/drawdown global Profil.

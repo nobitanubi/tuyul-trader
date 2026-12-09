@@ -101,7 +101,7 @@ describe("FAB plus saja + tinggi grafik simetris", () => {
   it("FAB hanya ikon plus bulat 1:1", () => {
     assert.match(bots, /<PlusIcon className="fab-plus-icon" \/>/);
     assert.doesNotMatch(bots, /fab-robot-icon|fab-plus-badge/);
-    assert.match(css, /\.fab-create-bot \{[^}]*width: 64px;[^}]*height: 64px;[^}]*aspect-ratio: 1 \/ 1;[^}]*border-radius: 50%;/);
+    assert.match(css, /\.btn\.btn-create-bot\.fab-create-bot \{[^}]*width: 64px;[^}]*height: 64px;[^}]*aspect-ratio: 1 \/ 1;[^}]*border-radius: 50%;/);
   });
 
   it("semua lebar: tinggi plot = tinggi kolom kontrol zoom/mode", () => {

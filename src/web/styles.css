@@ -248,22 +248,43 @@ section > .section-head { margin-bottom: 12px; }
    di atas nav bawah sejajar tepi kanan konten aplikasi (maks 560px,
    padding 16px). Muncul/hilang diatur IntersectionObserver pada
    tombol Tambah Bot di atas. */
-.fab-create-bot {
+/* Spesifisitas dinaikkan agar gaya tombol buat bot lebar penuh
+   (.btn-create-bot: width 100%, padding besar) tidak menimpa FAB
+   dan merusak rasio 1:1-nya. */
+.btn.btn-create-bot.fab-create-bot {
   position: fixed;
   right: max(16px, calc(50vw - 264px));
   bottom: calc(96px + env(safe-area-inset-bottom));
   z-index: 40;
+  box-sizing: border-box;
+  flex: 0 0 64px;
   width: 64px;
   height: 64px;
+  min-width: 64px;
+  min-height: 64px;
+  max-width: 64px;
+  max-height: 64px;
   aspect-ratio: 1 / 1;
+  margin: 0;
   padding: 0;
+  border: none;
   border-radius: 50%;
   display: grid;
   place-items: center;
+  align-content: center;
+  justify-content: center;
+  line-height: 0;
   box-shadow: 0 14px 34px rgba(2, 4, 18, .55);
   animation: fab-in .25s ease both;
 }
-.fab-plus-icon { width: 32px; height: 32px; color: #fff; display: block; }
+.fab-plus-icon {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  margin: 0;
+  color: #fff;
+  display: block;
+}
 @keyframes fab-in {
   from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1069,6 +1090,7 @@ section > .section-head { margin-bottom: 12px; }
 .bot-panel .edit-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .bot-panel .edit-form .field:first-child { grid-column: 1 / -1; }
 .bot-panel .edit-form .bot-settings-actions { grid-column: 1 / -1; }
+.bot-panel .edit-form .field-wide { grid-column: 1 / -1; }
 .bot-panel > .btn { margin-top: 10px; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1115,7 +1137,7 @@ section > .section-head { margin-bottom: 12px; }
   position: fixed; inset: 0; z-index: 60;
   background: rgba(4, 6, 24, .72);
   display: flex; align-items: flex-end; justify-content: center;
-  padding: 16px;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
 }
 .asset-modal {
   width: 100%; max-width: 480px; max-height: min(86dvh, 720px);
@@ -1286,9 +1308,12 @@ section > .section-head { margin-bottom: 12px; }
   .mode-btn { padding: 5px 9px; font-size: .82rem; }
 }
 
-/* Header sticky semua halaman: di atas konten, di bawah modal (z 60) */
+/* Header sticky semua halaman: satu AppHeader di layout utama
+   (di luar kondisi tab), di atas konten, di bawah modal (z 60).
+   flex:none mencegah header menyusut di kolom flex .app. */
+html { scroll-padding-top: calc(140px + env(safe-area-inset-top)); }
 .app-header {
-  position: sticky; top: 0; z-index: 40;
+  position: sticky; top: 0; z-index: 40; flex: 0 0 auto;
   padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
   background: rgba(10, 13, 42, .88);
   -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);

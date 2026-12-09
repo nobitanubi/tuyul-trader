@@ -13,6 +13,8 @@ export interface Bot {
   risk: Risk;
   status: BotStatus;
   emergencyStopped: boolean;
+  takeProfitPct: number;
+  stopLossPct: number;
   closeOnTarget?: { takeProfitPct: number; stopLossPct: number } | null;
   pnlPct: number;
   pnlIdr: number;
@@ -215,8 +217,6 @@ export interface ProfileData {
   mode: Mode;
   settings: {
     notifications: boolean;
-    maxRiskPct: number;
-    maxDrawdownPct: number;
   };
 }
 

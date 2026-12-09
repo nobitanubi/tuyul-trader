@@ -250,11 +250,13 @@ describe('daftar akun multi-pengguna', () => {
       assert.equal(res.status, 404, JSON.stringify(res.body));
     }
 
-    const patched = await patch('/api/settings', { maxRiskPct: 9 }, aliceCookie);
-    assert.equal(patched.body.settings.maxRiskPct, 9);
+    const aliceBefore = await api('/api/profile', { cookie: aliceCookie });
+    const patched = await patch('/api/settings', { notifications: !aliceBefore.body.settings.notifications }, aliceCookie);
+    assert.equal(patched.body.settings.notifications, !aliceBefore.body.settings.notifications);
     const bobProfile = await api('/api/profile', { cookie: bobCookie });
     assert.equal(bobProfile.body.username, 'bob');
-    assert.equal(bobProfile.body.settings.maxRiskPct, 5);
+    assert.equal(bobProfile.body.settings.notifications, true, 'settings Alice tidak bocor ke Bob');
+    assert.equal('maxRiskPct' in bobProfile.body.settings, false);
 
     const kill = await post('/api/kill-switch', { enabled: true }, aliceCookie);
     assert.equal(kill.body.killSwitch, true);

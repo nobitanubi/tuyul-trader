@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement, type TouchEvent as ReactTouchEvent } from "react";
 import { api, AUTH_EXPIRED_EVENT } from "./api";
 import type { AuthMe, Health } from "./types";
 import Login from "./pages/Login";
@@ -11,6 +11,7 @@ import Transactions from "./pages/Transactions";
 import Bots from "./pages/Bots";
 import Analytics from "./pages/Analytics";
 import Profile from "./pages/Profile";
+import { isPageSwipeExcludedTarget, tabForPageSwipe } from "./page-swipe";
 
 type Tab = "dashboard" | "transaksi" | "bot" | "analitik" | "profil";
 
@@ -47,6 +48,12 @@ export default function App() {
   // Klik kartu bot beranda menuju kartu terpilih: lewati scroll-to-top sekali.
   const skipScrollTopRef = useRef(false);
   const tickIntervalRef = useRef<number | null>(null);
+  const pageSwipeRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    startedAt: number;
+  } | null>(null);
 
   // Picu satu siklus bot saat dashboard dibuka; server yang men-throttle,
   // error (termasuk throttle) sengaja diabaikan.
@@ -140,6 +147,66 @@ export default function App() {
     };
   }, [tab, authState]);
 
+  // Swipe halaman hanya dari konten utama. Gestur milik swap kartu bot,
+  // grafik, modal, input/slider, dan area horizontal lain dikecualikan
+  // di titik sentuh awal; sentuhan kedua atau gerakan vertikal yang
+  // dominan membatalkan swipe agar scroll biasa tidak tabrakan.
+  const onPageTouchStart = (event: ReactTouchEvent<HTMLElement>) => {
+    pageSwipeRef.current = null;
+    if (event.touches.length !== 1) return;
+    if (document.querySelector('[aria-modal="true"]')) return;
+    if (isPageSwipeExcludedTarget(event.target)) return;
+    const touch = event.touches[0];
+    pageSwipeRef.current = {
+      id: touch.identifier,
+      x: touch.clientX,
+      y: touch.clientY,
+      startedAt: performance.now(),
+    };
+  };
+
+  const onPageTouchMove = (event: ReactTouchEvent<HTMLElement>) => {
+    const start = pageSwipeRef.current;
+    if (!start) return;
+    if (event.touches.length !== 1) {
+      pageSwipeRef.current = null;
+      return;
+    }
+    const touch = event.touches[0];
+    if (touch.identifier !== start.id) {
+      pageSwipeRef.current = null;
+      return;
+    }
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dy) > 24 && Math.abs(dy) > Math.abs(dx)) {
+      pageSwipeRef.current = null;
+    }
+  };
+
+  const onPageTouchEnd = (event: ReactTouchEvent<HTMLElement>) => {
+    const start = pageSwipeRef.current;
+    pageSwipeRef.current = null;
+    if (!start || event.touches.length > 0) return;
+    if (document.querySelector('[aria-modal="true"]')) return;
+    const touch = Array.from(event.changedTouches).find(
+      (changed) => changed.identifier === start.id,
+    );
+    if (!touch) return;
+    const nextTab = tabForPageSwipe(
+      TABS.map((item) => item.key),
+      tab,
+      touch.clientX - start.x,
+      touch.clientY - start.y,
+      performance.now() - start.startedAt,
+    );
+    if (nextTab) setTab(nextTab);
+  };
+
+  const onPageTouchCancel = () => {
+    pageSwipeRef.current = null;
+  };
+
   if (authState === "checking") {
     return (
       <div className="app">
@@ -188,7 +255,13 @@ export default function App() {
       )}
 
       <PwaInstallPrompt />
-      <main className="main">
+      <main
+        className="main"
+        onTouchStart={onPageTouchStart}
+        onTouchMove={onPageTouchMove}
+        onTouchEnd={onPageTouchEnd}
+        onTouchCancel={onPageTouchCancel}
+      >
         {tab === "dashboard" && (
           <Dashboard
             goBots={(botId) => {

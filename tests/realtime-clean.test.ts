@@ -130,7 +130,7 @@ describe('migrasi bersih dummy akun nobi', () => {
       .prepare("UPDATE settings SET value = 'true' WHERE user_id = 1 AND key = 'killSwitch'")
       .run();
     source
-      .prepare("UPDATE settings SET value = '7' WHERE user_id = 1 AND key = 'maxRiskPct'")
+      .prepare("UPDATE settings SET value = 'false' WHERE user_id = 1 AND key = 'notifications'")
       .run();
     source
       .prepare(
@@ -170,10 +170,10 @@ describe('migrasi bersih dummy akun nobi', () => {
       .prepare("SELECT value FROM settings WHERE user_id = 1 AND key = 'killSwitch'")
       .get() as { value: string };
     assert.equal(kill.value, 'true', 'kill switch global dipertahankan');
-    const risk = target
-      .prepare("SELECT value FROM settings WHERE user_id = 1 AND key = 'maxRiskPct'")
+    const notif = target
+      .prepare("SELECT value FROM settings WHERE user_id = 1 AND key = 'notifications'")
       .get() as { value: string };
-    assert.equal(risk.value, '7');
+    assert.equal(notif.value, 'false');
 
     // Idempoten: data nyata setelah bersih tidak dihapus migrasi lagi.
     const realBotId = insertBot(target, 1, 0);

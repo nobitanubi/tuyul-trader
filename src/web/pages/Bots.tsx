@@ -5,7 +5,8 @@ import { balanceToneClass, num, pct, pctPlain, rp, rpSigned, riskLabel, strategy
 import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
 import { MoneyInput } from "../components/MoneyInput";
-import { ConfirmDialog, CustomSelect } from "../components/controls";
+import { ConfirmDialog, CustomSelect, NumberField } from "../components/controls";
+import { strategyExitLevels } from "../../shared/strategy";
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, PlusIcon, TargetIcon } from "../components/icons";
 import { pairsFromAssetConfig, readSelectedAssets } from "../asset-config";
 
@@ -80,7 +81,7 @@ function StrategySection({
   data: StrategyRecommendationData | null;
   onApply: () => void;
 }) {
-  const [open, setOpen] = useState<"rekomendasi" | "pelajari" | null>("rekomendasi");
+  const [open, setOpen] = useState<"rekomendasi" | "pelajari" | null>(null);
   const baseId = useId().replace(/:/g, "");
   const toggle = (panel: "rekomendasi" | "pelajari") =>
     setOpen((current) => (current === panel ? null : panel));
@@ -381,6 +382,8 @@ export default function Bots({
   const [editCapital, setEditCapital] = useState(0);
   const [editRisk, setEditRisk] = useState<Risk>("sedang");
   const [editStrategy, setEditStrategy] = useState<Strategy>("scalping");
+  const [editTakeProfit, setEditTakeProfit] = useState("");
+  const [editStopLoss, setEditStopLoss] = useState("");
   // Rekomendasi cerdas yang sama untuk aset bot di modal Atur & Detail.
   const [editRecommendation, setEditRecommendation] = useState<StrategyRecommendationData | null>(null);
   const [editRecommendationLoading, setEditRecommendationLoading] = useState(false);
@@ -421,6 +424,10 @@ export default function Bots({
     setEditStrategy(rec.strategy);
     setEditRisk(rec.risk);
     setEditCapital(rec.capitalIdr);
+    const openBot = data?.bots.find((b) => b.id === openPanel);
+    const auto = strategyExitLevels(rec.strategy, rec.risk, openBot?.assetProfile?.volatilityPct ?? null);
+    setEditTakeProfit(String(auto.takeProfitPct));
+    setEditStopLoss(String(auto.stopLossPct));
   };
 
   // Selalu dari state terakhir (functional) supaya angka kartu —
@@ -537,12 +544,22 @@ export default function Bots({
     run(async () => {
       if (!Number.isFinite(editCapital) || editCapital <= 0)
         throw new Error("Modal harus lebih dari Rp0.");
+      const takeProfitPct = Number(editTakeProfit.replace(",", "."));
+      const stopLossPct = Number(editStopLoss.replace(",", "."));
+      if (!Number.isFinite(takeProfitPct) || takeProfitPct < 0.01 || takeProfitPct > 100)
+        throw new Error("Take Profit (TP) harus antara 0,01–100%.");
+      if (!Number.isFinite(stopLossPct) || stopLossPct < 0.01 || stopLossPct > 100)
+        throw new Error("Stop Loss (SL) harus antara 0,01–100%.");
+      if (!(takeProfitPct > stopLossPct))
+        throw new Error("Take Profit (TP) harus lebih besar dari Stop Loss (SL).");
       setBusy(bot.id);
       try {
         const { bot: updated } = await api.patch<{ bot: Bot }>(`/api/bots/${bot.id}`, {
           capitalIdr: Math.round(editCapital),
           risk: editRisk,
           strategy: editStrategy,
+          takeProfitPct,
+          stopLossPct,
         });
         replaceBot(updated);
         // Form + detail langsung memakai nilai tersimpan dari server
@@ -550,6 +567,8 @@ export default function Bots({
         setEditCapital(updated.capitalIdr);
         setEditRisk(updated.risk);
         setEditStrategy(updated.strategy);
+        setEditTakeProfit(String(updated.takeProfitPct));
+        setEditStopLoss(String(updated.stopLossPct));
         setNotice(`Pengaturan bot ${updated.pair} disimpan. Modal ${rp(updated.capitalIdr)}.`);
         setOpenPanel(null);
       } finally {
@@ -728,6 +747,8 @@ export default function Bots({
                 setEditCapital(b.capitalIdr);
                 setEditRisk(b.risk);
                 setEditStrategy(b.strategy);
+                setEditTakeProfit(String(b.takeProfitPct ?? b.assetProfile?.takeProfitPct ?? ""));
+                setEditStopLoss(String(b.stopLossPct ?? b.assetProfile?.stopLossPct ?? ""));
               }}
               onToggle={(b) => void toggle(b)}
               onEmergencyStop={askEmergencyStop}
@@ -772,7 +793,7 @@ export default function Bots({
                         onChange={setEditStrategy}
                       />
                     </label>
-                    <label className="field">
+                    <label className="field field-wide">
                       <span>Risiko</span>
                       <CustomSelect
                         ariaLabel="Risiko"
@@ -782,9 +803,42 @@ export default function Bots({
                           { value: "sedang", label: "Sedang" },
                           { value: "tinggi", label: "Tinggi" },
                         ]}
-                        onChange={setEditRisk}
+                        onChange={(nextRisk) => {
+                          setEditRisk(nextRisk);
+                          // TP/SL terisi otomatis saat risiko dipilih;
+                          // edit manual sesudahnya tidak ditimpa sampai
+                          // risiko diganti lagi.
+                          const auto = strategyExitLevels(editStrategy, nextRisk, bot.assetProfile?.volatilityPct ?? null);
+                          setEditTakeProfit(String(auto.takeProfitPct));
+                          setEditStopLoss(String(auto.stopLossPct));
+                        }}
                       />
                     </label>
+                    <label className="field">
+                      <span>Take Profit / TP (%)</span>
+                      <NumberField
+                        ariaLabel="Take Profit TP persen"
+                        min={0}
+                        max={100}
+                        step={0.1}
+                        value={editTakeProfit}
+                        onChange={setEditTakeProfit}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Stop Loss / SL (%)</span>
+                      <NumberField
+                        ariaLabel="Stop Loss SL persen"
+                        min={0}
+                        max={100}
+                        step={0.1}
+                        value={editStopLoss}
+                        onChange={setEditStopLoss}
+                      />
+                    </label>
+                    <p className="muted small field-wide">
+                      TP/SL terisi otomatis saat risiko dipilih dan bisa diedit manual; edit manual tidak ditimpa kecuali risiko diganti lagi.
+                    </p>
                     <div className="bot-settings-actions">
                       <button
                         type="button"

@@ -4,7 +4,7 @@ import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
 import { balanceToneClass, rp } from "../format";
 import { ErrorBox, Loading, Toast, Toggle, useLivePolling, useToast, useLoad } from "../components/ui";
 import { useTradeMode } from "../components/trade-mode";
-import { ConfirmDialog, NumberField, PasswordField } from "../components/controls";
+import { ConfirmDialog, PasswordField } from "../components/controls";
 import { BellIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, KeyIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
 
 export default function Profile({
@@ -24,8 +24,6 @@ export default function Profile({
   const health = useLoad<Health>(() => api.get("/api/health"));
   const { isLive, label } = useTradeMode();
   const [killSwitch, setKillSwitch] = useState<boolean | null>(null);
-  const [maxRisk, setMaxRisk] = useState("");
-  const [maxDrawdown, setMaxDrawdown] = useState("");
   const [notice, setNotice] = useToast();
   const [actionError, setActionError] = useToast();
   const [busy, setBusy] = useState(false);
@@ -48,8 +46,6 @@ export default function Profile({
 
   useEffect(() => {
     if (data) {
-      setMaxRisk(String(data.settings.maxRiskPct));
-      setMaxDrawdown(String(data.settings.maxDrawdownPct));
       if (data.exchangeCredentials) setCredStatus(data.exchangeCredentials);
     }
   }, [data]);
@@ -458,51 +454,8 @@ export default function Profile({
         {menuRow(
           "risk",
           <WarningIcon />,
-          "Batas Risiko",
+          "Stop Darurat",
           <>
-            <form
-              className="form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const r = Number(maxRisk);
-                const d = Number(maxDrawdown);
-                if (!Number.isFinite(r) || r <= 0 || r > 100) {
-                  setActionError("Batas risiko harus antara 0–100%.");
-                  return;
-                }
-                if (!Number.isFinite(d) || d <= 0 || d > 100) {
-                  setActionError("Batas drawdown harus antara 0–100%.");
-                  return;
-                }
-                void patchSettings({ maxRiskPct: r, maxDrawdownPct: d });
-              }}
-            >
-              <label className="field">
-                <span>Batas risiko per transaksi (%)</span>
-                <NumberField
-                  ariaLabel="Batas risiko per transaksi (%)"
-                  min={0}
-                  max={100}
-                  step={0.1}
-                  value={maxRisk}
-                  onChange={setMaxRisk}
-                />
-              </label>
-              <label className="field">
-                <span>Batas drawdown maksimum (%)</span>
-                <NumberField
-                  ariaLabel="Batas drawdown maksimum (%)"
-                  min={0}
-                  max={100}
-                  step={0.1}
-                  value={maxDrawdown}
-                  onChange={setMaxDrawdown}
-                />
-              </label>
-              <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
-                Simpan batas risiko
-              </button>
-            </form>
             <div className={`kill-box ${killSwitch ? "kill-on" : ""}`}>
               <div>
                 <strong>Stop darurat</strong>
@@ -545,7 +498,7 @@ export default function Profile({
             {isLive ? <li>Mode Live memakai uang asli dan berisiko rugi. Eksekusi trading Live masih terkunci.</li> : <li>Modal &amp; profit dashboard adalah simulasi/paper (bukan uang asli), terpisah dari saldo Binance Testnet asli.</li>}
             {isLive ? <li>API key Live belum bisa diisi sampai aktivasi final. Nanti wajib trade-only tanpa withdrawal.</li> : <li>Isi API key testnet di menu API Key, lalu Tes koneksi untuk melihat saldo testnet asli.</li>}
             <li>Tiap kartu bot punya Pause/Lanjut dan Stop Darurat per bot. Pause hanya menjeda; Stop Darurat menampilkan peringatan status transaksi berjalan dengan pilihan batal, tutup saat target TP/SL (bot tidak membuka posisi baru), atau tutup sekarang; setelah posisi tertutup bot terkunci sampai tombol Aktifkan lagi ditekan.</li>
-            <li>Stop darurat global di menu Batas Risiko menghentikan semua bot akun kamu.</li>
+            <li>Stop darurat global di menu Stop Darurat menghentikan semua bot akun kamu.</li>
             {isLive ? <li>Mode Live dipilih, tetapi order uang asli belum berjalan.</li> : <li>Mode Testnet aktif: dana uji, bukan uang asli.</li>}
           </ul>,
         )}

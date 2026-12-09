@@ -50,9 +50,9 @@ describe("FAB Buat Bot Baru", () => {
   });
 
   it("FAB melayang di atas nav bawah dengan gradien yang sama", () => {
-    assert.match(css, /\.fab-create-bot \{[^}]*position: fixed;/);
-    assert.match(css, /\.fab-create-bot \{[^}]*bottom: calc\(96px \+ env\(safe-area-inset-bottom\)\)/);
-    assert.match(css, /\.fab-create-bot \{[^}]*z-index: 40;/);
+    assert.match(css, /\.btn\.btn-create-bot\.fab-create-bot \{[^}]*position: fixed;/);
+    assert.match(css, /\.btn\.btn-create-bot\.fab-create-bot \{[^}]*bottom: calc\(96px \+ env\(safe-area-inset-bottom\)\)/);
+    assert.match(css, /\.btn\.btn-create-bot\.fab-create-bot \{[^}]*z-index: 40;/);
     assert.match(
       css,
       /\.btn-create-bot \{[^}]*background: linear-gradient\(100deg, #8b5cf6 5%, #6366f1 38%, #14b8a6 78%, #22c55e 105%\)/,
@@ -62,11 +62,15 @@ describe("FAB Buat Bot Baru", () => {
   it("FAB ikon plus saja, bulat simetris rasio 1:1 tanpa teks", () => {
     assert.match(bots, /<PlusIcon className="fab-plus-icon" \/>/);
     assert.doesNotMatch(bots, /fab-robot-icon|fab-plus-badge|fab-icon-wrap/);
-    assert.match(css, /\.fab-plus-icon \{ width: 32px; height: 32px;/);
+    assert.match(css, /\.fab-plus-icon \{[^}]*width: 32px;[^}]*height: 32px;/);
     assert.match(bots, /aria-label="Buat Bot Baru"/);
     // Tidak ada teks terlihat di dalam FAB.
     assert.doesNotMatch(bots, /fab-create-bot"[\s\S]*?>\s*Buat Bot Baru\s*<\/button>/);
-    assert.match(css, /\.fab-create-bot \{[^}]*width: 64px;[^}]*height: 64px;[^}]*aspect-ratio: 1 \/ 1;[^}]*padding: 0;[^}]*border-radius: 50%;/);
+    assert.match(css, /\.btn\.btn-create-bot\.fab-create-bot \{[^}]*width: 64px;[^}]*height: 64px;[^}]*aspect-ratio: 1 \/ 1;[^}]*padding: 0;[^}]*border-radius: 50%;/);
+    // Geometri dikunci agar padding/width tombol buat bot tidak menimpa.
+    assert.match(css, /\.btn\.btn-create-bot\.fab-create-bot \{[^}]*box-sizing: border-box;[^}]*flex: 0 0 64px;[^}]*min-width: 64px;[^}]*min-height: 64px;[^}]*max-width: 64px;[^}]*max-height: 64px;/);
+    assert.match(css, /\.btn\.btn-create-bot\.fab-create-bot \{[^}]*display: grid;[^}]*place-items: center;/);
+    assert.match(css, /\.fab-plus-icon \{[^}]*flex: none;[^}]*margin: 0;/);
   });
 
   it("nav bawah: Analitik dan Transaksi bertukar posisi, Bot tetap tengah", () => {

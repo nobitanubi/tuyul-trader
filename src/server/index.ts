@@ -57,8 +57,8 @@ import {
   serializeDb,
   supabaseConfig,
 } from './store.js';
-import { EmergencyStopError, emergencyStopBot, ensureBotEmergencyStopColumn, ensureEngineTable, ensureTransactionSides, runEngineTick } from './engine.js';
-import { assetProfile, computeIndicators, recommendStrategy, type AssetProfile, type MarketIndicators, type StrategyKind } from '../shared/strategy.js';
+import { EmergencyStopError, emergencyStopBot, ensureBotEmergencyStopColumn, ensureBotTpSlColumns, ensureEngineTable, ensureTransactionSides, runEngineTick } from './engine.js';
+import { assetProfile, computeIndicators, recommendStrategy, strategyExitLevels, type AssetProfile, type MarketIndicators, type StrategyKind } from '../shared/strategy.js';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -113,6 +113,8 @@ function createSchema(): void {
     close_on_target INTEGER NOT NULL DEFAULT 0,
     close_target_tp_pct REAL,
     close_target_sl_pct REAL,
+    take_profit_pct REAL,
+    stop_loss_pct REAL,
     pnl_idr     INTEGER NOT NULL DEFAULT 0,
     pnl_pct     REAL    NOT NULL DEFAULT 0,
     win_rate    REAL    NOT NULL DEFAULT 0,
@@ -199,8 +201,6 @@ function tableColumns(table: string): Set<string> {
 
 const SETTING_DEFAULTS: Record<string, string> = {
   notifications: 'true',
-  maxRiskPct: '5',
-  maxDrawdownPct: '10',
   killSwitch: 'false',
 };
 function seedSettingsForUser(userId: number): void {
@@ -230,15 +230,12 @@ const killSwitchOn = (userId: number): boolean =>
 
 interface Settings {
   notifications: boolean;
-  maxRiskPct: number;
-  maxDrawdownPct: number;
 }
 function readSettings(userId: number): Settings {
-  return {
-    notifications: getSetting(userId, 'notifications') === 'true',
-    maxRiskPct: Number(getSetting(userId, 'maxRiskPct')) || 0,
-    maxDrawdownPct: Number(getSetting(userId, 'maxDrawdownPct')) || 0,
-  };
+  // Pengaturan risiko/TP-SL global di Profil sudah dihapus: TP/SL
+  // kini per bot (bots.take_profit_pct/stop_loss_pct). Baris settings
+  // lama maxRiskPct/maxDrawdownPct di snapshot tidak dibaca lagi.
+  return { notifications: getSetting(userId, 'notifications') === 'true' };
 }
 
 // ----------------------------------------------------------------------- seed
@@ -354,6 +351,7 @@ export function initDb(
   if (snapshot) hydrateDb(db, snapshot);
   seedIfEmpty();
   migrateLegacyState();
+  ensureBotTpSlColumns(db);
   cleanLegacyDummy();
   initAuth(db);
 }
@@ -399,6 +397,8 @@ interface BotRow {
   close_on_target?: number;
   close_target_tp_pct?: number | null;
   close_target_sl_pct?: number | null;
+  take_profit_pct?: number | null;
+  stop_loss_pct?: number | null;
   pnl_idr: number;
   pnl_pct: number;
   win_rate: number;
@@ -411,6 +411,8 @@ interface Bot {
   risk: string;
   status: string;
   emergencyStopped: boolean;
+  takeProfitPct: number;
+  stopLossPct: number;
   closeOnTarget: { takeProfitPct: number; stopLossPct: number } | null;
   pnlPct: number;
   pnlIdr: number;
@@ -437,6 +439,12 @@ const toBot = (r: BotRow): Bot => ({
   risk: r.risk,
   status: r.status,
   emergencyStopped: Boolean(r.emergency_stopped),
+  takeProfitPct: r.take_profit_pct !== null && r.take_profit_pct !== undefined && r.take_profit_pct > 0
+    ? r.take_profit_pct
+    : strategyExitLevels((['scalping', 'dca', 'grid'].includes(r.strategy) ? r.strategy : 'scalping') as StrategyKind, r.risk).takeProfitPct,
+  stopLossPct: r.stop_loss_pct !== null && r.stop_loss_pct !== undefined && r.stop_loss_pct > 0
+    ? r.stop_loss_pct
+    : strategyExitLevels((['scalping', 'dca', 'grid'].includes(r.strategy) ? r.strategy : 'scalping') as StrategyKind, r.risk).stopLossPct,
   closeOnTarget: r.close_on_target
     ? { takeProfitPct: r.close_target_tp_pct ?? 0, stopLossPct: r.close_target_sl_pct ?? 0 }
     : null,
@@ -450,7 +458,7 @@ const toBot = (r: BotRow): Bot => ({
   trailing: null,
 });
 const BOT_COLS =
-  'id, pair, strategy, capital_idr, risk, status, emergency_stopped, close_on_target, close_target_tp_pct, close_target_sl_pct, pnl_idr, pnl_pct, ' +
+  'id, pair, strategy, capital_idr, risk, status, emergency_stopped, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct, pnl_idr, pnl_pct, ' +
   "(SELECT CASE WHEN COUNT(*) = 0 THEN 0 ELSE 100.0 * SUM(amount_idr > 0) / COUNT(*) END " +
   "FROM transactions WHERE bot_id = bots.id AND side IN ('SELL', 'STOP_LOSS', 'COVER', 'COVER_STOP_LOSS')) AS win_rate";
 function listBots(userId: number): Bot[] {
@@ -532,7 +540,15 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
     const history = histories.get(bot.id) ?? [];
     const indicators = currentPrice !== null ? computeIndicators([...history, currentPrice]) : computeIndicators(history);
     const strategyKind = (['scalping', 'dca', 'grid'].includes(bot.strategy) ? bot.strategy : 'scalping') as StrategyKind;
-    const profile = assetProfile(strategyKind, bot.risk, indicators?.volatilityPct ?? null);
+    const marketProfile = assetProfile(strategyKind, bot.risk, indicators?.volatilityPct ?? null);
+    // TP/SL yang ditampilkan = nilai per bot yang dipakai engine.
+    const profile = {
+      ...marketProfile,
+      takeProfitPct: bot.takeProfitPct,
+      stopLossPct: bot.stopLossPct,
+      trailingArmPct: Number((bot.takeProfitPct * 0.4).toFixed(4)),
+      trailingGivebackPct: Number(Math.max(0.05, bot.takeProfitPct * 0.2).toFixed(4)),
+    };
     const peakPnlPct = pos ? Math.max(peaks.get(bot.id) ?? 0, 0) : 0;
     const trailingActive = Boolean(pos) && peakPnlPct >= profile.trailingArmPct;
     return {
@@ -836,11 +852,25 @@ function validAmountIdr(value: unknown, field: string): number {
   }
   return value;
 }
-function validPct(value: unknown, field: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100) {
-    throw bad(`${field} harus angka 0–100`);
+function validTpSlPct(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.01 || value > 100) {
+    throw bad(`${field} harus angka 0,01–100 (%)`);
   }
-  return value;
+  return Number(value.toFixed(4));
+}
+function validTpSlPair(takeProfitPct: number, stopLossPct: number): void {
+  if (!(takeProfitPct > stopLossPct)) {
+    throw bad('Take Profit (TP) harus lebih besar dari Stop Loss (SL).');
+  }
+}
+/** Volatilitas terukur bot dari riwayat engine (untuk auto-isi TP/SL saat risiko diganti). */
+function botVolatilityPct(botId: number): number | null {
+  try {
+    const row = db.prepare('SELECT history_json FROM engine_state WHERE bot_id = ?').get(botId) as { history_json: string } | undefined;
+    const history = row ? JSON.parse(row.history_json) as unknown : null;
+    if (!Array.isArray(history)) return null;
+    return computeIndicators(history.filter((v): v is number => typeof v === 'number' && v > 0))?.volatilityPct ?? null;
+  } catch { return null; }
 }
 
 // --------------------------------------------------------------------- market
@@ -1348,13 +1378,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const strategy = validEnum(body.strategy, STRATEGIES, 'strategy');
     const capitalIdr = validAmountIdr(body.capitalIdr, 'capitalIdr');
     const risk = validEnum(body.risk, RISKS, 'risk');
+    const defaults = strategyExitLevels(strategy, risk);
+    const takeProfitPct = 'takeProfitPct' in body ? validTpSlPct(body.takeProfitPct, 'takeProfitPct') : defaults.takeProfitPct;
+    const stopLossPct = 'stopLossPct' in body ? validTpSlPct(body.stopLossPct, 'stopLossPct') : defaults.stopLossPct;
+    validTpSlPair(takeProfitPct, stopLossPct);
     const user = getUser(account.id);
     const inserted = db
       .prepare(
-        `INSERT INTO bots (user_id, pair, strategy, capital_idr, risk, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'aktif', ?, ?)`,
+        `INSERT INTO bots (user_id, pair, strategy, capital_idr, risk, status, take_profit_pct, stop_loss_pct, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'aktif', ?, ?, ?, ?)`,
       )
-      .run(user.id, pair, strategy, capitalIdr, risk, nowIso(), nowIso());
+      .run(user.id, pair, strategy, capitalIdr, risk, takeProfitPct, stopLossPct, nowIso(), nowIso());
     const bot = await realtimeBot(account.id, Number(inserted.lastInsertRowid));
     audit('bot.create', bot, account.id);
     return sendJson(res, 201, { bot });
@@ -1416,23 +1450,39 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
     if (method === 'PATCH' && !isToggle) {
       const body = await readJsonBody(req);
-      getBotRow(id, account.id); // 404 bila tidak ada
+      const existing = getBotRow(id, account.id); // 404 bila tidak ada
       const updates: string[] = [];
       const values: (string | number)[] = [];
-      if ('capitalIdr' in body) {
-        updates.push('capital_idr = ?');
-        values.push(validAmountIdr(body.capitalIdr, 'capitalIdr'));
+      // Validasi semua field dulu sebelum menulis apa pun.
+      const nextCapital = 'capitalIdr' in body ? validAmountIdr(body.capitalIdr, 'capitalIdr') : undefined;
+      const nextRisk = 'risk' in body ? validEnum(body.risk, RISKS, 'risk') : undefined;
+      const nextStrategy = 'strategy' in body ? validEnum(body.strategy, STRATEGIES, 'strategy') : undefined;
+      const existingBot = toBot(existing);
+      let nextTakeProfit = 'takeProfitPct' in body ? validTpSlPct(body.takeProfitPct, 'takeProfitPct') : undefined;
+      let nextStopLoss = 'stopLossPct' in body ? validTpSlPct(body.stopLossPct, 'stopLossPct') : undefined;
+      // Risiko diganti tanpa TP/SL eksplisit: auto-isi TP/SL dari
+      // strategi (baru bila ikut diganti) + risiko baru + volatilitas
+      // bot ini. Edit manual TP/SL yang dikirim bersamaan menang dan
+      // tidak ditimpa sampai risiko diganti lagi tanpa TP/SL manual.
+      if (nextRisk !== undefined && nextTakeProfit === undefined && nextStopLoss === undefined) {
+        const auto = strategyExitLevels(
+          (nextStrategy ?? existingBot.strategy) as StrategyKind,
+          nextRisk,
+          botVolatilityPct(id),
+        );
+        nextTakeProfit = auto.takeProfitPct;
+        nextStopLoss = auto.stopLossPct;
       }
-      if ('risk' in body) {
-        updates.push('risk = ?');
-        values.push(validEnum(body.risk, RISKS, 'risk'));
+      if (nextTakeProfit !== undefined || nextStopLoss !== undefined) {
+        validTpSlPair(nextTakeProfit ?? existingBot.takeProfitPct, nextStopLoss ?? existingBot.stopLossPct);
       }
-      if ('strategy' in body) {
-        updates.push('strategy = ?');
-        values.push(validEnum(body.strategy, STRATEGIES, 'strategy'));
-      }
+      if (nextCapital !== undefined) { updates.push('capital_idr = ?'); values.push(nextCapital); }
+      if (nextRisk !== undefined) { updates.push('risk = ?'); values.push(nextRisk); }
+      if (nextStrategy !== undefined) { updates.push('strategy = ?'); values.push(nextStrategy); }
+      if (nextTakeProfit !== undefined) { updates.push('take_profit_pct = ?'); values.push(nextTakeProfit); }
+      if (nextStopLoss !== undefined) { updates.push('stop_loss_pct = ?'); values.push(nextStopLoss); }
       if (updates.length === 0) {
-        throw bad('Tidak ada field valid untuk diubah (capitalIdr, risk, strategy)');
+        throw bad('Tidak ada field valid untuk diubah (capitalIdr, risk, strategy, takeProfitPct, stopLossPct)');
       }
       updates.push('updated_at = ?');
       values.push(nowIso(), id, account.id);
@@ -1733,17 +1783,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     // Validasi SEMUA field sebelum menulis apa pun: request 400 tidak
     // boleh meninggalkan perubahan parsial yang ikut tersimpan snapshot.
     const updates: [string, string][] = [];
+    for (const key of Object.keys(body)) {
+      if (key !== 'notifications') throw bad(`Field settings tidak dikenal: ${key}`);
+    }
     if ('notifications' in body) {
       if (typeof body.notifications !== 'boolean') throw bad('notifications harus boolean');
       updates.push(['notifications', String(body.notifications)]);
     }
-    if ('maxRiskPct' in body) {
-      updates.push(['maxRiskPct', String(validPct(body.maxRiskPct, 'maxRiskPct'))]);
-    }
-    if ('maxDrawdownPct' in body) {
-      updates.push(['maxDrawdownPct', String(validPct(body.maxDrawdownPct, 'maxDrawdownPct'))]);
-    }
-    if (updates.length === 0) throw bad('Tidak ada field valid untuk diubah (notifications, maxRiskPct, maxDrawdownPct)');
+    if (updates.length === 0) throw bad('Tidak ada field valid untuk diubah (notifications)');
     for (const [key, value] of updates) setSetting(account.id, key, value);
     const settings = readSettings(account.id);
     audit('settings.update', settings, account.id);

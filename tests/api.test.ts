@@ -423,31 +423,18 @@ describe('API Tuyul Trader', () => {
     assert.equal(typeof profile.body.exchangeConnected, 'boolean');
     assert.ok(['paper', 'testnet'].includes(profile.body.mode));
     assert.equal(typeof profile.body.settings?.notifications, 'boolean');
-    assertNumber(profile.body.settings?.maxRiskPct, 'settings.maxRiskPct');
-    assertNumber(profile.body.settings?.maxDrawdownPct, 'settings.maxDrawdownPct');
+    assert.equal('maxRiskPct' in profile.body.settings, false, 'pengaturan risiko global Profil dihapus');
+    assert.equal('maxDrawdownPct' in profile.body.settings, false, 'pengaturan drawdown global Profil dihapus');
     const orig: Record<string, any> = { ...profile.body.settings };
     originalSettings = orig;
 
-    const next = {
-      notifications: !orig.notifications,
-      maxRiskPct: orig.maxRiskPct === 7 ? 8 : 7,
-      maxDrawdownPct: orig.maxDrawdownPct === 12 ? 13 : 12,
-    };
+    const next = { notifications: !orig.notifications };
     try {
       const patched = await patch('/api/settings', next);
       assert.equal(patched.status, 200, JSON.stringify(patched.body));
-      assert.deepEqual(
-        {
-          notifications: patched.body.settings.notifications,
-          maxRiskPct: patched.body.settings.maxRiskPct,
-          maxDrawdownPct: patched.body.settings.maxDrawdownPct,
-        },
-        next,
-      );
+      assert.deepEqual(patched.body.settings, next);
       const afterPatch = await api('/api/profile');
       assert.equal(afterPatch.body.settings.notifications, next.notifications);
-      assert.equal(afterPatch.body.settings.maxRiskPct, next.maxRiskPct);
-      assert.equal(afterPatch.body.settings.maxDrawdownPct, next.maxDrawdownPct);
     } finally {
       await patch('/api/settings', originalSettings);
     }
