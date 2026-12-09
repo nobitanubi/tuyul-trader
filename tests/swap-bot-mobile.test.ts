@@ -44,6 +44,32 @@ describe("mode swap kartu bot mobile", () => {
     assert.match(css, /\.bot-chart-plot \.bot-chart-svg \{ touch-action: none;/);
   });
 
+  it("panah kiri/kanan tepi kartu hanya tampil saat disentuh", () => {
+    // Sentuh tampil, lepas hilang sesaat kemudian.
+    assert.match(bots, /const \[showSwapArrows, setShowSwapArrows\] = useState\(false\);/);
+    assert.match(bots, /onTouchStart=\{revealSwapArrows\}/);
+    assert.match(bots, /onTouchEnd=\{scheduleHideSwapArrows\}/);
+    assert.match(bots, /onTouchCancel=\{scheduleHideSwapArrows\}/);
+    assert.match(bots, /setShowSwapArrows\(false\);\n    \}, 1_500\);/);
+    assert.match(bots, /bot-swap-wrap\$\{showSwapArrows \? " is-touching" : ""\}/);
+    // Klik pindah bot sebelumnya/berikutnya, ujung nonaktif.
+    assert.match(bots, /aria-label="Bot sebelumnya"/);
+    assert.match(bots, /onClick=\{\(\) => scrollToBotIndex\(activeBotIndex - 1\)\}/);
+    assert.match(bots, /disabled=\{activeBotIndex <= 0\}/);
+    assert.match(bots, /aria-label="Bot berikutnya"/);
+    assert.match(bots, /onClick=\{\(\) => scrollToBotIndex\(activeBotIndex \+ 1\)\}/);
+    assert.match(bots, /disabled=\{activeBotIndex >= data\.bots\.length - 1\}/);
+    // Posisi tepi, tengah vertikal tinggi kartu aktif.
+    assert.match(bots, /style=\{swapCardHeight \? \{ top: swapCardHeight \/ 2 \} : undefined\}/);
+    assert.match(css, /\.bot-swap-arrow \{ display: none; \}/);
+    assert.match(css, /\.bot-swap-arrow \{\n    position: absolute;\n    top: 50%;/);
+    assert.match(css, /transform: translateY\(-50%\);\n    opacity: 0;\n    pointer-events: none;/);
+    assert.match(css, /\.bot-swap-arrow-prev \{ left: 2px; \}/);
+    assert.match(css, /\.bot-swap-arrow-next \{ right: 2px; \}/);
+    assert.match(css, /\.bot-swap-wrap\.is-touching \.bot-swap-arrow \{\n    opacity: 1;\n    pointer-events: auto;/);
+    assert.match(css, /\.bot-swap-wrap\.is-touching \.bot-swap-arrow\.is-end \{\n    opacity: 0;\n    pointer-events: none;/);
+  });
+
   it("bot ditunjuk dari beranda dan bot baru langsung ditampilkan", () => {
     assert.match(bots, /window\.matchMedia\("\(max-width: 640px\)"\)\.matches && swapRef\.current/);
     assert.match(bots, /scrollToBotIndex\(focusIndex\);/);

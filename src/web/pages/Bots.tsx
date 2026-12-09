@@ -5,7 +5,7 @@ import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../f
 import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
 import { MoneyInput } from "../components/MoneyInput";
-import { CloseIcon, PlusIcon, TargetIcon } from "../components/icons";
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, PlusIcon, TargetIcon } from "../components/icons";
 import { pairsFromAssetConfig, readSelectedAssets } from "../asset-config";
 
 
@@ -42,6 +42,35 @@ export default function Bots({
   // kiri-kanan (scroll-snap). Desktop tetap daftar vertikal biasa.
   const swapRef = useRef<HTMLDivElement | null>(null);
   const [activeBotIndex, setActiveBotIndex] = useState(0);
+  // Panah kiri/kanan tepi kartu (mobile): hanya tampil saat layar
+  // disentuh, hilang sesaat setelah sentuhan dilepas.
+  const [showSwapArrows, setShowSwapArrows] = useState(false);
+  const swapArrowsTimerRef = useRef<number | null>(null);
+  // Tinggi kartu aktif: panah diposisikan di tengah vertikalnya.
+  const [swapCardHeight, setSwapCardHeight] = useState<number | null>(null);
+
+  const revealSwapArrows = () => {
+    if (swapArrowsTimerRef.current !== null) {
+      window.clearTimeout(swapArrowsTimerRef.current);
+      swapArrowsTimerRef.current = null;
+    }
+    setShowSwapArrows(true);
+  };
+
+  const scheduleHideSwapArrows = () => {
+    if (swapArrowsTimerRef.current !== null) window.clearTimeout(swapArrowsTimerRef.current);
+    swapArrowsTimerRef.current = window.setTimeout(() => {
+      swapArrowsTimerRef.current = null;
+      setShowSwapArrows(false);
+    }, 1_500);
+  };
+
+  useEffect(
+    () => () => {
+      if (swapArrowsTimerRef.current !== null) window.clearTimeout(swapArrowsTimerRef.current);
+    },
+    [],
+  );
   const hasData = Boolean(data);
 
   const scrollToBotIndex = (index: number, behavior: ScrollBehavior = "smooth") => {
@@ -71,6 +100,12 @@ export default function Bots({
   useEffect(() => {
     const count = data?.bots.length ?? 0;
     if (count > 0 && activeBotIndex > count - 1) setActiveBotIndex(count - 1);
+  }, [data, activeBotIndex]);
+
+  // Ukur tinggi kartu aktif agar panah tepat di tengah vertikalnya.
+  useEffect(() => {
+    const slide = swapRef.current?.children[activeBotIndex] as HTMLElement | undefined;
+    if (slide) setSwapCardHeight(slide.offsetHeight);
   }, [data, activeBotIndex]);
 
   useEffect(() => {
@@ -461,6 +496,12 @@ export default function Bots({
       ) : (
         <>
         <div
+          className={`bot-swap-wrap${showSwapArrows ? " is-touching" : ""}`}
+          onTouchStart={revealSwapArrows}
+          onTouchEnd={scheduleHideSwapArrows}
+          onTouchCancel={scheduleHideSwapArrows}
+        >
+        <div
           ref={swapRef}
           className="bot-swap"
           role="region"
@@ -550,6 +591,33 @@ export default function Bots({
             </BotCard>
             </div>
           ))}
+        </div>
+        {data.bots.length > 1 && (
+          <>
+            <button
+              type="button"
+              className={`bot-swap-arrow bot-swap-arrow-prev${activeBotIndex <= 0 ? " is-end" : ""}`}
+              style={swapCardHeight ? { top: swapCardHeight / 2 } : undefined}
+              aria-label="Bot sebelumnya"
+              title="Bot sebelumnya"
+              disabled={activeBotIndex <= 0}
+              onClick={() => scrollToBotIndex(activeBotIndex - 1)}
+            >
+              <ChevronLeftIcon />
+            </button>
+            <button
+              type="button"
+              className={`bot-swap-arrow bot-swap-arrow-next${activeBotIndex >= data.bots.length - 1 ? " is-end" : ""}`}
+              style={swapCardHeight ? { top: swapCardHeight / 2 } : undefined}
+              aria-label="Bot berikutnya"
+              title="Bot berikutnya"
+              disabled={activeBotIndex >= data.bots.length - 1}
+              onClick={() => scrollToBotIndex(activeBotIndex + 1)}
+            >
+              <ChevronRightIcon />
+            </button>
+          </>
+        )}
         </div>
         {data.bots.length > 1 && (
           <div className="bot-swap-dots" role="tablist" aria-label="Posisi bot">

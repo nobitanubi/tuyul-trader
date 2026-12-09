@@ -1260,7 +1260,10 @@ section > .section-head { margin-bottom: 12px; }
 .mode-btn-on-testnet { background: rgba(46,230,168,.16); color: var(--mint); box-shadow: inset 0 0 0 1px rgba(46,230,168,.65); }
 .mode-btn-on-live { background: rgba(251,113,133,.18); color: #fda4af; box-shadow: inset 0 0 0 1px rgba(251,113,133,.7); }
 .live-locked-note { border-color: rgba(251,191,36,.55); color: #fde68a; }
-.live-modal { align-self: center; }
+/* Modal peringatan Live: center vertikal + horizontal di semua ukuran
+   layar (backdrop dasar rata bawah untuk modal pilih aset). */
+.live-modal-backdrop { align-items: center; justify-content: center; }
+.live-modal { align-self: center; margin: auto; }
 .live-warning-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; color: var(--muted); }
 .live-agree { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
 .live-agree input { width: 18px; height: 18px; flex: 0 0 auto; accent-color: var(--red); }
@@ -1542,6 +1545,10 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
 }
 .bot-swap-slide { min-width: 0; }
 .bot-swap-dots { display: none; }
+/* Panah kiri/kanan tepi kartu: khusus mobile, hanya tampil saat
+   layar disentuh (.is-touching), di tengah vertikal tinggi kartu. */
+.bot-swap-wrap { position: relative; }
+.bot-swap-arrow { display: none; }
 @media (max-width: 640px) {
   .bot-swap {
     flex-direction: row;
@@ -1592,10 +1599,41 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
     background: linear-gradient(90deg, var(--purple-soft), var(--mint));
   }
   .bot-chart:not(.bot-chart-mini) { touch-action: pan-y; }
+  .bot-swap-arrow {
+    position: absolute;
+    top: 50%;
+    z-index: 5;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid rgba(167, 174, 214, .35);
+    border-radius: 999px;
+    background: rgba(13, 16, 38, .72);
+    color: #fff;
+    cursor: pointer;
+    transform: translateY(-50%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s ease;
+  }
+  .bot-swap-arrow svg { width: 20px; height: 20px; }
+  .bot-swap-arrow-prev { left: 2px; }
+  .bot-swap-arrow-next { right: 2px; }
+  .bot-swap-wrap.is-touching .bot-swap-arrow {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  /* Di ujung (bot pertama/terakhir) panah arah itu disembunyikan. */
+  .bot-swap-wrap.is-touching .bot-swap-arrow.is-end {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .bot-swap { scroll-behavior: auto; }
-  .bot-swap-dot span { transition: none; }
+  .bot-swap-dot span, .bot-swap-arrow { transition: none; }
 }
 
 /* Top Up + Tampilkan aset mobile: sebaris berdampingan tepat di

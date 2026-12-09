@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Bot } from "../types";
 import { balanceToneClass, balanceVsCapitalToneClass, pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { CheckIcon, CloseIcon, PauseIcon, PlayIcon, RobotIcon, ShieldIcon, SlidersIcon, StopIcon, SwapIcon, TargetIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
@@ -474,8 +475,11 @@ export function AppHeader() {
         {isLive && <WarningIcon className="inline-icon" />} {label.strip}
         {isLive ? " Order uang asli belum berjalan." : ""}
       </p>
-      {liveModalOpen && (
-        <div className="asset-modal-backdrop" role="presentation" onClick={() => setLiveModalOpen(false)}>
+      {/* Portal ke body: header sticky memakai backdrop-filter yang
+          mengurung posisi fixed keturunannya, jadi tanpa portal modal
+          terpusat di area header, bukan di tengah layar. */}
+      {liveModalOpen && createPortal(
+        <div className="asset-modal-backdrop live-modal-backdrop" role="presentation" onClick={() => setLiveModalOpen(false)}>
           <div className="asset-modal live-modal" role="dialog" aria-modal="true" aria-labelledby="live-modal-title" onClick={(e) => e.stopPropagation()}>
             <h2 id="live-modal-title" className="card-title">Peringatan Mode Live</h2>
             <p>Mode Live memakai uang asli. Trading bisa rugi, termasuk kehilangan modal.</p>
@@ -500,7 +504,8 @@ export function AppHeader() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </header>
   );
