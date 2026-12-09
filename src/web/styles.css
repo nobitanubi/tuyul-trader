@@ -742,19 +742,64 @@ section > .section-head { margin-bottom: 12px; }
   display: flex; flex-direction: column; gap: 1px;
 }
 
-/* Kartu bot simpel khusus beranda: sekali lihat, tidak ramai */
-.bot-card-simple { padding: 12px 14px; }
-.bot-simple-pnl {
-  display: flex; align-items: baseline; gap: 8px; margin-top: 6px;
-  font-size: 1.02rem; font-variant-numeric: tabular-nums;
+/* Kartu bot simpel khusus beranda: kiri teks (nama + badge status
+   sebaris, P&L, harga + perubahan), kanan grafik realtime
+   sejajar blok teks, bawah aksi terakhir satu baris. */
+.bot-card-simple {
+  padding: 12px 14px;
+  display: grid;
+  grid-template-columns: minmax(118px, 44%) minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: start;
 }
-.bot-chart-mini { margin-top: 8px; padding-top: 8px; }
-.bot-chart-mini .bot-chart-head { align-items: center; }
-.bot-chart-mini .bot-chart-now { font-size: .98rem; margin-top: 0; }
-.bot-chart-mini .monitor-live { font-size: .8rem; }
+.bot-card-simple .bot-head { grid-column: 1; grid-row: 1; min-width: 0; }
+.bot-card-simple .bot-title { flex-wrap: nowrap; gap: 7px; min-width: 0; }
+.bot-card-simple .bot-pair { font-size: 1.08rem; white-space: nowrap; }
+.bot-card-simple .status-pill { font-size: .72rem; padding: 2px 8px; gap: 5px; }
+.bot-card-simple .status-dot { width: 7px; height: 7px; }
+.bot-simple-pnl {
+  grid-column: 1; grid-row: 2; min-width: 0;
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px;
+  margin-top: 6px;
+  font-size: 1rem; font-variant-numeric: tabular-nums;
+}
+/* Anak grafik jadi item grid kartu: harga ke blok kiri,
+   plot ke kolom kanan, aksi terakhir membentang di bawah. */
+.bot-chart-mini { display: contents; }
+.bot-chart-mini .bot-chart-head { display: contents; }
+.bot-chart-mini .bot-chart-price {
+  grid-column: 1; grid-row: 3; min-width: 0; margin-top: 5px;
+}
+.bot-chart-mini .bot-chart-now {
+  font-size: .94rem; margin-top: 0; line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.bot-chart-mini .monitor-live {
+  grid-column: 2; grid-row: 1; justify-self: end; align-self: start;
+  font-size: .78rem; z-index: 1;
+}
+.bot-chart-mini .bot-chart-svg {
+  grid-column: 2; grid-row: 1 / 4; align-self: center;
+  width: 100%; height: auto; margin-top: 0;
+}
+.bot-chart-mini > .notice,
+.bot-chart-mini > .muted {
+  grid-column: 2; grid-row: 1 / 4; align-self: center; min-width: 0;
+}
 .bot-chart-mini .bot-last-action {
-  margin-top: 6px; padding-top: 6px; font-size: .84rem;
+  grid-column: 1 / -1; grid-row: 4;
+  margin-top: 8px; padding-top: 7px; font-size: .84rem;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+@media (max-width: 360px) {
+  .bot-card-simple {
+    grid-template-columns: minmax(108px, 46%) minmax(0, 1fr);
+    column-gap: 9px; padding: 11px 12px;
+  }
+  .bot-card-simple .bot-pair { font-size: 1rem; }
+  .bot-card-simple .status-pill { font-size: .68rem; padding: 2px 7px; }
+  .bot-simple-pnl { font-size: .92rem; }
+  .bot-chart-mini .bot-chart-now { font-size: .88rem; }
 }
 .bot-card-clickable { cursor: pointer; }
 .bot-card-clickable:focus-visible {

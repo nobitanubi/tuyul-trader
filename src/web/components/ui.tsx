@@ -274,11 +274,19 @@ export function BotCard({
         <div className="bot-title">
           <span className="bot-pair">{bot.pair}</span>
           {!simple && <span className="badge badge-strategy">{strategy}</span>}
+          {simple && (
+            <span className={`status-pill ${stopped ? "status-stop" : active ? "status-on" : "status-pause"}`}>
+              <span className="status-dot" aria-hidden />
+              {statusText}
+            </span>
+          )}
         </div>
-        <span className={`status-pill ${stopped ? "status-stop" : active ? "status-on" : "status-pause"}`}>
-          <span className="status-dot" aria-hidden />
-          {statusText}
-        </span>
+        {!simple && (
+          <span className={`status-pill ${stopped ? "status-stop" : active ? "status-on" : "status-pause"}`}>
+            <span className="status-dot" aria-hidden />
+            {statusText}
+          </span>
+        )}
       </div>
       {simple ? (
         <p className="bot-simple-pnl">
