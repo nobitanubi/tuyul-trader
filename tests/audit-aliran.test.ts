@@ -87,7 +87,7 @@ before(async () => {
   }
   const reg = await api('/api/auth/register', {
     method: 'POST',
-    body: JSON.stringify({ username: 'audituser', password: 'kata-sandi-audit-123', confirmPassword: 'kata-sandi-audit-123' }),
+    body: JSON.stringify({ username: 'audituser', password: 'kata-sandi-audit-123', confirmPassword: 'kata-sandi-audit-123', acceptTerms: true }),
   });
   assert.equal(reg.status, 201);
   cookie = (reg.setCookie ?? '').split(';')[0];

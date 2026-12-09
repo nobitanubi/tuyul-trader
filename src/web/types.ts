@@ -8,7 +8,7 @@ export interface Bot {
   pair: string;
   strategy: Strategy;
   capitalIdr: number;
-  /** Modal + P&L berjalan (termasuk posisi terbuka harga kini). */
+  /** Modal + Profit/Loss berjalan (termasuk posisi terbuka harga kini). */
   balanceRealtimeIdr?: number;
   risk: Risk;
   status: BotStatus;
@@ -66,12 +66,56 @@ export interface Tx {
   amountIdr: number;
   priceIdr: number;
   createdAt: string;
+  quantity?: number | null;
+  feeIdr?: number | null;
+  notionalIdr?: number | null;
+  referencePriceIdr?: number | null;
+  executionCostIdr?: number | null;
+  source?: string | null;
+  orderStatus?: string | null;
+}
+
+export interface ConsentInfo {
+  termsVersion: string;
+  acceptedVersion: string | null;
+  acceptedAt: string | null;
+  needsConsent: boolean;
 }
 
 export interface AuthMe {
   authenticated: boolean;
   authRequired: boolean;
   username: string | null;
+  consent?: ConsentInfo | null;
+}
+
+export type NotificationKind = "take_profit" | "stop_loss" | "stop" | "error" | "security";
+
+export interface AppNotification {
+  id: number;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  botId: number | null;
+  pair: string | null;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export type NotificationPreferences = Record<NotificationKind, boolean> & { enabled: boolean };
+
+export interface PushStatus {
+  configured: boolean;
+  publicKey: string | null;
+  subscriptions: number;
+  message: string;
+}
+
+export interface NotificationsData {
+  items: AppNotification[];
+  unread: number;
+  preferences: NotificationPreferences;
+  push: PushStatus;
 }
 
 export interface Health {
@@ -116,6 +160,7 @@ export interface DashboardData {
 
 export type TxFilter = "all" | "buy" | "sell" | "stop_loss" | "profit" | "loss";
 
+export interface TierInfo { key: "gratis" | "premium"; label: string; maxBots: number; usedBots: number; remainingBots: number; grantedAt: string | null }
 export interface TransactionsData {
   summary: {
     profitTodayIdr: number;
@@ -128,12 +173,16 @@ export interface TransactionsData {
     openCount: number;
   };
   assets: string[];
+  range?: { from: string | null; to: string | null };
   items: Tx[];
 }
 
 export interface BotsData {
   bots: Bot[];
-  summary: { total: number; active: number; totalPnlIdr: number };
+  summary: {
+    total: number; active: number; totalPnlIdr: number;
+    reservedCapitalIdr?: number; availableCapitalIdr?: number; accountEquityIdr?: number; tier?: TierInfo;
+  };
 }
 
 /** Rekomendasi cerdas berbasis indikator dari data testnet nyata. */
@@ -169,12 +218,87 @@ export interface AnalyticsData {
   totalProfitIdr: number;
   totalProfitPct: number;
   series: { label: string; valueIdr: number }[];
+  equitySeries?: { label: string; equityIdr: number; contributedIdr: number; realizedCumulativeIdr: number; topupIdr: number; unrealizedIdr: number }[];
+  equity?: { contributedIdr: number; realizedIdr: number; unrealizedIdr: number; balanceIdr: number; realtime: boolean; topupCount: number; note: string };
+  benchmark?: { available: boolean; pair: string; source: string; from?: string; to?: string; returnPct?: number; hypotheticalProfitIdr?: number; note: string };
+  advanced?: {
+    expectancyIdr: number | null; averageWinIdr: number | null; averageLossIdr: number | null;
+    medianClosedIdr: number | null; bestClosedIdr: number | null; worstClosedIdr: number | null;
+    holding: { matchedCloses: number; unmatchedCloses: number; averageMinutes: number | null; medianMinutes: number | null; maxMinutes: number | null };
+    byStrategy: { key: string; label: string; closedTrades: number; profitIdr: number; winRate: number; expectancyIdr: number }[];
+    byBot: { key: string; label: string; closedTrades: number; profitIdr: number; winRate: number; expectancyIdr: number }[];
+    distribution: { label: string; count: number }[];
+  };
+  openPositions?: { botId: number | string; pair: string; strategy: string; direction: string; entryPriceIdr: number; currentPriceIdr: number | null; unrealizedProfitLossIdr: number | null; unrealizedProfitLossPct: number | null }[];
   winRate: number;
   totalTrades: number;
   maxDrawdownPct: number;
   profitFactor: number | null;
   profitByPair: { pair: string; profitIdr: number }[];
   allocation: { pair: string; pct: number }[];
+}
+
+export interface OpsSourceStatus {
+  state: "alive" | "stale" | "never" | "stopped" | "standby";
+  instanceId: string | null;
+  lastSeenAt: string | null;
+  ageMs: number | null;
+  lastTickOkAt: string | null;
+  lastError: string | null;
+  tickCount: number;
+}
+
+export interface OpsStatus {
+  ok: boolean;
+  checkedAt: string;
+  worker: OpsSourceStatus;
+  cron: OpsSourceStatus;
+  alerts: {
+    kind: string;
+    severity: "info" | "warning" | "critical";
+    title: string;
+    message: string;
+    at: string | null;
+    botId?: number;
+  }[];
+}
+
+export interface BacktestResult {
+  pair: string;
+  strategy: Strategy;
+  risk: Risk;
+  interval: string;
+  source: string;
+  candleCount: number;
+  from: string | null;
+  to: string | null;
+  capitalIdr: number;
+  finalEquityIdr: number;
+  totalReturnPct: number;
+  realizedPnlIdr: number;
+  unrealizedPnlIdr: number;
+  closedTrades: number;
+  winRatePct: number;
+  profitFactor: number | null;
+  maxDrawdownPct: number;
+  totalFeesIdr: number;
+  totalExecutionCostIdr: number;
+  exposurePct: number;
+  buyHoldReturnPct: number;
+  walkForward: {
+    folds: {
+      fold: number;
+      candleCount: number;
+      totalReturnPct: number;
+      closedTrades: number;
+      winRatePct: number;
+      maxDrawdownPct: number;
+    }[];
+    profitableFoldPct: number;
+    worstFoldReturnPct: number | null;
+    meanFoldReturnPct: number | null;
+  };
+  assumptions: string[];
 }
 
 export interface ExchangeCredentialStatus {
@@ -211,12 +335,24 @@ export interface ProfileData {
   name: string;
   username?: string;
   tier: string;
+  tierInfo?: TierInfo;
+  isAdmin?: boolean;
   balanceIdr: number;
   exchangeConnected: boolean;
   exchangeCredentials?: ExchangeCredentialStatus;
   mode: Mode;
   settings: {
     notifications: boolean;
+  };
+  security?: {
+    consent: ConsentInfo;
+    totp: { enabled: boolean; enabledAt: string | null };
+    recoveryCodesRemaining: number;
+  };
+  notifications?: {
+    unread: number;
+    preferences: NotificationPreferences;
+    push: PushStatus;
   };
 }
 

@@ -8,7 +8,19 @@ const AUTH_PATHS_WITHOUT_REDIRECT = [
   "/api/auth/register",
   "/api/auth/me",
   "/api/auth/change-password",
+  "/api/auth/reset-password",
 ];
+
+/** Error API dengan status + payload server (mis. requiresTotp). */
+export class ApiError extends Error {
+  status: number;
+  data: Record<string, unknown> | null;
+  constructor(message: string, status: number, data: Record<string, unknown> | null) {
+    super(message);
+    this.status = status;
+    this.data = data;
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
@@ -33,8 +45,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ) {
       window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
     }
-    throw new Error(
+    throw new ApiError(
       data?.error ?? `Server menjawab ${res.status}. Coba lagi sebentar.`,
+      res.status,
+      data as Record<string, unknown> | null,
     );
   }
   if (data === null) throw new Error("Respons server kosong / tidak valid.");

@@ -14,17 +14,87 @@
 
 import {
   createHash,
+  createHmac,
   randomBytes,
   scryptSync,
   timingSafeEqual,
 } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { decryptSecret, encryptSecret } from "../shared/credentials.js";
 
 export const SESSION_COOKIE = "tuyul_session";
 export const LEGACY_USERNAME = "nobi";
 /** Saldo paper awal akun baru: simulasi bersih, tanpa bot/transaksi contoh. */
 export const NEW_ACCOUNT_BALANCE_IDR = 10_000_000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Versi Syarat/Privasi/disclaimer yang berlaku; naikkan bila teks berubah. */
+export const TERMS_VERSION = "2026-12-10-v1";
+/** Kuota anti-abuse (bisa diatur operator lewat env). */
+export const MAX_SESSIONS_PER_ACCOUNT = 10;
+export const RECOVERY_CODE_COUNT = 8;
+export function maxBotsPerAccount(): number {
+  const raw = Number(process.env.TUYUL_MAX_BOTS_PER_ACCOUNT);
+  return Number.isInteger(raw) && raw >= 1 && raw <= 1000 ? raw : 20;
+}
+/** Tier nyata: hanya kuota bot yang berbeda; belum ada pembayaran. */
+export const TIER_LIMITS = { gratis: 5, premium: 20 } as const;
+export type TierKey = keyof typeof TIER_LIMITS;
+export function normalizeTier(value: unknown): TierKey {
+  return typeof value === 'string' && value.trim().toLowerCase() === 'premium' ? 'premium' : 'gratis';
+}
+export function tierLabel(key: TierKey): string { return key === 'premium' ? 'Premium' : 'Gratis'; }
+/** Admin hanya dari env, atau akun legacy pemilik nobi bila env kosong. */
+export function adminUsernames(): string[] {
+  const configured = (process.env.TUYUL_ADMIN_USERNAMES ?? '').split(',').map((v) => v.trim().toLowerCase()).filter(Boolean);
+  return configured.length ? configured : [LEGACY_USERNAME];
+}
+export function isAdminUsername(username: string): boolean {
+  return adminUsernames().includes(username.trim().toLowerCase());
+}
+
+/**
+ * Penanda akun legacy sudah pernah diinisialisasi/migrasi. Disimpan di
+ * settings user_id=0 supaya TIDAK ikut terhapus saat akun nobi dihapus:
+ * tanpa penanda ini, initDb berikutnya akan menamai ulang pengguna
+ * tertua menjadi "nobi" (mengambil alih admin + fallback key env) atau
+ * men-seed ulang nobi dengan kata sandi env (akun bangkit lagi).
+ */
+export const LEGACY_INITIALIZED_KEY = "legacyInitializedV1";
+export function legacyInitialized(db: DatabaseSync): boolean {
+  try {
+    const row = db
+      .prepare("SELECT value FROM settings WHERE user_id = 0 AND key = ?")
+      .get(LEGACY_INITIALIZED_KEY) as { value: string } | undefined;
+    return row?.value === "true";
+  } catch {
+    return false; // tabel settings belum ada (DB sangat lama)
+  }
+}
+export function markLegacyInitialized(db: DatabaseSync): void {
+  try {
+    db.prepare(
+      `INSERT INTO settings (user_id, key, value) VALUES (0, ?, 'true')
+       ON CONFLICT(user_id, key) DO UPDATE SET value = 'true'`,
+    ).run(LEGACY_INITIALIZED_KEY);
+  } catch { /* tabel settings belum ada; initDb membuatkannya lebih dulu */ }
+}
+export function accountTier(db: DatabaseSync, accountId: number) {
+  ensureAccountColumns(db);
+  const row = db.prepare('SELECT tier, tier_granted_at FROM users WHERE id = ?').get(accountId) as { tier: string; tier_granted_at: string | null } | undefined;
+  // Premium lama tanpa catatan pemberian admin adalah label semu -> Gratis.
+  const key: TierKey = row && normalizeTier(row.tier) === 'premium' && row.tier_granted_at ? 'premium' : 'gratis';
+  const used = (db.prepare('SELECT COUNT(*) AS c FROM bots WHERE user_id = ?').get(accountId) as { c: number }).c;
+  const maxBots = Math.min(TIER_LIMITS[key], maxBotsPerAccount());
+  return { key, label: tierLabel(key), maxBots, usedBots: used, remainingBots: Math.max(0, maxBots - used), grantedAt: key === 'premium' ? row?.tier_granted_at ?? null : null };
+}
+export function normalizeLegacyTiers(db: DatabaseSync): void {
+  ensureAccountColumns(db);
+  db.prepare("UPDATE users SET tier = 'Gratis' WHERE lower(tier) IN ('premium','paper') AND tier_granted_at IS NULL").run();
+}
+export function maxAccounts(): number {
+  const raw = Number(process.env.TUYUL_MAX_ACCOUNTS);
+  return Number.isInteger(raw) && raw >= 1 && raw <= 100_000 ? raw : 500;
+}
 const MAX_FAILED = 5;
 const MAX_REGISTER_ATTEMPTS = 10;
 const WINDOW_MS = 15 * 60 * 1000;
@@ -73,10 +143,35 @@ export function ensureAuthTables(db: DatabaseSync): void {
       window_start TEXT NOT NULL,
       locked_until TEXT
     );
+    CREATE TABLE IF NOT EXISTS recovery_codes (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id    INTEGER NOT NULL,
+      code_hash  TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      used_at    TEXT
+    );
+    CREATE TABLE IF NOT EXISTS login_history (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id    INTEGER NOT NULL,
+      event      TEXT NOT NULL,
+      ip_hash    TEXT,
+      user_agent TEXT,
+      created_at TEXT NOT NULL
+    );
   `);
-  // DB lokal lama: sessions belum punya user_id.
-  if (!tableColumns(db, "sessions").has("user_id")) {
+  // DB lokal lama: sessions belum punya user_id/metadata perangkat.
+  const sessionCols = tableColumns(db, "sessions");
+  if (!sessionCols.has("user_id")) {
     db.exec("ALTER TABLE sessions ADD COLUMN user_id INTEGER");
+  }
+  if (!sessionCols.has("user_agent")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN user_agent TEXT");
+  }
+  if (!sessionCols.has("ip_hash")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN ip_hash TEXT");
+  }
+  if (!sessionCols.has("last_seen_at")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN last_seen_at TEXT");
   }
 }
 
@@ -87,6 +182,24 @@ export function ensureAccountColumns(db: DatabaseSync): void {
   if (!cols.has("username")) db.exec("ALTER TABLE users ADD COLUMN username TEXT");
   if (!cols.has("password_hash")) {
     db.exec("ALTER TABLE users ADD COLUMN password_hash TEXT");
+  }
+  // Persetujuan Syarat/Privasi + TOTP (secret terenkripsi master key).
+  if (!cols.has("terms_version")) db.exec("ALTER TABLE users ADD COLUMN terms_version TEXT");
+  if (!cols.has("terms_accepted_at")) {
+    db.exec("ALTER TABLE users ADD COLUMN terms_accepted_at TEXT");
+  }
+  if (!cols.has("totp_secret_enc")) {
+    db.exec("ALTER TABLE users ADD COLUMN totp_secret_enc TEXT");
+  }
+  if (!cols.has("totp_pending_enc")) {
+    db.exec("ALTER TABLE users ADD COLUMN totp_pending_enc TEXT");
+  }
+  if (!cols.has("totp_enabled_at")) {
+    db.exec("ALTER TABLE users ADD COLUMN totp_enabled_at TEXT");
+  }
+  if (!cols.has("tier_granted_at")) db.exec("ALTER TABLE users ADD COLUMN tier_granted_at TEXT");
+  if (!cols.has("totp_last_counter")) {
+    db.exec("ALTER TABLE users ADD COLUMN totp_last_counter INTEGER NOT NULL DEFAULT 0");
   }
   db.exec(
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower
@@ -236,12 +349,15 @@ export function initAuth(db: DatabaseSync): void {
   let legacy = legacyAccount(db);
   // Username di DB bisa masih NULL pada state lama (nama user 'nobi'
   // bukan username) — tulis eksplisit agar login username bekerja.
+  // HANYA baris ber-username kosong yang boleh dinamai "nobi": pengguna
+  // terdaftar ber-username sendiri tidak pernah dinamai ulang, walau
+  // akun nobi sudah dihapus (itu pengambilalihan akun/admin).
   const legacyRow = legacy
     ? (db.prepare("SELECT username FROM users WHERE id = ?").get(legacy.id) as
         | { username: string | null }
         | undefined)
     : undefined;
-  if (legacy && normalizeUsername(legacyRow?.username ?? "") !== LEGACY_USERNAME) {
+  if (legacy && !normalizeUsername(legacyRow?.username ?? "")) {
     const taken = accountRowByUsername(db, LEGACY_USERNAME);
     if (!taken) {
       db.prepare("UPDATE users SET username = ? WHERE id = ?").run(
@@ -251,24 +367,35 @@ export function initAuth(db: DatabaseSync): void {
       legacy = { ...legacy, username: LEGACY_USERNAME };
     }
   }
+  // Akun legacy kini akun nobi yang sebenarnya, atau tidak ada sama
+  // sekali (sudah dihapus / belum ter-seed). Pengguna tertua lain
+  // bukan legacy dan tidak menerima hash/kata sandi awal nobi.
+  const legacyOwner =
+    legacy && normalizeUsername(legacy.username) === LEGACY_USERNAME
+      ? legacy
+      : null;
+  if (legacyOwner) markLegacyInitialized(db);
 
   const legacyHash = legacyPasswordHash(db);
-  if (legacy && legacyHash) {
+  if (legacyOwner && legacyHash) {
     db.prepare(
       "UPDATE users SET password_hash = ? WHERE id = ? AND (password_hash IS NULL OR password_hash = '')",
-    ).run(legacyHash, legacy.id);
+    ).run(legacyHash, legacyOwner.id);
   }
 
   if (anyAccountPassword(db)) return;
+  // Akun nobi pernah ada lalu dihapus: jangan bangkitkan lagi dari env.
+  if (!legacyOwner && legacyInitialized(db)) return;
 
   const initial = process.env.TUYUL_LOGIN_PASSWORD;
   if (initial) {
     if (initial.length < 8) {
       throw new Error("TUYUL_LOGIN_PASSWORD minimal 8 karakter.");
     }
-    if (!legacy) {
+    if (!legacyOwner) {
       throw new Error("Akun awal belum ter-seed.");
     }
+    legacy = legacyOwner;
     const now = new Date().toISOString();
     const hash = hashPassword(initial);
     db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(
@@ -302,16 +429,30 @@ export function authRequired(db: DatabaseSync): boolean {
 }
 
 export type RegisterResult =
-  | { ok: true; account: Account }
+  | { ok: true; account: Account; recoveryCodes: string[] }
   | { ok: false; status: number; error: string };
 
-/** Buat akun baru: saldo paper bersih, tanpa bot/transaksi contoh. */
+/**
+ * Buat akun baru: saldo paper bersih, tanpa bot/transaksi contoh.
+ * Wajib persetujuan Syarat/Privasi versi berlaku. Kode pemulihan
+ * dibuat sekaligus dan dikembalikan SATU KALI ini saja (server hanya
+ * menyimpan hash-nya) — tanpa email, kode inilah jalan reset kata
+ * sandi bila lupa.
+ */
 export function registerAccount(
   db: DatabaseSync,
   usernameRaw: unknown,
   password: unknown,
   confirmPassword: unknown,
+  acceptTerms?: unknown,
 ): RegisterResult {
+  if (acceptTerms !== true) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Centang persetujuan Syarat, Privasi, dan disclaimer risiko dulu.",
+    };
+  }
   const username = normalizeUsername(usernameRaw);
   const uErr = usernameError(username);
   if (uErr) return { ok: false, status: 400, error: uErr };
@@ -324,29 +465,50 @@ export function registerAccount(
       error: "Kata sandi dan konfirmasinya tidak sama.",
     };
   }
-  if (accountRowByUsername(db, username)) {
+  // Username legacy dicadangkan: mendaftar sebagai "nobi" setelah akun
+  // pemilik dihapus tidak boleh memberi panel admin bawaan / fallback
+  // key env ke pendaftar baru. (Username admin dari env memang
+  // didaftarkan sendiri oleh operator sesuai TUYUL_ADMIN_USERNAMES.)
+  if (username === LEGACY_USERNAME || accountRowByUsername(db, username)) {
     return {
       ok: false,
       status: 409,
       error: "Username sudah dipakai. Pilih username lain.",
     };
   }
+  const accountCount = (
+    db.prepare("SELECT COUNT(*) AS c FROM users WHERE password_hash IS NOT NULL").get() as {
+      c: number;
+    }
+  ).c;
+  if (accountCount >= maxAccounts()) {
+    return {
+      ok: false,
+      status: 503,
+      error: "Pendaftaran sedang ditutup (kuota akun server tercapai). Coba lagi nanti.",
+    };
+  }
   try {
+    const now = new Date().toISOString();
     const inserted = db
       .prepare(
-        `INSERT INTO users (name, username, password_hash, tier, balance_idr, created_at)
-         VALUES (?, ?, ?, 'Paper', ?, ?)`,
+        `INSERT INTO users (name, username, password_hash, tier, balance_idr, created_at, terms_version, terms_accepted_at)
+         VALUES (?, ?, ?, 'Gratis', ?, ?, ?, ?)`,
       )
       .run(
         username,
         username,
         hashPassword(password as string),
         NEW_ACCOUNT_BALANCE_IDR,
-        new Date().toISOString(),
+        now,
+        TERMS_VERSION,
+        now,
       );
+    const accountId = Number(inserted.lastInsertRowid);
     return {
       ok: true,
-      account: { id: Number(inserted.lastInsertRowid), username, name: username },
+      account: { id: accountId, username, name: username },
+      recoveryCodes: generateRecoveryCodes(db, accountId),
     };
   } catch {
     // Indeks unik lower(username) menang balapan daftar bersamaan.
@@ -433,18 +595,127 @@ export function changePassword(
 const sha256 = (value: string): string =>
   createHash("sha256").update(value).digest("hex");
 
-export function createSession(db: DatabaseSync, accountId: number): string {
+export interface SessionMeta {
+  ipHash?: string | null;
+  userAgent?: string | null;
+}
+
+/** Label perangkat dari User-Agent, dibersihkan + dipotong (bukan fingerprint). */
+export function userAgentLabel(raw: string | string[] | undefined): string | null {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value) return null;
+  const clean = value.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 160);
+  return clean || null;
+}
+
+export function createSession(
+  db: DatabaseSync,
+  accountId: number,
+  meta: SessionMeta = {},
+): string {
+  ensureAuthTables(db);
   const token = randomBytes(32).toString("base64url");
   const now = Date.now();
   db.prepare(
-    "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+    `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, user_agent, ip_hash, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     sha256(token),
     accountId,
     new Date(now).toISOString(),
     new Date(now + SESSION_TTL_MS).toISOString(),
+    meta.userAgent ?? null,
+    meta.ipHash ?? null,
+    new Date(now).toISOString(),
   );
+  // Kuota sesi per akun: sesi tertua dicabut bila melewati batas.
+  db.prepare(
+    `DELETE FROM sessions WHERE user_id = ? AND token_hash NOT IN
+       (SELECT token_hash FROM sessions WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)`,
+  ).run(accountId, accountId, MAX_SESSIONS_PER_ACCOUNT);
   return token;
+}
+
+export interface SessionListItem {
+  /** ID pendek turunan hash token (token/hash penuh tidak pernah keluar). */
+  id: string;
+  current: boolean;
+  userAgent: string | null;
+  createdAt: string;
+  lastSeenAt: string | null;
+  expiresAt: string;
+}
+
+export function listSessions(
+  db: DatabaseSync,
+  accountId: number,
+  currentTokenHash: string | null,
+): SessionListItem[] {
+  ensureAuthTables(db);
+  const rows = db
+    .prepare(
+      `SELECT token_hash, user_agent, created_at, last_seen_at, expires_at
+       FROM sessions WHERE user_id = ? AND expires_at > ?
+       ORDER BY created_at DESC`,
+    )
+    .all(accountId, new Date().toISOString()) as unknown as {
+    token_hash: string;
+    user_agent: string | null;
+    created_at: string;
+    last_seen_at: string | null;
+    expires_at: string;
+  }[];
+  return rows.map((row) => ({
+    id: row.token_hash.slice(0, 16),
+    current: row.token_hash === currentTokenHash,
+    userAgent: row.user_agent,
+    createdAt: row.created_at,
+    lastSeenAt: row.last_seen_at,
+    expiresAt: row.expires_at,
+  }));
+}
+
+/** Cabut satu sesi lain milik akun ini. Sesi yang sedang dipakai tidak bisa (pakai Keluar). */
+export function revokeSession(
+  db: DatabaseSync,
+  accountId: number,
+  sessionId: unknown,
+  currentTokenHash: string | null,
+): { ok: true } | { ok: false; status: number; error: string } {
+  ensureAuthTables(db);
+  if (typeof sessionId !== "string" || !/^[0-9a-f]{16}$/.test(sessionId)) {
+    return { ok: false, status: 400, error: "ID sesi tidak valid." };
+  }
+  if (currentTokenHash?.startsWith(sessionId)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Ini sesi yang sedang dipakai. Gunakan tombol Keluar untuk mengakhirinya.",
+    };
+  }
+  const result = db
+    .prepare(
+      "DELETE FROM sessions WHERE user_id = ? AND substr(token_hash, 1, 16) = ?",
+    )
+    .run(accountId, sessionId);
+  if (Number(result.changes) === 0) {
+    return { ok: false, status: 404, error: "Sesi tidak ditemukan." };
+  }
+  return { ok: true };
+}
+
+export function revokeOtherSessions(
+  db: DatabaseSync,
+  accountId: number,
+  currentTokenHash: string | null,
+): number {
+  ensureAuthTables(db);
+  const result = currentTokenHash
+    ? db
+        .prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?")
+        .run(accountId, currentTokenHash)
+    : db.prepare("DELETE FROM sessions WHERE user_id = ?").run(accountId);
+  return Number(result.changes);
 }
 
 export function sessionTokenFromCookie(cookieHeader: string | undefined): string | null {
@@ -472,8 +743,10 @@ export function sessionAccount(
   if (!token) return null;
   const tokenHash = sha256(token);
   const row = db
-    .prepare("SELECT user_id, expires_at FROM sessions WHERE token_hash = ?")
-    .get(tokenHash) as { user_id: number | null; expires_at: string } | undefined;
+    .prepare("SELECT user_id, expires_at, last_seen_at FROM sessions WHERE token_hash = ?")
+    .get(tokenHash) as
+    | { user_id: number | null; expires_at: string; last_seen_at: string | null }
+    | undefined;
   if (!row) return null;
   if (new Date(row.expires_at).getTime() <= Date.now()) {
     db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
@@ -483,7 +756,18 @@ export function sessionAccount(
   // bila masih kosong, perlakukan sebagai tidak valid (fail closed).
   if (!row.user_id) return null;
   const account = getAccountById(db, row.user_id);
-  return account ? { tokenHash, account } : null;
+  if (!account) return null;
+  // last_seen diperbarui paling sering sejam sekali (hemat tulis snapshot).
+  const lastSeen = row.last_seen_at ? new Date(row.last_seen_at).getTime() : 0;
+  if (Date.now() - lastSeen > 60 * 60 * 1000) {
+    try {
+      db.prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?").run(
+        new Date().toISOString(),
+        tokenHash,
+      );
+    } catch { /* kolom lama */ }
+  }
+  return { tokenHash, account };
 }
 
 /** Hash token sesi yang valid, atau null. */
@@ -576,4 +860,475 @@ export function registerLockSeconds(db: DatabaseSync, ipHash: string): number {
 /** Catat satu percobaan daftar (sukses/gagal) untuk rate limit per IP. */
 export function recordRegisterAttempt(db: DatabaseSync, ipHash: string): void {
   recordAttempt(db, "register_attempts", ipHash, MAX_REGISTER_ATTEMPTS);
+}
+
+// -------------------------------------------------- persetujuan & riwayat
+
+export function accountConsent(
+  db: DatabaseSync,
+  accountId: number,
+): { termsVersion: string; acceptedVersion: string | null; acceptedAt: string | null; needsConsent: boolean } {
+  ensureAccountColumns(db);
+  const row = db
+    .prepare("SELECT terms_version, terms_accepted_at FROM users WHERE id = ?")
+    .get(accountId) as
+    | { terms_version: string | null; terms_accepted_at: string | null }
+    | undefined;
+  return {
+    termsVersion: TERMS_VERSION,
+    acceptedVersion: row?.terms_version ?? null,
+    acceptedAt: row?.terms_accepted_at ?? null,
+    needsConsent: row?.terms_version !== TERMS_VERSION,
+  };
+}
+
+export function acceptTerms(db: DatabaseSync, accountId: number): void {
+  ensureAccountColumns(db);
+  db.prepare("UPDATE users SET terms_version = ?, terms_accepted_at = ? WHERE id = ?").run(
+    TERMS_VERSION,
+    new Date().toISOString(),
+    accountId,
+  );
+}
+
+export type LoginEvent =
+  | "login"
+  | "login_failed"
+  | "register"
+  | "password_change"
+  | "password_reset_recovery"
+  | "totp_enabled"
+  | "totp_disabled";
+
+/** Riwayat keamanan akun (IP hanya hash, UA dipotong). Maks 100 baris/akun. */
+export function recordLoginEvent(
+  db: DatabaseSync,
+  input: { userId: number; event: LoginEvent; ipHash?: string | null; userAgent?: string | null },
+): void {
+  try {
+    ensureAuthTables(db);
+    db.prepare(
+      "INSERT INTO login_history (user_id, event, ip_hash, user_agent, created_at) VALUES (?, ?, ?, ?, ?)",
+    ).run(
+      input.userId,
+      input.event,
+      input.ipHash ?? null,
+      input.userAgent ?? null,
+      new Date().toISOString(),
+    );
+    db.prepare(
+      `DELETE FROM login_history WHERE user_id = ? AND id NOT IN
+         (SELECT id FROM login_history WHERE user_id = ? ORDER BY id DESC LIMIT 100)`,
+    ).run(input.userId, input.userId);
+  } catch { /* riwayat tidak boleh menjatuhkan login */ }
+}
+
+export function listLoginHistory(
+  db: DatabaseSync,
+  accountId: number,
+  limit = 30,
+): { id: number; event: string; userAgent: string | null; createdAt: string }[] {
+  ensureAuthTables(db);
+  const rows = db
+    .prepare(
+      "SELECT id, event, user_agent, created_at FROM login_history WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+    )
+    .all(accountId, Math.min(100, Math.max(1, limit))) as unknown as {
+    id: number;
+    event: string;
+    user_agent: string | null;
+    created_at: string;
+  }[];
+  return rows.map((row) => ({
+    id: row.id,
+    event: row.event,
+    userAgent: row.user_agent,
+    createdAt: row.created_at,
+  }));
+}
+
+// ------------------------------------------------------- kode pemulihan
+// Tanpa email eksternal, reset kata sandi memakai kode pemulihan
+// sekali pakai yang ditampilkan sekali saat daftar / dibuat ulang di
+// Pengaturan. Server hanya menyimpan hash SHA-256 kode (entropi
+// 80 bit per kode), percobaan reset dibatasi rate limit login.
+
+const RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+function newRecoveryCode(): string {
+  const bytes = randomBytes(16);
+  const chars = [...bytes].map((b) => RECOVERY_ALPHABET[b % RECOVERY_ALPHABET.length]);
+  return [0, 4, 8, 12].map((i) => chars.slice(i, i + 4).join("")).join("-");
+}
+
+const normalizeRecoveryCode = (code: unknown): string =>
+  typeof code === "string" ? code.toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
+
+const recoveryCodeHash = (normalized: string): string => sha256(`recovery:${normalized}`);
+
+/** Buat ulang set kode pemulihan; kode lama yang belum dipakai hangus. */
+export function generateRecoveryCodes(db: DatabaseSync, accountId: number): string[] {
+  ensureAuthTables(db);
+  db.prepare("DELETE FROM recovery_codes WHERE user_id = ? AND used_at IS NULL").run(accountId);
+  const codes: string[] = [];
+  const now = new Date().toISOString();
+  while (codes.length < RECOVERY_CODE_COUNT) {
+    const code = newRecoveryCode();
+    const inserted = db
+      .prepare(
+        "INSERT OR IGNORE INTO recovery_codes (user_id, code_hash, created_at) VALUES (?, ?, ?)",
+      )
+      .run(accountId, recoveryCodeHash(normalizeRecoveryCode(code)), now);
+    if (Number(inserted.changes) > 0) codes.push(code);
+  }
+  return codes;
+}
+
+export function recoveryCodesRemaining(db: DatabaseSync, accountId: number): number {
+  ensureAuthTables(db);
+  return (
+    db
+      .prepare(
+        "SELECT COUNT(*) AS c FROM recovery_codes WHERE user_id = ? AND used_at IS NULL",
+      )
+      .get(accountId) as { c: number }
+  ).c;
+}
+
+/** Pakai satu kode pemulihan (sekali pakai). True bila valid & baru terpakai. */
+export function consumeRecoveryCode(
+  db: DatabaseSync,
+  accountId: number,
+  code: unknown,
+): boolean {
+  ensureAuthTables(db);
+  const normalized = normalizeRecoveryCode(code);
+  if (normalized.length !== 16) return false;
+  const result = db
+    .prepare(
+      `UPDATE recovery_codes SET used_at = ?
+       WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`,
+    )
+    .run(new Date().toISOString(), accountId, recoveryCodeHash(normalized));
+  return Number(result.changes) > 0;
+}
+
+function writePasswordHash(db: DatabaseSync, row: AccountRow, hash: string): void {
+  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hash, row.id);
+  if (normalizeUsername(row.username ?? "") === LEGACY_USERNAME) {
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO auth_user (id, password_hash, created_at, updated_at)
+       VALUES (1, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash,
+         updated_at = excluded.updated_at`,
+    ).run(hash, now, now);
+  }
+}
+
+/** Verifikasi kata sandi akun yang sedang login (aksi sensitif). */
+export function verifyAccountPassword(
+  db: DatabaseSync,
+  accountId: number,
+  password: unknown,
+): boolean {
+  const row = db
+    .prepare("SELECT password_hash FROM users WHERE id = ?")
+    .get(accountId) as { password_hash: string | null } | undefined;
+  if (!row?.password_hash || typeof password !== "string" || !password) return false;
+  return verifyPassword(password, row.password_hash);
+}
+
+/**
+ * Reset kata sandi dengan kode pemulihan: kode terpakai sekali,
+ * semua sesi dicabut, TOTP dimatikan (kode pemulihan adalah jalan
+ * terakhir; setelah masuk lagi pengguna bisa mengaktifkan ulang).
+ * Pesan gagal generik agar tidak membocorkan username ada/tidak.
+ */
+export function resetPasswordWithRecovery(
+  db: DatabaseSync,
+  usernameRaw: unknown,
+  code: unknown,
+  newPassword: unknown,
+): { ok: true; account: Account } | { ok: false; status: number; error: string } {
+  const pErr = passwordError(newPassword);
+  if (pErr) return { ok: false, status: 400, error: pErr.replace("Kata sandi", "Kata sandi baru") };
+  const row = accountRowByUsername(db, normalizeUsername(usernameRaw));
+  if (!row || !consumeRecoveryCode(db, row.id, code)) {
+    return { ok: false, status: 401, error: "Username atau kode pemulihan salah." };
+  }
+  writePasswordHash(db, row, hashPassword(newPassword as string));
+  ensureAccountColumns(db);
+  db.prepare(
+    "UPDATE users SET totp_secret_enc = NULL, totp_pending_enc = NULL, totp_enabled_at = NULL, totp_last_counter = 0 WHERE id = ?",
+  ).run(row.id);
+  db.prepare("DELETE FROM sessions WHERE user_id = ?").run(row.id);
+  return { ok: true, account: toAccount(row) };
+}
+
+// ------------------------------------------------------------------ TOTP
+// 2FA TOTP (RFC 6238, SHA-1, 6 digit, periode 30 dtk) — kompatibel
+// Google Authenticator/Authy/dll. Secret disimpan terenkripsi
+// AES-256-GCM master key server (seperti kredensial exchange), hanya
+// ditampilkan sekali saat setup. Kode yang sudah dipakai tidak bisa
+// dipakai ulang (counter terakhir dicatat). Passkey/WebAuthn belum
+// diimplementasikan (butuh verifikasi attestation CBOR + RP domain
+// final) — lihat laporan tahap 3.
+
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+export function base32Encode(buf: Buffer): string {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const byte of buf) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
+export function base32Decode(text: string): Buffer {
+  const clean = text.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0;
+  let value = 0;
+  const bytes: number[] = [];
+  for (const char of clean) {
+    value = (value << 5) | BASE32_ALPHABET.indexOf(char);
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+export function totpCodeAt(secret: Buffer, counter: number): string {
+  const counterBuf = Buffer.alloc(8);
+  counterBuf.writeBigUInt64BE(BigInt(counter));
+  const digest = createHmac("sha1", secret).update(counterBuf).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary =
+    ((digest[offset] & 0x7f) << 24) |
+    (digest[offset + 1] << 16) |
+    (digest[offset + 2] << 8) |
+    digest[offset + 3];
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+
+function matchingTotpCounter(
+  secret: Buffer,
+  code: unknown,
+  lastCounter: number,
+  nowMs = Date.now(),
+): number | null {
+  if (typeof code !== "string" || !/^\d{6}$/.test(code.trim())) return null;
+  const current = Math.floor(nowMs / 30_000);
+  for (const counter of [current - 1, current, current + 1]) {
+    if (counter <= lastCounter) continue;
+    const expected = totpCodeAt(secret, counter);
+    if (timingSafeEqual(Buffer.from(expected), Buffer.from(code.trim()))) {
+      return counter;
+    }
+  }
+  return null;
+}
+
+interface TotpRow {
+  totp_secret_enc: string | null;
+  totp_pending_enc: string | null;
+  totp_enabled_at: string | null;
+  totp_last_counter: number;
+}
+
+function totpRow(db: DatabaseSync, accountId: number): TotpRow {
+  ensureAccountColumns(db);
+  return db
+    .prepare(
+      "SELECT totp_secret_enc, totp_pending_enc, totp_enabled_at, totp_last_counter FROM users WHERE id = ?",
+    )
+    .get(accountId) as unknown as TotpRow;
+}
+
+export function totpEnabled(db: DatabaseSync, accountId: number): boolean {
+  return Boolean(totpRow(db, accountId)?.totp_secret_enc);
+}
+
+export function totpStatus(
+  db: DatabaseSync,
+  accountId: number,
+): { enabled: boolean; enabledAt: string | null } {
+  const row = totpRow(db, accountId);
+  return {
+    enabled: Boolean(row?.totp_secret_enc),
+    enabledAt: row?.totp_enabled_at ?? null,
+  };
+}
+
+/** Mulai setup TOTP: secret pending baru, ditampilkan sekali ke pengguna. */
+export function setupTotp(
+  db: DatabaseSync,
+  account: Account,
+): { secret: string; otpauthUri: string } {
+  ensureAccountColumns(db);
+  const secretBytes = randomBytes(20);
+  const secret = base32Encode(secretBytes);
+  db.prepare("UPDATE users SET totp_pending_enc = ? WHERE id = ?").run(
+    encryptSecret(secret),
+    account.id,
+  );
+  const label = encodeURIComponent(`Tuyul Trader:${account.username}`);
+  return {
+    secret,
+    otpauthUri: `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent("Tuyul Trader")}&digits=6&period=30`,
+  };
+}
+
+/** Aktifkan TOTP setelah kode dari aplikasi authenticator terbukti cocok. */
+export function confirmTotp(
+  db: DatabaseSync,
+  accountId: number,
+  code: unknown,
+): { ok: true } | { ok: false; status: number; error: string } {
+  const row = totpRow(db, accountId);
+  if (!row?.totp_pending_enc) {
+    return { ok: false, status: 400, error: "Setup 2FA belum dimulai. Buat secret dulu." };
+  }
+  let secret: Buffer;
+  try {
+    secret = base32Decode(decryptSecret(row.totp_pending_enc));
+  } catch {
+    return { ok: false, status: 500, error: "Secret 2FA tersimpan tidak bisa dibaca. Ulangi setup." };
+  }
+  const counter = matchingTotpCounter(secret, code, 0);
+  if (counter === null) {
+    return { ok: false, status: 401, error: "Kode 2FA salah atau kedaluwarsa. Coba kode terbaru." };
+  }
+  db.prepare(
+    `UPDATE users SET totp_secret_enc = totp_pending_enc, totp_pending_enc = NULL,
+       totp_enabled_at = ?, totp_last_counter = ? WHERE id = ?`,
+  ).run(new Date().toISOString(), counter, accountId);
+  return { ok: true };
+}
+
+export function disableTotp(db: DatabaseSync, accountId: number): void {
+  ensureAccountColumns(db);
+  db.prepare(
+    "UPDATE users SET totp_secret_enc = NULL, totp_pending_enc = NULL, totp_enabled_at = NULL, totp_last_counter = 0 WHERE id = ?",
+  ).run(accountId);
+}
+
+/**
+ * Faktor kedua saat login: kode TOTP 6 digit ATAU satu kode
+ * pemulihan (sekali pakai) bila authenticator hilang.
+ */
+export function verifySecondFactor(
+  db: DatabaseSync,
+  accountId: number,
+  code: unknown,
+): boolean {
+  const row = totpRow(db, accountId);
+  if (!row?.totp_secret_enc) return true;
+  if (typeof code === "string" && /^\d{6}$/.test(code.trim())) {
+    try {
+      const secret = base32Decode(decryptSecret(row.totp_secret_enc));
+      const counter = matchingTotpCounter(secret, code, row.totp_last_counter ?? 0);
+      if (counter === null) return false;
+      db.prepare("UPDATE users SET totp_last_counter = ? WHERE id = ?").run(counter, accountId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return consumeRecoveryCode(db, accountId, code);
+}
+
+// ------------------------------------------------------------ kuota bot
+
+/** Pesan error bila kuota bot akun tercapai, atau null bila boleh buat. */
+export function botQuotaError(db: DatabaseSync, accountId: number): string | null {
+  const count = (
+    db.prepare("SELECT COUNT(*) AS c FROM bots WHERE user_id = ?").get(accountId) as {
+      c: number;
+    }
+  ).c;
+  const tier = accountTier(db, accountId);
+  const max = tier.maxBots;
+  return count >= max
+    ? `Kuota bot tier ${tier.label} tercapai (maksimal ${max} bot). Hapus bot lama dulu.`
+    : null;
+}
+
+// ------------------------------------------------------------ hapus akun
+
+/**
+ * Hapus seluruh data akun ini (bot/posisi/order/transaksi/settings/
+ * kredensial/sesi/kode pemulihan/notifikasi/push/riwayat/audit milik
+ * akun). Pemanggil wajib memverifikasi kata sandi + konfirmasi dulu
+ * dan menolak bila masih ada posisi terbuka.
+ */
+export function deleteAccountData(db: DatabaseSync, accountId: number): void {
+  const hasTable = (table: string): boolean =>
+    Boolean(
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table),
+    );
+  const account = getAccountById(db, accountId);
+  db.exec("BEGIN");
+  try {
+    const botIds = (
+      db.prepare("SELECT id FROM bots WHERE user_id = ?").all(accountId) as { id: number }[]
+    ).map((b) => b.id);
+    for (const botId of botIds) {
+      db.prepare("DELETE FROM positions WHERE bot_id = ?").run(botId);
+      db.prepare("DELETE FROM orders WHERE bot_id = ?").run(botId);
+      if (hasTable("engine_state")) {
+        db.prepare("DELETE FROM engine_state WHERE bot_id = ?").run(botId);
+      }
+    }
+    db.prepare("DELETE FROM transactions WHERE user_id = ?").run(accountId);
+    db.prepare("DELETE FROM bots WHERE user_id = ?").run(accountId);
+    for (const table of [
+      "settings",
+      "exchange_credentials",
+      "sessions",
+      "recovery_codes",
+      "login_history",
+      "notifications",
+      "push_subscriptions",
+      "audit_log",
+      "ops_events",
+    ]) {
+      if (!hasTable(table)) continue;
+      const column = table === "sessions" ? "user_id" : "user_id";
+      try {
+        db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(accountId);
+      } catch { /* tabel lama tanpa user_id */ }
+    }
+    if (hasTable("push_outbox") && hasTable("notifications")) {
+      // Outbox milik notifikasi akun ini sudah ikut terhapus bersama
+      // notifikasinya tidak otomatis; bersihkan yatimnya.
+      db.prepare(
+        "DELETE FROM push_outbox WHERE notification_id NOT IN (SELECT id FROM notifications)",
+      ).run();
+    }
+    if (account && normalizeUsername(account.username) === LEGACY_USERNAME) {
+      db.prepare("DELETE FROM auth_user WHERE id = 1").run();
+      // Penanda user_id=0 bertahan: akun legacy tidak di-seed ulang dan
+      // pengguna lain tidak dinamai ulang menjadi nobi sesudah ini.
+      markLegacyInitialized(db);
+    }
+    db.prepare("DELETE FROM users WHERE id = ?").run(accountId);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
 }

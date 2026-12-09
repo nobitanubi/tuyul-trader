@@ -19,6 +19,10 @@ export interface Position {
   avgPrice: number;
   /** Arah posisi; data lama tanpa field ini dianggap long. */
   direction?: Direction;
+  /** Level grid terisi (1..gridLevels); data lama dianggap 1. */
+  level?: number;
+  /** Partial take-profit posisi ini sudah pernah diambil. */
+  partialTpDone?: boolean;
   /** Profit % tertinggi yang pernah dicapai posisi ini (untuk trailing). */
   peakPnlPct?: number;
 }
@@ -28,7 +32,11 @@ export interface StrategyConfig {
   stopLossPct?: number;
   buySizePct?: number;
   dcaEveryTicks?: number;
+  /** Interval DCA berbasis waktu (ms); dipakai bila nowMs diberikan. */
+  dcaIntervalMs?: number;
   gridBandPct?: number;
+  /** Jumlah level grid maksimum (multi-level). */
+  gridLevels?: number;
   /** Ambang momentum minimum membuka posisi (%). */
   entryThresholdPct?: number;
   /** Profit % minimum agar trailing kunci profit aktif. */
@@ -45,6 +53,10 @@ export interface StrategyInput {
   config?: StrategyConfig;
   /** Sisa tick cooldown setelah trade terakhir; >0 = belum boleh membuka posisi. */
   cooldownTicksRemaining?: number;
+  /** Waktu kini (epoch ms) untuk jadwal DCA berbasis waktu. */
+  nowMs?: number;
+  /** Waktu beli DCA terakhir (epoch ms); null = belum pernah. */
+  lastDcaAtMs?: number | null;
 }
 
 export interface StrategyDecision {
@@ -54,13 +66,15 @@ export interface StrategyDecision {
   /** Arah posisi yang dibuka/ditutup; null saat hold. */
   direction: Direction | null;
   intent: "open" | "close" | null;
+  /** True bila close hanya sebagian posisi (partial TP / exit per level). */
+  partial?: boolean;
 }
 
 const DEFAULTS: Record<StrategyKind, Required<StrategyConfig>> = {
   // Risk/reward sehat: target profit 2x stop-loss.
-  scalping: { takeProfitPct: 0.6, stopLossPct: 0.3, buySizePct: 25, dcaEveryTicks: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 0.24, trailingGivebackPct: 0.12 },
-  dca: { takeProfitPct: 10, stopLossPct: 8, buySizePct: 10, dcaEveryTicks: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 4, trailingGivebackPct: 1.5 },
-  grid: { takeProfitPct: 0.9, stopLossPct: 0.45, buySizePct: 20, dcaEveryTicks: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 0.36, trailingGivebackPct: 0.18 },
+  scalping: { takeProfitPct: 0.6, stopLossPct: 0.3, buySizePct: 25, dcaEveryTicks: 4, dcaIntervalMs: 300_000, gridLevels: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 0.24, trailingGivebackPct: 0.12 },
+  dca: { takeProfitPct: 10, stopLossPct: 8, buySizePct: 10, dcaEveryTicks: 4, dcaIntervalMs: 300_000, gridLevels: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 4, trailingGivebackPct: 1.5 },
+  grid: { takeProfitPct: 0.9, stopLossPct: 0.45, buySizePct: 20, dcaEveryTicks: 4, dcaIntervalMs: 300_000, gridLevels: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 0.36, trailingGivebackPct: 0.18 },
 };
 
 export type AssetProfileLabel = "belum terukur" | "tenang" | "normal" | "volatil" | "sangat volatil";
@@ -138,8 +152,11 @@ function hold(reason: string): StrategyDecision {
 function open(direction: Direction, reason: string, sizePct: number): StrategyDecision {
   return { action: direction === "long" ? "buy" : "sell", reason, sizePct, direction, intent: "open" };
 }
-function close(direction: Direction, reason: string): StrategyDecision {
-  return { action: direction === "long" ? "sell" : "buy", reason, sizePct: 100, direction, intent: "close" };
+function close(direction: Direction, reason: string, sizePct = 100): StrategyDecision {
+  return {
+    action: direction === "long" ? "sell" : "buy", reason,
+    sizePct, direction, intent: "close", partial: sizePct < 100,
+  };
 }
 function sma(values: number[]): number {
   return values.reduce((a, b) => a + b, 0) / values.length;
@@ -328,6 +345,9 @@ export function decide(input: StrategyInput): StrategyDecision {
 
   const clean = history.filter((h) => Number.isFinite(h) && h > 0);
   const series = [...clean, price];
+  const cooldown = Math.max(0, Math.floor(input.cooldownTicksRemaining ?? 0));
+  const cooled = cooldown === 0;
+  const level = Math.max(1, Math.floor(position?.level ?? 1));
 
   if (hasPosition) {
     const rawPct = ((price - position!.avgPrice) / position!.avgPrice) * 100;
@@ -336,6 +356,13 @@ export function decide(input: StrategyInput): StrategyDecision {
       return close(direction, `stop-loss ${direction}: posisi ${pnlPct.toFixed(2)}% <= -${cfg.stopLossPct}%`);
     }
     if (pnlPct >= cfg.takeProfitPct) {
+      if (strategy === "dca" && !position!.partialTpDone) {
+        return close(direction, `partial take-profit dca: tutup 50% posisi +${pnlPct.toFixed(2)}% >= ${cfg.takeProfitPct}%, sisanya lanjut`, 50);
+      }
+      if (strategy === "grid" && level > 1) {
+        const pct = Math.round((100 / level) * 100) / 100;
+        return close(direction, `grid: take-profit level ${level}, tutup ${pct}% posisi +${pnlPct.toFixed(2)}%`, pct);
+      }
       return close(direction, `take-profit ${direction}: posisi +${pnlPct.toFixed(2)}% >= ${cfg.takeProfitPct}%`);
     }
     // Trailing kunci profit: pernah untung >= ambang aktif, lalu
@@ -364,11 +391,26 @@ export function decide(input: StrategyInput): StrategyDecision {
     if (strategy === "grid" && clean.length >= 5) {
       const mid = sma(series.slice(-20));
       const devPct = ((price - mid) / mid) * 100;
+      const exitPct = Math.round((100 / level) * 100) / 100;
       if (direction === "long" && devPct >= cfg.gridBandPct) {
-        return close(direction, `grid: harga +${devPct.toFixed(2)}% di atas mid, tutup long di band atas`);
+        return close(direction, `grid: harga +${devPct.toFixed(2)}% di atas mid, tutup ${exitPct}% long (level ${level}) di band atas`, exitPct);
       }
       if (direction === "short" && devPct <= -cfg.gridBandPct) {
-        return close(direction, `grid: harga ${devPct.toFixed(2)}% di bawah mid, tutup short di band bawah`);
+        return close(direction, `grid: harga ${devPct.toFixed(2)}% di bawah mid, tutup ${exitPct}% short (level ${level}) di band bawah`, exitPct);
+      }
+      // Multi-level: harga menembus band lebih dalam (level berikutnya
+      // = kelipatan band) dan mulai berhenti -> tambah satu level,
+      // maks gridLevels. Tanpa konfirmasi berhenti tidak menambah.
+      const maxLevels = Math.max(1, Math.floor(cfg.gridLevels));
+      const lastPrice = clean[clean.length - 1];
+      if (level < maxLevels && cooled) {
+        const nextBand = cfg.gridBandPct * level;
+        if (direction === "long" && devPct <= -nextBand && price >= lastPrice) {
+          return open("long", `grid: level ${level + 1}/${maxLevels}, harga ${devPct.toFixed(2)}% di bawah mid dan berhenti turun, tambah long`, cfg.buySizePct);
+        }
+        if (direction === "short" && devPct >= nextBand && price <= lastPrice) {
+          return open("short", `grid: level ${level + 1}/${maxLevels}, harga +${devPct.toFixed(2)}% di atas mid dan berhenti naik, tambah short`, cfg.buySizePct);
+        }
       }
     }
     // DCA boleh menambah long sesuai jadwal di bawah; strategi lain
@@ -381,9 +423,6 @@ export function decide(input: StrategyInput): StrategyDecision {
       return hold(`${strategy}: posisi ${direction} ${pnlPct.toFixed(2)}%, menunggu TP ${cfg.takeProfitPct}% / SL -${cfg.stopLossPct}%${trailNote}`);
     }
   }
-
-  const cooldown = Math.max(0, Math.floor(input.cooldownTicksRemaining ?? 0));
-  const cooled = cooldown === 0;
 
   if (strategy === "scalping") {
     if (clean.length < 8) return hold("scalping: riwayat harga belum cukup untuk konfirmasi tren");
@@ -401,9 +440,18 @@ export function decide(input: StrategyInput): StrategyDecision {
 
   if (strategy === "dca") {
     if (direction === "short" && hasPosition) return hold("dca: posisi short terbuka, tidak menambah");
-    const tick = clean.length;
-    if (tick % cfg.dcaEveryTicks !== 0) {
-      return hold(`dca: menunggu jadwal beli berikutnya (tick ${tick})`);
+    if (input.nowMs !== undefined) {
+      const intervalMs = Math.max(1_000, cfg.dcaIntervalMs);
+      const lastAt = input.lastDcaAtMs ?? null;
+      if (lastAt !== null && input.nowMs - lastAt < intervalMs) {
+        const waitMin = Math.max(1, Math.ceil((intervalMs - (input.nowMs - lastAt)) / 60_000));
+        return hold(`dca: jadwal waktu berikutnya ±${waitMin} menit lagi (interval ${Math.round(intervalMs / 60_000)} menit)`);
+      }
+    } else {
+      const tick = clean.length;
+      if (tick % cfg.dcaEveryTicks !== 0) {
+        return hold(`dca: menunggu jadwal beli berikutnya (tick ${tick})`);
+      }
     }
     if (!cooled && !hasPosition) return hold(`dca: cooldown ${cooldown} tick lagi`);
     const avg = clean.length ? sma(clean.slice(-20)) : price;

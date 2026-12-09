@@ -1,0 +1,28 @@
+# Tuyul Trader worker 24 jam — template unit systemd.
+# Salin ke /etc/systemd/system/tuyul-worker.service lalu sesuaikan
+# User, WorkingDirectory, dan path EnvironmentFile. Panduan:
+# docs/WORKER-VPS.md. Jangan taruh secret langsung di file ini.
+[Unit]
+Description=Tuyul Trader worker (paper/testnet, live terkunci)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tuyul
+WorkingDirectory=/opt/tuyul-trader
+EnvironmentFile=/etc/tuyul-trader/worker.env
+ExecStart=/usr/bin/node dist-server/worker/index.js
+Restart=always
+RestartSec=5
+# Beri waktu shutdown rapi menunggu tick berjalan selesai.
+TimeoutStopSec=40
+KillSignal=SIGTERM
+# Pengerasan dasar.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

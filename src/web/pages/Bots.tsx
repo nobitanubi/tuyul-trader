@@ -5,7 +5,7 @@ import { balanceToneClass, num, pct, pctPlain, rp, rpSigned, riskLabel, strategy
 import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
 import { MoneyInput } from "../components/MoneyInput";
-import { ConfirmDialog, CustomSelect, NumberField } from "../components/controls";
+import { ConfirmDialog, CustomCheckbox, CustomSelect, NumberField, SearchField } from "../components/controls";
 import { strategyExitLevels } from "../../shared/strategy";
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, PlusIcon, TargetIcon } from "../components/icons";
 import { pairsFromAssetConfig, readSelectedAssets } from "../asset-config";
@@ -152,11 +152,11 @@ function StrategySection({
           <div className="strategy-learn-item strategy-risk-learn">
             <h4>Jenis risiko</h4>
             <ul>
-              <li><strong>Rendah:</strong> target dan stop-loss lebih rapat, batas penurunan bot sebelum berhenti membuka posisi baru lebih ketat (5% bila tidak diubah di Profil). Gerakan hasil lebih kecil, tetapi posisi bisa tertutup lebih cepat oleh ayunan harga.</li>
-              <li><strong>Sedang:</strong> pengaturan dasar yang seimbang, dengan batas penurunan bawaan 10% bila tidak diubah di Profil.</li>
-              <li><strong>Tinggi:</strong> target dan stop-loss lebih lebar, batas penurunan bawaan 20% bila tidak diubah di Profil. Ruang gerak lebih besar, tetapi kerugian berjalan juga bisa jauh lebih besar.</li>
+              <li><strong>Rendah:</strong> target dan stop-loss lebih rapat, batas penurunan Profit/Loss bot sebelum berhenti membuka posisi baru lebih ketat (bawaan risiko 5%). Gerakan hasil lebih kecil, tetapi posisi bisa tertutup lebih cepat oleh ayunan harga.</li>
+              <li><strong>Sedang:</strong> pengaturan dasar yang seimbang, dengan batas penurunan bawaan risiko 10%.</li>
+              <li><strong>Tinggi:</strong> target dan stop-loss lebih lebar, batas penurunan bawaan risiko 20%. Ruang gerak lebih besar, tetapi kerugian berjalan juga bisa jauh lebih besar.</li>
             </ul>
-            <p>Angka target/stop-loss di atas adalah dasar sebelum penyesuaian volatilitas aset dan risiko; bukan janji profit.</p>
+            <p>Angka target/stop-loss di atas adalah dasar sebelum penyesuaian volatilitas aset dan risiko; bukan janji profit. TP/SL tiap bot diatur di Atur &amp; Detail bot itu, bukan pengaturan global Profil.</p>
           </div>
         </div>
       )}
@@ -178,7 +178,7 @@ export default function Bots({
   const { data, setData, error, loading, reload } = useLoad<BotsData>(() =>
     api.get("/api/bots"),
   );
-  // Angka bot (P&L, status, ringkasan) mengikuti pergerakan realtime.
+  // Angka bot (Profit/Loss, status, ringkasan) mengikuti pergerakan realtime.
   useLivePolling(reload, 1_000);
   const [busy, setBusy] = useState<string | number | null>(null);
   const [notice, setNotice] = useToast();
@@ -189,6 +189,15 @@ export default function Bots({
   // polling realtime, jadi status transaksi ikut bergerak.
   const [emergencyBotId, setEmergencyBotId] = useState<string | number | null>(null);
   const [pendingDeleteBot, setPendingDeleteBot] = useState<Bot | null>(null);
+  const [botQuery, setBotQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("semua");
+  const [strategyFilter, setStrategyFilter] = useState("semua");
+  const [botSort, setBotSort] = useState("terbaru");
+  const [selectedBotIds, setSelectedBotIds] = useState<(string | number)[]>([]);
+  const [confirmBulkStop, setConfirmBulkStop] = useState(false);
+  const [showBeginner, setShowBeginner] = useState(() => {
+    try { return localStorage.getItem("tuyul-beginner-dismissed") !== "1"; } catch { return true; }
+  });
   // Satu blok gabungan pengaturan + detail per bot.
   const [openPanel, setOpenPanel] = useState<string | number | null>(null);
   // Sorotan sesaat untuk bot yang ditunjuk dari beranda.
@@ -302,9 +311,9 @@ export default function Bots({
     // menarik scroll/highlight berulang.
     if (focusHandledRef.current === focusBotId || !data) return;
     focusHandledRef.current = focusBotId;
-    const focusIndex = data.bots.findIndex((b) => b.id === focusBotId);
+    const focusIndex = data.bots.findIndex((b) => String(b.id) === String(focusBotId));
     if (focusIndex >= 0) {
-      setHighlightBotId(focusBotId);
+      setHighlightBotId(data.bots[focusIndex].id);
       requestAnimationFrame(() => {
         if (window.matchMedia("(max-width: 640px)").matches && swapRef.current) {
           // Mobile mode swap: geser trek ke kartu bot itu, lalu
@@ -313,7 +322,7 @@ export default function Bots({
           swapRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
         } else {
           document
-            .getElementById(`bot-card-${focusBotId}`)
+            .getElementById(`bot-card-${data.bots[focusIndex].id}`)
             ?.scrollIntoView({ behavior: "smooth", block: "center" });
         }
       });
@@ -438,8 +447,9 @@ export default function Bots({
       return {
         bots,
         summary: {
+          ...(prev?.summary ?? {}),
           total: bots.length,
-          active: bots.filter((b) => b.status === "aktif" && !b.emergencyStopped).length,
+          active: bots.filter((b) => b.status === "aktif" && !b.emergencyStopped && !b.closeOnTarget).length,
           totalPnlIdr: bots.reduce((sum, b) => sum + b.pnlIdr, 0),
         },
       };
@@ -516,6 +526,41 @@ export default function Bots({
         setBusy(null);
       }
     });
+
+  const duplicate = (bot: Bot) => run(async () => {
+    setBusy(bot.id);
+    try {
+      const { bot: copy } = await api.post<{ bot: Bot }>(`/api/bots/${bot.id}/duplicate`, {});
+      applyBots((prev) => [copy, ...prev]);
+      setOpenPanel(null);
+      setNotice(`Bot ${copy.pair} diduplikasi dalam keadaan jeda. Periksa modalnya lalu aktifkan bila siap.`);
+      void reload();
+    } finally { setBusy(null); }
+  });
+
+  const closePartial = (bot: Bot, pctClose: number) => run(async () => {
+    setBusy(bot.id);
+    try {
+      const { bot: updated, closedPosition } = await api.post<{ bot: Bot; closedPosition: { realizedPnlIdr: number } | null }>(
+        `/api/bots/${bot.id}/close-position`, { pct: pctClose });
+      replaceBot(updated);
+      setNotice(`Posisi ${updated.pair} ditutup ${pctClose}%${closedPosition ? ` (${rpSigned(closedPosition.realizedPnlIdr)})` : ""}. Bot tidak terkunci.`);
+    } finally { setBusy(null); }
+  });
+
+  const bulkAction = (action: "pause" | "resume" | "stop") => run(async () => {
+    const ids = selectedBotIds.map(Number).filter(Number.isInteger);
+    if (!ids.length) return;
+    const { results, bots } = await api.post<{ results: { id: number; ok: boolean; error?: string }[]; bots: Bot[] }>(
+      "/api/bots/bulk", { action, ids });
+    applyBots(bots);
+    const ok = results.filter((r) => r.ok).length;
+    const failed = results.filter((r) => !r.ok);
+    setSelectedBotIds([]);
+    setNotice(`${ok} bot berhasil ${action === "pause" ? "dijeda" : action === "resume" ? "dilanjutkan" : "dihentikan darurat"}.`);
+    if (failed.length) setActionError(`${failed.length} bot gagal: ${failed.map((r) => r.error).filter(Boolean).join(" ")}`);
+    void reload();
+  });
 
   const create = () =>
     run(async () => {
@@ -595,6 +640,13 @@ export default function Bots({
   if (loading && !data) return <Loading label="Memuat daftar bot…" />;
   if (error && !data) return <ErrorBox message={error} onRetry={reload} />;
   if (!data) return null;
+  const visibleBots = data.bots
+    .filter((bot) => !botQuery.trim() || bot.pair.toLowerCase().includes(botQuery.trim().toLowerCase()) || bot.strategy.includes(botQuery.trim().toLowerCase()))
+    .filter((bot) => statusFilter === "semua" || (statusFilter === "aktif" ? bot.status === "aktif" && !bot.emergencyStopped && !bot.closeOnTarget : statusFilter === "jeda" ? bot.status === "jeda" && !bot.emergencyStopped : statusFilter === "terbuka" ? Boolean(bot.openPosition) : bot.emergencyStopped || Boolean(bot.closeOnTarget)))
+    .filter((bot) => strategyFilter === "semua" || bot.strategy === strategyFilter)
+    .slice()
+    .sort((a, b) => botSort === "pair" ? a.pair.localeCompare(b.pair) : botSort === "profit" ? b.pnlIdr - a.pnlIdr : botSort === "modal" ? b.capitalIdr - a.capitalIdr : Number(b.id) - Number(a.id));
+  const openBots = data.bots.filter((bot) => bot.openPosition);
 
   return (
     <div className="page">
@@ -621,12 +673,60 @@ export default function Bots({
             <dd className="kpi-value pos">{num(data.summary.active)}</dd>
           </div>
           <div className="kv">
-            <dt>Total P&amp;L</dt>
+            <dt>Total Profit/Loss</dt>
             <dd className={`kpi-value ${data.summary.totalPnlIdr >= 0 ? "pos" : "neg"}`}>
               {rpSigned(data.summary.totalPnlIdr)}
             </dd>
           </div>
         </dl>
+      </section>
+
+
+      {showBeginner && (
+        <section className="card" aria-label="Panduan pemula">
+          <div className="section-head"><h2 className="card-title">Mode Pemula</h2>
+            <button type="button" className="link-btn" onClick={() => { setShowBeginner(false); try { localStorage.setItem("tuyul-beginner-dismissed", "1"); } catch { /* abaikan */ } }}>Sembunyikan</button>
+          </div>
+          <ol className="help-list muted small">
+            <li>Ini paper/testnet, bukan uang asli. Live terkunci.</li>
+            <li>Buat 1 bot modal kecil, risiko rendah/sedang, lalu pantau Profit/Loss dan posisi terbukanya.</li>
+            <li>Pause hanya menjeda. Stop Darurat menutup posisi dan mengunci bot. Tutup sebagian ada di Atur &amp; Detail.</li>
+          </ol>
+        </section>
+      )}
+
+      <section className="card" aria-label="Reservasi modal dan posisi terbuka">
+        <h2 className="card-title">Reservasi Modal &amp; Posisi Terbuka</h2>
+        <dl className="kv-grid kv-grid-3">
+          <div className="kv"><dt>Ekuitas terealisasi</dt><dd>{data.summary.accountEquityIdr == null ? "—" : rp(data.summary.accountEquityIdr)}</dd></div>
+          <div className="kv"><dt>Modal tereservasi bot</dt><dd>{data.summary.reservedCapitalIdr == null ? "—" : rp(data.summary.reservedCapitalIdr)}</dd></div>
+          <div className="kv"><dt>Sisa modal tersedia</dt><dd className={(data.summary.availableCapitalIdr ?? 0) < 0 ? "neg" : "pos"}>{data.summary.availableCapitalIdr == null ? "—" : rp(data.summary.availableCapitalIdr)}</dd></div>
+        </dl>
+        {data.summary.tier && <p className="muted small">Tier {data.summary.tier.label}: {num(data.summary.tier.usedBots)}/{num(data.summary.tier.maxBots)} bot terpakai.</p>}
+        {openBots.length === 0 ? <p className="muted small">Tidak ada posisi terbuka.</p> : (
+          <ul className="pair-bars pair-bars-wide">{openBots.map((bot) => (
+            <li key={bot.id}><span className="pair-name">{bot.pair} · {bot.openPosition?.direction}</span><span className="muted small">masuk {rp(bot.openPosition?.entryPriceIdr ?? 0)} · kini {bot.openPosition?.currentPriceIdr == null ? "—" : rp(bot.openPosition.currentPriceIdr)}</span><strong className={(bot.openPosition?.unrealizedPnlIdr ?? 0) >= 0 ? "pos" : "neg"}>{bot.openPosition?.unrealizedPnlIdr == null ? "—" : rpSigned(bot.openPosition.unrealizedPnlIdr)}</strong></li>
+          ))}</ul>
+        )}
+      </section>
+
+      <section className="card" aria-label="Cari filter sortir bot">
+        <div className="form">
+          <label className="field"><span>Cari bot</span><SearchField ariaLabel="Cari bot" placeholder="Cari pair/strategi, mis. BTC" value={botQuery} onChange={setBotQuery} /></label>
+          <label className="field"><span>Status</span><CustomSelect ariaLabel="Filter status bot" value={statusFilter} onChange={setStatusFilter} options={[{value:"semua",label:"Semua status"},{value:"aktif",label:"Aktif"},{value:"jeda",label:"Jeda"},{value:"terbuka",label:"Posisi terbuka"},{value:"stop",label:"Stop/target"}]} /></label>
+          <label className="field"><span>Strategi</span><CustomSelect ariaLabel="Filter strategi bot" value={strategyFilter} onChange={setStrategyFilter} options={[{value:"semua",label:"Semua strategi"},{value:"scalping",label:"Scalping"},{value:"dca",label:"DCA"},{value:"grid",label:"Grid"}]} /></label>
+          <label className="field"><span>Sortir</span><CustomSelect ariaLabel="Sortir bot" value={botSort} onChange={setBotSort} options={[{value:"terbaru",label:"Terbaru"},{value:"pair",label:"Pair A-Z"},{value:"profit",label:"Profit/Loss terbesar"},{value:"modal",label:"Modal terbesar"}]} /></label>
+        </div>
+        <p className="muted small">Menampilkan {num(visibleBots.length)} dari {num(data.bots.length)} bot. Centang kartu untuk aksi massal.</p>
+        {selectedBotIds.length > 0 && (
+          <div className="btn-row" role="group" aria-label="Aksi massal bot terpilih">
+            <strong>{num(selectedBotIds.length)} dipilih</strong>
+            <button type="button" className="btn btn-ghost" onClick={() => void bulkAction("pause")}>Pause massal</button>
+            <button type="button" className="btn btn-ghost" onClick={() => void bulkAction("resume")}>Lanjut massal</button>
+            <button type="button" className="btn btn-danger-ghost" onClick={() => setConfirmBulkStop(true)}>Stop massal</button>
+            <button type="button" className="btn btn-ghost" onClick={() => setSelectedBotIds([])}>Batal pilih</button>
+          </div>
+        )}
       </section>
 
       <div className="toast-stack">
@@ -713,6 +813,8 @@ export default function Bots({
 
       {data.bots.length === 0 ? (
         <p className="card muted center">Belum ada bot. Tekan “Buat Bot Baru” untuk mulai.</p>
+      ) : visibleBots.length === 0 ? (
+        <p className="card muted center">Tidak ada bot cocok dengan cari/filter ini.</p>
       ) : (
         <>
         <div
@@ -729,14 +831,15 @@ export default function Bots({
           aria-label="Daftar bot"
           onScroll={onSwapScroll}
         >
-          {data.bots.map((bot, index) => (
+          {visibleBots.map((bot, index) => (
             <div
               key={bot.id}
               className="bot-swap-slide"
               role="group"
               aria-roledescription="slide"
-              aria-label={`Bot ${index + 1} dari ${data.bots.length}: ${bot.pair}`}
+              aria-label={`Bot ${index + 1} dari ${visibleBots.length}: ${bot.pair}`}
             >
+            <label className="muted small"><CustomCheckbox ariaLabel={`Pilih bot ${bot.pair} untuk aksi massal`} checked={selectedBotIds.includes(bot.id)} onChange={(checked) => setSelectedBotIds((prev) => checked ? [...prev, bot.id] : prev.filter((id) => id !== bot.id))} /> Pilih untuk aksi massal</label>
             <BotCard
               bot={bot}
               highlighted={highlightBotId === bot.id}
@@ -763,6 +866,13 @@ export default function Bots({
                     </button>
                   </div>
                 <div className="bot-panel">
+                  <div className="btn-row" role="group" aria-label="Duplikasi dan tutup posisi bot">
+                    <button type="button" className="btn btn-ghost" disabled={busy === bot.id} onClick={() => void duplicate(bot)}>Duplikasi bot (jeda)</button>
+                    {bot.openPosition && [25, 50, 100].map((pctClose) => (
+                      <button key={pctClose} type="button" className="btn btn-ghost" disabled={busy === bot.id || bot.openPosition?.currentPriceIdr == null} onClick={() => void closePartial(bot, pctClose)}>Tutup {pctClose}%</button>
+                    ))}
+                  </div>
+                  {bot.openPosition && <p className="muted small">Posisi {bot.openPosition.direction} terbuka · Profit/Loss berjalan {bot.openPosition.unrealizedPnlIdr == null ? "—" : rpSigned(bot.openPosition.unrealizedPnlIdr)}. Tutup sebagian tidak mengunci bot.</p>}
                   <form
                     className="form edit-form"
                     onSubmit={(e) => {
@@ -863,7 +973,7 @@ export default function Bots({
             </div>
           ))}
         </div>
-        {data.bots.length > 1 && (
+        {visibleBots.length > 1 && (
           <>
             <button
               type="button"
@@ -877,10 +987,10 @@ export default function Bots({
             </button>
             <button
               type="button"
-              className={`bot-swap-arrow bot-swap-arrow-next${activeBotIndex >= data.bots.length - 1 ? " is-end" : ""}`}
+              className={`bot-swap-arrow bot-swap-arrow-next${activeBotIndex >= visibleBots.length - 1 ? " is-end" : ""}`}
               style={swapCardHeight ? { top: swapCardHeight / 2 } : undefined}
               aria-label="Bot berikutnya"
-              disabled={activeBotIndex >= data.bots.length - 1}
+              disabled={activeBotIndex >= visibleBots.length - 1}
               onClick={() => scrollToBotIndex(activeBotIndex + 1)}
             >
               <ChevronRightIcon />
@@ -888,7 +998,7 @@ export default function Bots({
           </>
         )}
         </div>
-        {data.bots.length > 1 && (
+        {visibleBots.length > 1 && (
           <div className="bot-swap-dots" role="tablist" aria-label="Posisi bot">
             {data.bots.map((bot, index) => (
               <button
@@ -949,7 +1059,7 @@ export default function Bots({
                     <dd>{emergencyBot.openPosition.currentPriceIdr !== null ? rp(emergencyBot.openPosition.currentPriceIdr) : "— belum tersedia"}</dd>
                   </div>
                   <div>
-                    <dt>P&amp;L berjalan</dt>
+                    <dt>Profit/Loss berjalan</dt>
                     <dd className={emergencyBot.openPosition.unrealizedPnlIdr !== null ? balanceToneClass(emergencyBot.openPosition.unrealizedPnlIdr) : undefined}>
                       {emergencyBot.openPosition.unrealizedPnlIdr !== null
                         ? `${rpSigned(emergencyBot.openPosition.unrealizedPnlIdr)} (${pct(emergencyBot.openPosition.unrealizedPnlPct ?? 0, 2)})`
@@ -1028,6 +1138,15 @@ export default function Bots({
         danger
         onCancel={() => setPendingDeleteBot(null)}
         onConfirm={() => { if (pendingDeleteBot) confirmRemove(pendingDeleteBot); }}
+      />
+      <ConfirmDialog
+        open={confirmBulkStop}
+        heading="Stop darurat massal?"
+        message={`${selectedBotIds.length} bot terpilih dihentikan darurat sekarang; posisi terbuka ditutup pada harga kini dan bot terkunci.`}
+        confirmLabel="Stop massal"
+        danger
+        onCancel={() => setConfirmBulkStop(false)}
+        onConfirm={() => { setConfirmBulkStop(false); void bulkAction("stop"); }}
       />
       {showCreateFab && !showForm && (
         <button

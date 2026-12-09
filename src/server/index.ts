@@ -21,6 +21,7 @@ import {
 import {
   enrichBalancesWithConversion,
   getAllTestnetPrices,
+  getHistoricalKlines,
   getKlines,
   getPrice,
   getTestnetAccountBalances,
@@ -28,8 +29,34 @@ import {
   testTestnetConnection,
 } from '../shared/binance.js';
 import {
+  acceptTerms,
+  accountConsent,
   authRequired,
+  accountTier,
+  botQuotaError,
+  isAdminUsername,
+  normalizeLegacyTiers,
+  normalizeTier,
+  tierLabel,
   changePassword,
+  confirmTotp,
+  deleteAccountData,
+  disableTotp,
+  findAccountByUsername,
+  generateRecoveryCodes,
+  listLoginHistory,
+  listSessions,
+  recordLoginEvent,
+  recoveryCodesRemaining,
+  resetPasswordWithRecovery,
+  revokeOtherSessions,
+  revokeSession,
+  setupTotp,
+  totpEnabled,
+  totpStatus,
+  userAgentLabel,
+  verifyAccountPassword,
+  verifySecondFactor,
   clearFailedLogins,
   clearedSessionCookie,
   clientIpHash,
@@ -40,6 +67,8 @@ import {
   initAuth,
   isDeployMode,
   legacyAccount,
+  legacyInitialized,
+  LEGACY_INITIALIZED_KEY,
   loginLockSeconds,
   recordFailedLogin,
   recordRegisterAttempt,
@@ -52,12 +81,33 @@ import {
 } from './auth.js';
 import {
   hydrateDb,
+  SNAPSHOT_TABLES,
   loadSnapshotVersioned,
   saveSnapshotConditional,
   serializeDb,
   supabaseConfig,
 } from './store.js';
-import { EmergencyStopError, emergencyStopBot, ensureBotEmergencyStopColumn, ensureBotTpSlColumns, ensureEngineTable, ensureTransactionSides, runEngineTick } from './engine.js';
+import { EmergencyStopError, emergencyStopBot, ensureBotEmergencyStopColumn, ensureBotTpSlColumns, ensureEngineTable, ensureExecutionColumns, ensureTransactionSides, manualCloseBotPosition, runEngineTick } from './engine.js';
+import { validateCapitalReservation } from '../shared/risk.js';
+import {
+  createNotification,
+  deletePushSubscription,
+  ensureNotificationTables,
+  listNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  NOTIFICATION_KINDS,
+  notificationPreferences,
+  pushStatus,
+  pushSubscriptionError,
+  savePushSubscription,
+  setNotificationPreferences,
+  vapidConfig,
+  type NotificationKind,
+} from './notifications.js';
+import { runBacktest, runWalkForward } from '../shared/backtest.js';
+import { advancedAnalytics, benchmarkForAccount, benchmarkMarket, csvEscape, equityCurve, type BenchmarkMarket } from './analytics.js';
+import { ensureOpsTables, getOpsStatus, recordHeartbeat, recordOpsEvent } from './monitoring.js';
 import { assetProfile, computeIndicators, recommendStrategy, strategyExitLevels, type AssetProfile, type MarketIndicators, type StrategyKind } from '../shared/strategy.js';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -96,7 +146,7 @@ function createSchema(): void {
     name          TEXT    NOT NULL,
     username      TEXT,
     password_hash TEXT,
-    tier          TEXT    NOT NULL DEFAULT 'Premium',
+    tier          TEXT    NOT NULL DEFAULT 'Gratis',
     balance_idr   INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT    NOT NULL
   );
@@ -144,7 +194,10 @@ function createSchema(): void {
     status          TEXT    NOT NULL DEFAULT 'filled',
     source          TEXT    NOT NULL DEFAULT 'paper',
     idempotency_key TEXT    NOT NULL UNIQUE,
-    created_at      TEXT    NOT NULL
+    created_at      TEXT    NOT NULL,
+    requested_quantity REAL, executed_quantity REAL, quote_amount REAL,
+    fee_amount REAL, fee_asset TEXT, fee_idr INTEGER,
+    exchange_order_id TEXT, exchange_status TEXT, failure_reason TEXT
   );
 
   CREATE TABLE IF NOT EXISTS transactions (
@@ -155,7 +208,10 @@ function createSchema(): void {
     side       TEXT    NOT NULL CHECK (side IN ('BUY','SELL','STOP_LOSS','SHORT','COVER','COVER_STOP_LOSS')),
     amount_idr INTEGER NOT NULL,
     price_idr  INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT    NOT NULL
+    created_at TEXT    NOT NULL,
+    quantity REAL, fee_idr INTEGER, notional_idr INTEGER,
+    reference_price_idr INTEGER, execution_cost_idr INTEGER,
+    source TEXT, order_status TEXT
   );
 
   CREATE TABLE IF NOT EXISTS settings (
@@ -244,11 +300,13 @@ function readSettings(userId: number): Settings {
 function seedIfEmpty(): void {
   const row = db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number };
   if (row.c > 0) return;
+  // Akun legacy pernah ada lalu dihapus: jangan seed ulang (bangkit lagi).
+  if (legacyInitialized(db)) return;
   // Akun awal nobi saja: modal simulasi (paper) Rp10.000.000, TANPA
   // bot/transaksi/angka contoh. Statistik mulai 0 dari trade nyata.
   db.prepare(
     'INSERT INTO users (name, username, tier, balance_idr, created_at) VALUES (?, ?, ?, ?, ?)',
-  ).run('nobi', 'nobi', 'Premium', 10_000_000, nowIso());
+  ).run('nobi', 'nobi', 'Gratis', 10_000_000, nowIso());
 }
 
 /**
@@ -260,7 +318,16 @@ function seedIfEmpty(): void {
  * terpasang, data nyata nobi tidak pernah dihapus migrasi ini lagi.
  */
 function cleanLegacyDummy(): void {
-  const legacy = legacyAccount(db);
+  // Hanya akun nobi sebenarnya; pengguna tertua lain bukan legacy dan
+  // datanya tidak boleh dibersihkan migrasi dummy ini.
+  const legacyRow = db
+    .prepare(
+      `SELECT id, username, name FROM users
+       WHERE lower(username) = 'nobi' OR username IS NULL OR username = ''
+       ORDER BY CASE WHEN lower(username) = 'nobi' THEN 0 ELSE 1 END, id LIMIT 1`,
+    )
+    .get() as { id: number; username: string | null; name: string } | undefined;
+  const legacy = legacyRow ? { id: legacyRow.id, username: legacyRow.username ?? 'nobi', name: legacyRow.name } : null;
   if (!legacy) return;
   const marker = db
     .prepare("SELECT value FROM settings WHERE user_id = ? AND key = 'dummyCleanedV1'")
@@ -306,9 +373,20 @@ function migrateLegacyState(): void {
   if (!tableColumns('sessions').has('user_id')) {
     db.exec('ALTER TABLE sessions ADD COLUMN user_id INTEGER');
   }
-  const legacy = legacyAccount(db);
-  if (!legacy) return;
-  const legacyId = legacy.id;
+  // Target migrasi state lama: akun nobi sebenarnya, atau baris lama
+  // ber-username kosong (pra multi-akun, akan dinamai nobi di initAuth).
+  // Pengguna terdaftar lain tidak menerima settings/sesi/kredensial lama.
+  const legacyRow = db.prepare(
+    `SELECT id FROM users
+     WHERE lower(username) = 'nobi' OR username IS NULL OR username = ''
+     ORDER BY CASE WHEN lower(username) = 'nobi' THEN 0 ELSE 1 END, id LIMIT 1`,
+  ).get() as { id: number } | undefined;
+  if (!legacyRow) {
+    const users = db.prepare('SELECT id FROM users').all() as { id: number }[];
+    for (const user of users) seedSettingsForUser(user.id);
+    return;
+  }
+  const legacyId = legacyRow.id;
 
   // settings lama: PK key saja -> PK (user_id, key).
   if (!tableColumns('settings').has('user_id')) {
@@ -326,7 +404,8 @@ function migrateLegacyState(): void {
     `);
   }
   // Baris hasil hidrasi snapshot lama (user_id default 0) -> legacy.
-  db.prepare('UPDATE settings SET user_id = ? WHERE user_id IS NULL OR user_id = 0').run(legacyId);
+  db.prepare('UPDATE settings SET user_id = ? WHERE (user_id IS NULL OR user_id = 0) AND key <> ?')
+    .run(legacyId, LEGACY_INITIALIZED_KEY);
   migrateCredentialsTable(db, legacyId);
   db.prepare('UPDATE sessions SET user_id = ? WHERE user_id IS NULL OR user_id = 0').run(legacyId);
   db.prepare('UPDATE audit_log SET user_id = ? WHERE user_id IS NULL').run(legacyId);
@@ -343,16 +422,20 @@ export function initDb(
 ): void {
   db = target;
   createSchema();
+  ensureExecutionColumns(db);
   ensureTransactionSides(db);
   ensureBotEmergencyStopColumn(db);
   ensureEngineTable(db);
+  ensureOpsTables(db);
   ensureAuthTables(db);
   ensureAccountColumns(db);
+  ensureNotificationTables(db);
   if (snapshot) hydrateDb(db, snapshot);
   seedIfEmpty();
   migrateLegacyState();
   ensureBotTpSlColumns(db);
   cleanLegacyDummy();
+  normalizeLegacyTiers(db);
   initAuth(db);
 }
 
@@ -461,6 +544,36 @@ const BOT_COLS =
   'id, pair, strategy, capital_idr, risk, status, emergency_stopped, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct, pnl_idr, pnl_pct, ' +
   "(SELECT CASE WHEN COUNT(*) = 0 THEN 0 ELSE 100.0 * SUM(amount_idr > 0) / COUNT(*) END " +
   "FROM transactions WHERE bot_id = bots.id AND side IN ('SELL', 'STOP_LOSS', 'COVER', 'COVER_STOP_LOSS')) AS win_rate";
+/**
+ * Reservasi modal akun: ekuitas tersedia = saldo disetor + Profit/Loss
+ * terealisasi; total capital semua bot tidak boleh melewatinya.
+ * Bot lama yang sudah melewati batas tidak dihapus/dipaksa turun,
+ * tetapi bot baru / kenaikan modal ditolak sampai cukup saldo.
+ */
+function capitalReservation(userId: number, excludeBotId?: number): {
+  equityIdr: number; reservedIdr: number; availableIdr: number;
+} {
+  const user = getUser(userId);
+  const realized = (db.prepare(
+    `SELECT COALESCE(SUM(amount_idr), 0) AS total FROM transactions
+     WHERE user_id = ? AND side IN ('SELL','STOP_LOSS','COVER','COVER_STOP_LOSS')`,
+  ).get(userId) as { total: number }).total;
+  const reserved = (db.prepare(
+    'SELECT COALESCE(SUM(capital_idr), 0) AS total FROM bots WHERE user_id = ? AND id != ?',
+  ).get(userId, excludeBotId ?? -1) as { total: number }).total;
+  const equityIdr = user.balance_idr + realized;
+  return { equityIdr, reservedIdr: reserved, availableIdr: equityIdr - reserved };
+}
+function assertCapitalReservation(userId: number, requestedCapitalIdr: number, excludeBotId?: number): void {
+  const r = capitalReservation(userId, excludeBotId);
+  const verdict = validateCapitalReservation({
+    accountEquityIdr: r.equityIdr,
+    reservedByOtherBotsIdr: r.reservedIdr,
+    requestedCapitalIdr,
+  });
+  if (!verdict.allowed) throw new HttpError(400, verdict.reason);
+}
+
 function listBots(userId: number): Bot[] {
   return (
     db
@@ -478,10 +591,10 @@ function getBotRow(id: number, userId: number): BotRow {
 }
 
 /**
- * Bot dengan P&L realtime: terealisasi dari transaksi tertutup bot itu
+ * Bot dengan Profit/Loss realtime: terealisasi dari transaksi tertutup bot itu
  * + belum terealisasi posisi terbuka pada harga Binance Testnet saat
  * ini (x kurs USD/IDR terkini). Bila harga/kurs tidak tersedia dan ada
- * posisi terbuka, pnlRealtime=false dan P&L hanya yang terealisasi —
+ * posisi terbuka, pnlRealtime=false dan Profit/Loss hanya yang terealisasi —
  * tidak memakai angka basi tanpa label.
  */
 async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boolean })[]> {
@@ -554,7 +667,7 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
     return {
       ...bot,
       pnlIdr: rounded,
-      // Saldo realtime bot = modal + P&L berjalan (terealisasi +
+      // Saldo realtime bot = modal + Profit/Loss berjalan (terealisasi +
       // belum terealisasi posisi terbuka pada harga kini).
       balanceRealtimeIdr: bot.capitalIdr + rounded,
       pnlPct: bot.capitalIdr > 0 ? round2((rounded / bot.capitalIdr) * 100) : 0,
@@ -604,7 +717,7 @@ async function paperEquity(
   const bots = knownBots ?? (await realtimeBots(userId));
   const txs = allTransactions(userId);
   const realizedIdr = txs.filter((t) => isClosed(t.side)).reduce((sum, t) => sum + t.amount_idr, 0);
-  // Unrealized dihitung dari P&L bot dikurangi realized BOT YANG MASIH
+  // Unrealized dihitung dari Profit/Loss bot dikurangi realized BOT YANG MASIH
   // ADA saja. Realized transaksi bot yang sudah dihapus (bot_id NULL)
   // tetap milik akun dan tidak boleh menggerus unrealized/ekuitas.
   const liveBotIds = new Set(bots.map((b) => b.id));
@@ -631,6 +744,13 @@ interface TxRow {
   price_idr: number;
   created_at: string;
   bot_id: number | null;
+  quantity?: number | null;
+  fee_idr?: number | null;
+  notional_idr?: number | null;
+  reference_price_idr?: number | null;
+  execution_cost_idr?: number | null;
+  source?: string | null;
+  order_status?: string | null;
 }
 const toTx = (r: TxRow) => ({
   id: r.id,
@@ -639,15 +759,24 @@ const toTx = (r: TxRow) => ({
   amountIdr: r.amount_idr,
   priceIdr: r.price_idr,
   createdAt: r.created_at,
+  quantity: r.quantity ?? null,
+  feeIdr: r.fee_idr ?? null,
+  notionalIdr: r.notional_idr ?? null,
+  referencePriceIdr: r.reference_price_idr ?? null,
+  executionCostIdr: r.execution_cost_idr ?? null,
+  source: r.source ?? null,
+  orderStatus: r.order_status ?? null,
 });
 
-// P&L terealisasi = penutupan long/short (BUY/SHORT membuka posisi).
+// Profit/Loss terealisasi = penutupan long/short (BUY/SHORT membuka posisi).
 const isClosed = (side: string): boolean => ['SELL', 'STOP_LOSS', 'COVER', 'COVER_STOP_LOSS'].includes(side);
 
 function allTransactions(userId: number): TxRow[] {
   return db
     .prepare(
-      `SELECT id, pair, side, amount_idr, price_idr, created_at, bot_id
+      `SELECT id, pair, side, amount_idr, price_idr, created_at, bot_id,
+              quantity, fee_idr, notional_idr, reference_price_idr,
+              execution_cost_idr, source, order_status
        FROM transactions WHERE user_id = ? ORDER BY created_at DESC, id DESC`,
     )
     .all(userId) as unknown as TxRow[];
@@ -948,12 +1077,33 @@ function sendJson(
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
     ...extraHeaders,
   });
   res.end(payload);
 }
 
+function sendText(res: ServerResponse, status: number, body: string, contentType: string, filename: string): void {
+  res.writeHead(status, {
+    'Content-Type': contentType,
+    'Content-Length': Buffer.byteLength(body),
+    'Content-Disposition': `attachment; filename="${filename}"`,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  });
+  res.end(body);
+}
+
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
+  const hasBody = Number(req.headers['content-length'] ?? 0) > 0 ||
+    req.headers['transfer-encoding'] !== undefined;
+  if (hasBody && !contentType.startsWith('application/json')) {
+    throw new HttpError(415, 'Content-Type harus application/json.');
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -975,6 +1125,36 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return parsed as Record<string, unknown>;
 }
 
+const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+
+/**
+ * CSRF eksplisit untuk request mutasi: Origin (atau Referer bila
+ * Origin absen) harus sama host dengan tujuan, kecuali dev lokal
+ * (Vite localhost). Sec-Fetch-Site: cross-site selalu ditolak.
+ * Request tanpa Origin/Referer (curl/cron secret) diteruskan —
+ * cookie sesi SameSite=Lax + Content-Type JSON tetap jadi lapisan lain.
+ */
+function assertSameOrigin(req: IncomingMessage): void {
+  const method = req.method ?? 'GET';
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
+  if (req.headers['sec-fetch-site'] === 'cross-site') {
+    throw new HttpError(403, 'Request lintas situs ditolak.');
+  }
+  const host = String(req.headers.host ?? '').toLowerCase();
+  const check = (raw: string | string[] | undefined, label: string) => {
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    if (!value) return;
+    if (LOCAL_ORIGIN.test(value)) return;
+    let originHost = '';
+    try { originHost = new URL(value).host.toLowerCase(); } catch { /* invalid */ }
+    if (!originHost || originHost !== host) {
+      throw new HttpError(403, `${label} tidak cocok dengan host tujuan.`);
+    }
+  };
+  if (req.headers.origin) check(req.headers.origin, 'Origin');
+  else check(req.headers.referer, 'Referer');
+}
+
 function applyCors(req: IncomingMessage, res: ServerResponse): void {
   const origin = req.headers.origin;
   // CORS hanya untuk dev lokal (Vite di localhost/127.0.0.1, port berapa pun).
@@ -987,9 +1167,47 @@ function applyCors(req: IncomingMessage, res: ServerResponse): void {
   }
 }
 
+function dateRange(url: URL): { from: string | null; to: string | null; fromMs: number | null; toMsExclusive: number | null } {
+  const parse = (raw: string | null, field: string): number | null => {
+    if (!raw) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+    if (!m) throw bad(`${field} harus tanggal YYYY-MM-DD`);
+    const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const d = new Date(ms);
+    if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) throw bad(`${field} bukan tanggal valid`);
+    return ms - JAKARTA_OFFSET_MS; // tengah malam Asia/Jakarta
+  };
+  const from = url.searchParams.get('from');
+  const to = url.searchParams.get('to');
+  const fromMs = parse(from, 'from');
+  const toStart = parse(to, 'to');
+  const toMsExclusive = toStart === null ? null : toStart + 86_400_000;
+  if (fromMs !== null && toMsExclusive !== null && fromMs >= toMsExclusive) throw bad('from tidak boleh sesudah to');
+  return { from, to, fromMs, toMsExclusive };
+}
+function filterTransactions(txs: TxRow[], filter: string, asset: string, range: ReturnType<typeof dateRange>): TxRow[] {
+  return txs.filter((t) => {
+    const at = Date.parse(t.created_at);
+    if (range.fromMs !== null && at < range.fromMs) return false;
+    if (range.toMsExclusive !== null && at >= range.toMsExclusive) return false;
+    if (asset && asset !== 'ALL' && t.pair.toUpperCase() !== asset) return false;
+    switch (filter) {
+      case 'buy': return t.side === 'BUY' || t.side === 'COVER' || t.side === 'COVER_STOP_LOSS';
+      case 'sell': return t.side === 'SELL' || t.side === 'SHORT';
+      case 'stop_loss': return t.side === 'STOP_LOSS' || t.side === 'COVER_STOP_LOSS';
+      case 'profit': return isClosed(t.side) && t.amount_idr > 0;
+      case 'loss': return isClosed(t.side) && t.amount_idr < 0;
+      default: return true;
+    }
+  });
+}
+// Cache benchmark hanya data pasar; angka hipotetis per akun dihitung ulang tiap request.
+const benchmarkCache = new Map<string, { at: number; value: BenchmarkMarket }>();
+
 // -------------------------------------------------------------------- routes
 
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  assertSameOrigin(req);
   applyCors(req, res);
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
@@ -1000,7 +1218,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const url = new URL(req.url ?? '/', 'http://localhost');
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const method = req.method ?? 'GET';
-  const botMatch = path.match(/^\/api\/bots\/(\d+)(\/(toggle|pause|resume|emergency-stop|reactivate))?$/);
+  const botMatch = path.match(/^\/api\/bots\/(\d+)(\/(toggle|pause|resume|emergency-stop|reactivate|close-position))?$/);
   const marketMatch = path.match(/^\/api\/market\/([^/]+)$/);
 
   // ------------------------------------------------------------- auth
@@ -1030,6 +1248,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       authenticated,
       authRequired: required,
       username: account?.username ?? null,
+      consent: account ? accountConsent(db, account.id) : null,
     });
   }
 
@@ -1048,10 +1267,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       );
     }
     recordRegisterAttempt(db, ipHash);
-    const result = registerAccount(db, body.username, body.password, body.confirmPassword);
+    const result = registerAccount(
+      db, body.username, body.password, body.confirmPassword, body.acceptTerms,
+    );
     if (!result.ok) throw new HttpError(result.status, result.error);
     seedSettingsForUser(result.account.id);
-    const token = createSession(db, result.account.id);
+    const userAgent = userAgentLabel(req.headers['user-agent']);
+    const token = createSession(db, result.account.id, { ipHash, userAgent });
+    recordLoginEvent(db, { userId: result.account.id, event: 'register', ipHash, userAgent });
     audit('auth.register', { username: result.account.username }, result.account.id);
     return sendJson(
       res,
@@ -1061,6 +1284,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         authenticated: true,
         authRequired: true,
         username: result.account.username,
+        // Ditampilkan SEKALI ke pengguna; server hanya menyimpan hash.
+        recoveryCodes: result.recoveryCodes,
       },
       { 'Set-Cookie': sessionCookie(token) },
     );
@@ -1087,14 +1312,29 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         username: account?.username ?? null,
       });
     }
+    const userAgent = userAgentLabel(req.headers['user-agent']);
     const loggedIn = verifyLogin(db, body.username, body.password);
     if (!loggedIn) {
       recordFailedLogin(db, ipHash);
+      const known = typeof body.username === 'string'
+        ? findAccountByUsername(db, body.username) : null;
+      if (known) {
+        recordLoginEvent(db, { userId: known.id, event: 'login_failed', ipHash, userAgent });
+      }
       audit('auth.login_failed', {});
       throw new HttpError(401, 'Username atau kata sandi salah.');
     }
+    if (totpEnabled(db, loggedIn.id) && !verifySecondFactor(db, loggedIn.id, body.totpCode)) {
+      recordFailedLogin(db, ipHash);
+      recordLoginEvent(db, { userId: loggedIn.id, event: 'login_failed', ipHash, userAgent });
+      return sendJson(res, 401, {
+        error: 'Masukkan kode 2FA 6 digit dari aplikasi authenticator, atau satu kode pemulihan.',
+        requiresTotp: true,
+      });
+    }
     clearFailedLogins(db, ipHash);
-    const token = createSession(db, loggedIn.id);
+    const token = createSession(db, loggedIn.id, { ipHash, userAgent });
+    recordLoginEvent(db, { userId: loggedIn.id, event: 'login', ipHash, userAgent });
     audit('auth.login', { username: loggedIn.username }, loggedIn.id);
     return sendJson(
       res,
@@ -1114,6 +1354,40 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       { ok: true, authenticated: false },
       { 'Set-Cookie': clearedSessionCookie() },
     );
+  }
+
+  // POST /api/auth/reset-password {username, recoveryCode, newPassword}
+  // Tanpa email: kode pemulihan sekali pakai. Rate limit sama login.
+  if (method === 'POST' && path === '/api/auth/reset-password') {
+    const body = await readJsonBody(req);
+    const ipHash = clientIpHash(req.headers);
+    const locked = loginLockSeconds(db, ipHash);
+    if (locked > 0) {
+      return sendJson(
+        res, 429,
+        { error: `Terlalu banyak percobaan. Coba lagi dalam ${locked} detik.` },
+        { 'Retry-After': String(locked) },
+      );
+    }
+    const result = resetPasswordWithRecovery(
+      db, body.username, body.recoveryCode, body.newPassword,
+    );
+    if (!result.ok) {
+      if (result.status === 401) recordFailedLogin(db, ipHash);
+      throw new HttpError(result.status, result.error);
+    }
+    clearFailedLogins(db, ipHash);
+    recordLoginEvent(db, {
+      userId: result.account.id, event: 'password_reset_recovery', ipHash,
+      userAgent: userAgentLabel(req.headers['user-agent']),
+    });
+    audit('auth.password_reset_recovery', {}, result.account.id);
+    createNotification(db, {
+      userId: result.account.id, kind: 'security',
+      title: 'Kata sandi direset dengan kode pemulihan',
+      body: 'Semua sesi lama dicabut dan 2FA dimatikan. Masuk dengan kata sandi baru, lalu buat kode pemulihan baru di Pengaturan.',
+    });
+    return sendJson(res, 200, { ok: true });
   }
 
   // Tick cron: terlindungi secret, tanpa sesi. Vercel Cron mengirim
@@ -1141,6 +1415,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       });
     if (!secretOk) throw new HttpError(401, 'Secret cron tidak valid.');
     const summary = await runEngineTick(db, { bucketMs: 2_000 });
+    recordHeartbeat(db, {
+      source: 'cron', instanceId: 'vercel-cron', ticked: true, tickOk: true,
+      detail: { botsChecked: summary.botsChecked, orders: summary.orders, rejected: summary.rejected },
+    });
     audit('engine.tick', { source: 'cron', ...summary });
     return sendJson(res, 200, summary);
   }
@@ -1162,8 +1440,282 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       sessionHash,
     );
     if (!result.ok) throw new HttpError(result.status, result.error);
+    recordLoginEvent(db, {
+      userId: account.id, event: 'password_change',
+      ipHash: clientIpHash(req.headers),
+      userAgent: userAgentLabel(req.headers['user-agent']),
+    });
     audit('auth.change_password', {}, account.id);
+    createNotification(db, {
+      userId: account.id, kind: 'security',
+      title: 'Kata sandi diganti',
+      body: 'Sesi lain akun ini dicabut. Bila bukan kamu, reset kata sandi dengan kode pemulihan.',
+    });
     return sendJson(res, 200, { ok: true });
+  }
+
+  // ------------------------------------------------ akun & keamanan
+  const sessionMeta = () => ({
+    ipHash: clientIpHash(req.headers),
+    userAgent: userAgentLabel(req.headers['user-agent']),
+  });
+  const requirePassword = (body: Record<string, unknown>) => {
+    if (!verifyAccountPassword(db, account.id, body.password)) {
+      throw new HttpError(401, 'Kata sandi salah.');
+    }
+  };
+
+  // POST /api/auth/consent — persetujuan Syarat/Privasi versi berlaku
+  // (akun lama sebelum versi ini, atau setelah teks berubah).
+  if (method === 'POST' && path === '/api/auth/consent') {
+    const body = await readJsonBody(req);
+    if (body.acceptTerms !== true) {
+      throw bad('Centang persetujuan Syarat, Privasi, dan disclaimer risiko dulu.');
+    }
+    acceptTerms(db, account.id);
+    audit('auth.consent', accountConsent(db, account.id), account.id);
+    return sendJson(res, 200, { ok: true, consent: accountConsent(db, account.id) });
+  }
+
+  // POST /api/auth/recovery-codes {password} — buat ulang set kode
+  // pemulihan (kode lama hangus), ditampilkan sekali.
+  if (method === 'POST' && path === '/api/auth/recovery-codes') {
+    const body = await readJsonBody(req);
+    requirePassword(body);
+    const recoveryCodes = generateRecoveryCodes(db, account.id);
+    audit('auth.recovery_codes_regenerated', {}, account.id);
+    createNotification(db, {
+      userId: account.id, kind: 'security',
+      title: 'Kode pemulihan dibuat ulang',
+      body: 'Kode pemulihan lama tidak berlaku lagi.',
+    });
+    return sendJson(res, 200, { ok: true, recoveryCodes });
+  }
+
+  // GET /api/auth/security — ringkasan keamanan akun.
+  if (method === 'GET' && path === '/api/auth/security') {
+    return sendJson(res, 200, {
+      consent: accountConsent(db, account.id),
+      totp: totpStatus(db, account.id),
+      recoveryCodesRemaining: recoveryCodesRemaining(db, account.id),
+      sessions: listSessions(db, account.id, sessionHash),
+      loginHistory: listLoginHistory(db, account.id),
+    });
+  }
+
+  // POST /api/auth/totp/setup {password} — secret ditampilkan sekali.
+  if (method === 'POST' && path === '/api/auth/totp/setup') {
+    const body = await readJsonBody(req);
+    requirePassword(body);
+    if (totpEnabled(db, account.id)) {
+      throw new HttpError(409, '2FA sudah aktif. Matikan dulu sebelum setup ulang.');
+    }
+    let setup: ReturnType<typeof setupTotp>;
+    try {
+      setup = setupTotp(db, account);
+    } catch {
+      throw new HttpError(
+        503,
+        '2FA belum bisa diaktifkan: TUYUL_MASTER_KEY belum dikonfigurasi di server.',
+      );
+    }
+    audit('auth.totp_setup_started', {}, account.id);
+    return sendJson(res, 200, { ok: true, ...setup });
+  }
+
+  // POST /api/auth/totp/confirm {code}
+  if (method === 'POST' && path === '/api/auth/totp/confirm') {
+    const body = await readJsonBody(req);
+    const result = confirmTotp(db, account.id, body.code);
+    if (!result.ok) throw new HttpError(result.status, result.error);
+    recordLoginEvent(db, { userId: account.id, event: 'totp_enabled', ...sessionMeta() });
+    audit('auth.totp_enabled', {}, account.id);
+    createNotification(db, {
+      userId: account.id, kind: 'security',
+      title: '2FA (TOTP) diaktifkan',
+      body: 'Login berikutnya butuh kode 6 digit dari aplikasi authenticator.',
+    });
+    return sendJson(res, 200, { ok: true, totp: totpStatus(db, account.id) });
+  }
+
+  // POST /api/auth/totp/disable {password, code}
+  if (method === 'POST' && path === '/api/auth/totp/disable') {
+    const body = await readJsonBody(req);
+    requirePassword(body);
+    if (!verifySecondFactor(db, account.id, body.code)) {
+      throw new HttpError(401, 'Kode 2FA/kode pemulihan salah.');
+    }
+    disableTotp(db, account.id);
+    recordLoginEvent(db, { userId: account.id, event: 'totp_disabled', ...sessionMeta() });
+    audit('auth.totp_disabled', {}, account.id);
+    createNotification(db, {
+      userId: account.id, kind: 'security',
+      title: '2FA (TOTP) dimatikan',
+      body: 'Login kini hanya kata sandi. Aktifkan lagi di Pengaturan bila perlu.',
+    });
+    return sendJson(res, 200, { ok: true, totp: totpStatus(db, account.id) });
+  }
+
+  // GET /api/auth/sessions · DELETE /api/auth/sessions/:id ·
+  // POST /api/auth/sessions/revoke-others
+  if (method === 'GET' && path === '/api/auth/sessions') {
+    return sendJson(res, 200, { sessions: listSessions(db, account.id, sessionHash) });
+  }
+  const sessionMatch = path.match(/^\/api\/auth\/sessions\/([0-9a-f]{16})$/);
+  if (method === 'DELETE' && sessionMatch) {
+    const result = revokeSession(db, account.id, sessionMatch[1], sessionHash);
+    if (!result.ok) throw new HttpError(result.status, result.error);
+    audit('auth.session_revoked', {}, account.id);
+    return sendJson(res, 200, { ok: true, sessions: listSessions(db, account.id, sessionHash) });
+  }
+  if (method === 'POST' && path === '/api/auth/sessions/revoke-others') {
+    await readJsonBody(req);
+    const revoked = revokeOtherSessions(db, account.id, sessionHash);
+    audit('auth.sessions_revoked_others', { revoked }, account.id);
+    return sendJson(res, 200, {
+      ok: true, revoked, sessions: listSessions(db, account.id, sessionHash),
+    });
+  }
+
+  // GET /api/auth/login-history
+  if (method === 'GET' && path === '/api/auth/login-history') {
+    return sendJson(res, 200, { items: listLoginHistory(db, account.id, 50) });
+  }
+
+  // GET /api/account/export — ekspor data pribadi akun ini (JSON).
+  // Tanpa hash kata sandi, tanpa secret/key exchange (hanya status
+  // mask), tanpa token/hash sesi penuh.
+  if (method === 'GET' && path === '/api/account/export') {
+    const user = getUser(account.id);
+    const botIds = (db.prepare('SELECT id FROM bots WHERE user_id = ?').all(account.id) as { id: number }[]).map((b) => b.id);
+    const inBots = botIds.length ? botIds.map(() => '?').join(',') : 'NULL';
+    const exportData = {
+      exportedAt: nowIso(),
+      app: 'Tuyul Trader',
+      account: {
+        username: user.username ?? account.username,
+        name: user.name,
+        tier: accountTier(db, account.id).label,
+        tierInfo: accountTier(db, account.id),
+        balanceIdr: user.balance_idr,
+        consent: accountConsent(db, account.id),
+        totp: totpStatus(db, account.id),
+        recoveryCodesRemaining: recoveryCodesRemaining(db, account.id),
+      },
+      settings: readSettings(account.id),
+      notificationPreferences: notificationPreferences(db, account.id),
+      exchangeCredentials: testnetCredentialStatus(db, account.id, allowEnvCredentials(account)),
+      bots: db.prepare('SELECT * FROM bots WHERE user_id = ? ORDER BY id').all(account.id),
+      positions: db.prepare(`SELECT * FROM positions WHERE bot_id IN (${inBots}) ORDER BY id`).all(...botIds),
+      orders: db.prepare(`SELECT * FROM orders WHERE bot_id IN (${inBots}) ORDER BY id`).all(...botIds),
+      transactions: db.prepare('SELECT * FROM transactions WHERE user_id = ? ORDER BY id').all(account.id),
+      notifications: listNotifications(db, account.id, 100).items,
+      sessions: listSessions(db, account.id, sessionHash),
+      loginHistory: listLoginHistory(db, account.id, 100),
+      auditLog: db.prepare(
+        'SELECT id, action, detail, created_at FROM audit_log WHERE user_id = ? ORDER BY id DESC LIMIT 500',
+      ).all(account.id),
+    };
+    audit('account.export', {}, account.id);
+    return sendJson(res, 200, exportData, {
+      'Content-Disposition': `attachment; filename="tuyul-trader-${account.username}-export.json"`,
+    });
+  }
+
+  // POST /api/account/delete {password, confirmUsername} — hapus akun
+  // + seluruh datanya. Ditolak bila masih ada posisi terbuka.
+  if (method === 'POST' && path === '/api/account/delete') {
+    const body = await readJsonBody(req);
+    requirePassword(body);
+    if (typeof body.confirmUsername !== 'string' ||
+        body.confirmUsername.trim().toLowerCase() !== account.username.toLowerCase()) {
+      throw bad(`Ketik username "${account.username}" untuk konfirmasi hapus akun.`);
+    }
+    const open = db.prepare(
+      `SELECT COUNT(*) AS c FROM positions p JOIN bots b ON b.id = p.bot_id
+       WHERE b.user_id = ? AND p.status = 'open' AND p.quantity > 0`,
+    ).get(account.id) as { c: number };
+    if (open.c > 0) {
+      throw new HttpError(
+        409,
+        'Masih ada posisi terbuka. Tutup/stop semua bot dulu sebelum menghapus akun, supaya posisi tidak hilang diam-diam.',
+      );
+    }
+    deleteAccountData(db, account.id);
+    return sendJson(
+      res, 200, { ok: true, deleted: true },
+      { 'Set-Cookie': clearedSessionCookie() },
+    );
+  }
+
+  // ------------------------------------------------------- notifikasi
+  if (method === 'GET' && path === '/api/notifications') {
+    const limit = Number(url.searchParams.get('limit')) || 50;
+    return sendJson(res, 200, {
+      ...listNotifications(db, account.id, limit),
+      preferences: notificationPreferences(db, account.id),
+      push: pushStatus(db, account.id),
+    });
+  }
+  if (method === 'POST' && path === '/api/notifications/read-all') {
+    await readJsonBody(req);
+    const marked = markAllNotificationsRead(db, account.id);
+    return sendJson(res, 200, { ok: true, marked, unread: 0 });
+  }
+  const notifMatch = path.match(/^\/api\/notifications\/(\d+)\/read$/);
+  if (method === 'POST' && notifMatch) {
+    await readJsonBody(req);
+    if (!markNotificationRead(db, account.id, Number(notifMatch[1]))) {
+      throw new HttpError(404, 'Notifikasi tidak ditemukan.');
+    }
+    return sendJson(res, 200, {
+      ok: true, unread: listNotifications(db, account.id, 1).unread,
+    });
+  }
+  if (method === 'GET' && path === '/api/notifications/preferences') {
+    return sendJson(res, 200, {
+      preferences: notificationPreferences(db, account.id),
+      push: pushStatus(db, account.id),
+    });
+  }
+  if (method === 'PATCH' && path === '/api/notifications/preferences') {
+    const body = await readJsonBody(req);
+    const patch: Partial<Record<NotificationKind | 'enabled', boolean>> = {};
+    for (const [key, value] of Object.entries(body)) {
+      if (key !== 'enabled' && !NOTIFICATION_KINDS.includes(key as NotificationKind)) {
+        throw bad(`Jenis notifikasi tidak dikenal: ${key}`);
+      }
+      if (typeof value !== 'boolean') throw bad(`${key} harus boolean`);
+      patch[key as NotificationKind | 'enabled'] = value;
+    }
+    if (Object.keys(patch).length === 0) throw bad('Tidak ada preferensi untuk diubah.');
+    const preferences = setNotificationPreferences(db, account.id, patch);
+    audit('notifications.preferences', preferences, account.id);
+    return sendJson(res, 200, { preferences });
+  }
+  if (method === 'GET' && path === '/api/notifications/push') {
+    return sendJson(res, 200, pushStatus(db, account.id));
+  }
+  if (method === 'POST' && path === '/api/notifications/push/subscribe') {
+    const body = await readJsonBody(req);
+    if (!vapidConfig()) {
+      throw new HttpError(
+        503,
+        'Web Push belum dikonfigurasi di server (VAPID env kosong). Notifikasi in-app tetap berjalan.',
+      );
+    }
+    const subError = pushSubscriptionError(body as never);
+    if (subError) throw bad(subError);
+    const result = savePushSubscription(db, account.id, body as never);
+    if (!result.ok) throw new HttpError(result.status, result.error);
+    audit('notifications.push_subscribe', {}, account.id);
+    return sendJson(res, 200, { ok: true, push: pushStatus(db, account.id) });
+  }
+  if (method === 'POST' && path === '/api/notifications/push/unsubscribe') {
+    const body = await readJsonBody(req);
+    const deleted = deletePushSubscription(db, account.id, body.endpoint);
+    audit('notifications.push_unsubscribe', { deleted }, account.id);
+    return sendJson(res, 200, { ok: true, deleted, push: pushStatus(db, account.id) });
   }
 
   // POST /api/engine/tick — pemicu tick saat dashboard dibuka,
@@ -1186,6 +1738,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     setSetting(account.id, 'lastEngineTickAt', String(now));
     const summary = await runEngineTick(db, { bucketMs: minIntervalMs, userId: account.id });
+    recordHeartbeat(db, {
+      source: 'dashboard', instanceId: `user-${account.id}`, ticked: true, tickOk: true,
+      detail: { botsChecked: summary.botsChecked, orders: summary.orders },
+    });
     audit('engine.tick', { source: 'dashboard', ...summary }, account.id);
     return sendJson(res, 200, { ...summary, skipped: false });
   }
@@ -1273,6 +1829,34 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
   }
 
+
+  // GET /api/transactions/export?format=csv|json&from=YYYY-MM-DD&to=YYYY-MM-DD&filter=&asset=
+  if (method === 'GET' && path === '/api/transactions/export') {
+    const format = url.searchParams.get('format') ?? 'csv';
+    if (!['csv', 'json'].includes(format)) throw bad('format ekspor harus csv atau json');
+    const filter = url.searchParams.get('filter') ?? 'all';
+    if (!['all', 'buy', 'sell', 'stop_loss', 'profit', 'loss'].includes(filter)) throw bad('filter tidak valid');
+    const asset = (url.searchParams.get('asset') ?? '').trim().toUpperCase();
+    const range = dateRange(url);
+    const items = filterTransactions(allTransactions(account.id), filter, asset, range)
+      .slice().sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
+    audit('transactions.export', { format, from: range.from, to: range.to, filter, asset, count: items.length }, account.id);
+    const stamp = `${range.from ?? 'awal'}_${range.to ?? 'sekarang'}`;
+    if (format === 'json') {
+      return sendJson(res, 200, {
+        exportedAt: nowIso(), from: range.from, to: range.to, filter, asset: asset || 'all',
+        count: items.length,
+        items: items.map((t) => ({ ...toTx(t), botId: t.bot_id })),
+      }, { 'Content-Disposition': `attachment; filename="tuyul-transaksi-${stamp}.json"` });
+    }
+    const header = ['id','created_at','pair','side','amount_idr','price_idr','quantity','fee_idr','notional_idr','reference_price_idr','execution_cost_idr','source','order_status','bot_id'];
+    const lines = [header.join(','), ...items.map((t) => [
+      t.id, t.created_at, t.pair, t.side, t.amount_idr, t.price_idr, t.quantity ?? '', t.fee_idr ?? '',
+      t.notional_idr ?? '', t.reference_price_idr ?? '', t.execution_cost_idr ?? '', t.source ?? '', t.order_status ?? '', t.bot_id ?? '',
+    ].map(csvEscape).join(','))];
+    return sendText(res, 200, `\uFEFF${lines.join('\r\n')}\r\n`, 'text/csv; charset=utf-8', `tuyul-transaksi-${stamp}.csv`);
+  }
+
   // GET /api/transactions?filter=all|buy|sell|stop_loss|profit|loss&asset=BTC/USDT
   if (method === 'GET' && path === '/api/transactions') {
     const filter = url.searchParams.get('filter') ?? 'all';
@@ -1283,17 +1867,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const txs = allTransactions(account.id);
     const s = stats(txs, user.balance_idr);
     const asset = (url.searchParams.get('asset') ?? '').trim().toUpperCase();
+    const range = dateRange(url);
     const assets = [...new Set(txs.map((t) => t.pair))].sort((a, b) => a.localeCompare(b));
-    const items = txs.filter((t) => !asset || asset === 'ALL' || t.pair.toUpperCase() === asset).filter((t) => {
-      switch (filter) {
-        case 'buy': return t.side === 'BUY' || t.side === 'COVER' || t.side === 'COVER_STOP_LOSS';
-        case 'sell': return t.side === 'SELL' || t.side === 'SHORT';
-        case 'stop_loss': return t.side === 'STOP_LOSS' || t.side === 'COVER_STOP_LOSS';
-        case 'profit': return isClosed(t.side) && t.amount_idr > 0;
-        case 'loss': return isClosed(t.side) && t.amount_idr < 0;
-        default: return true;
-      }
-    });
+    const items = filterTransactions(txs, filter, asset, range);
     return sendJson(res, 200, {
       summary: {
         profitTodayIdr: profitOn(txs, localDateKey(new Date())),
@@ -1309,6 +1885,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         ).get(account.id) as { c: number }).c,
       },
       assets,
+      range: { from: range.from, to: range.to },
       items: items.map(toTx),
     });
   }
@@ -1322,6 +1899,16 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         total: bots.length,
         active: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped && !b.closeOnTarget).length,
         totalPnlIdr: bots.reduce((sum, b) => sum + b.pnlIdr, 0),
+        tier: accountTier(db, account.id),
+        // Reservasi modal terhadap saldo akun (ekuitas terealisasi).
+        ...(() => {
+          const r = capitalReservation(account.id);
+          return {
+            reservedCapitalIdr: r.reservedIdr,
+            availableCapitalIdr: r.availableIdr,
+            accountEquityIdr: r.equityIdr,
+          };
+        })(),
       },
     });
   }
@@ -1382,6 +1969,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const takeProfitPct = 'takeProfitPct' in body ? validTpSlPct(body.takeProfitPct, 'takeProfitPct') : defaults.takeProfitPct;
     const stopLossPct = 'stopLossPct' in body ? validTpSlPct(body.stopLossPct, 'stopLossPct') : defaults.stopLossPct;
     validTpSlPair(takeProfitPct, stopLossPct);
+    const quotaError = botQuotaError(db, account.id);
+    if (quotaError) throw new HttpError(409, quotaError);
+    assertCapitalReservation(account.id, capitalIdr);
     const user = getUser(account.id);
     const inserted = db
       .prepare(
@@ -1391,6 +1981,53 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       .run(user.id, pair, strategy, capitalIdr, risk, takeProfitPct, stopLossPct, nowIso(), nowIso());
     const bot = await realtimeBot(account.id, Number(inserted.lastInsertRowid));
     audit('bot.create', bot, account.id);
+    return sendJson(res, 201, { bot });
+  }
+
+
+  // POST /api/bots/bulk {action:'pause'|'resume'|'stop', ids:number[]}
+  if (method === 'POST' && path === '/api/bots/bulk') {
+    const body = await readJsonBody(req);
+    const action = body.action;
+    if (action !== 'pause' && action !== 'resume' && action !== 'stop') throw bad('action bulk harus pause, resume, atau stop');
+    if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.length > 50 ||
+        !body.ids.every((id) => Number.isInteger(id) && (id as number) > 0)) throw bad('ids bulk harus array 1-50 id bot');
+    const ids = [...new Set(body.ids as number[])];
+    const results: { id: number; ok: boolean; error?: string }[] = [];
+    for (const id of ids) {
+      try {
+        const row = getBotRow(id, account.id);
+        if (action === 'stop') {
+          await emergencyStopBot(db, id, account.id, 'now');
+        } else {
+          if (row.emergency_stopped || row.close_on_target) throw new HttpError(409, 'Bot terkunci stop darurat/tutup saat target.');
+          db.prepare('UPDATE bots SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+            .run(action === 'pause' ? 'jeda' : 'aktif', nowIso(), id, account.id);
+        }
+        results.push({ id, ok: true });
+      } catch (err) {
+        results.push({ id, ok: false, error: err instanceof Error ? err.message : 'Aksi gagal' });
+      }
+    }
+    audit('bot.bulk', { action, ids, ok: results.filter((r) => r.ok).length }, account.id);
+    return sendJson(res, 200, { action, results, bots: await realtimeBots(account.id) });
+  }
+
+  // POST /api/bots/:id/duplicate — salin konfigurasi, mulai jeda, tanpa posisi.
+  const duplicateMatch = path.match(/^\/api\/bots\/(\d+)\/duplicate$/);
+  if (method === 'POST' && duplicateMatch) {
+    await readJsonBody(req);
+    const source = toBot(getBotRow(Number(duplicateMatch[1]), account.id));
+    const quotaError = botQuotaError(db, account.id);
+    if (quotaError) throw new HttpError(409, quotaError);
+    assertCapitalReservation(account.id, source.capitalIdr);
+    const inserted = db.prepare(
+      `INSERT INTO bots (user_id, pair, strategy, capital_idr, risk, status, take_profit_pct, stop_loss_pct, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'jeda', ?, ?, ?, ?)`,
+    ).run(account.id, source.pair, source.strategy, source.capitalIdr, source.risk,
+      source.takeProfitPct, source.stopLossPct, nowIso(), nowIso());
+    const bot = await realtimeBot(account.id, Number(inserted.lastInsertRowid));
+    audit('bot.duplicate', { sourceId: source.id, id: bot.id, pair: bot.pair }, account.id);
     return sendJson(res, 201, { bot });
   }
 
@@ -1418,6 +2055,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         );
       let emergencyClose: unknown = undefined;
       let closeOnTarget: unknown = undefined;
+      let manualClose: unknown = undefined;
       if (action === 'emergency-stop') {
         const mode = actionBody.mode === undefined ? 'now' : actionBody.mode;
         if (mode !== 'now' && mode !== 'target') throw bad('mode stop darurat harus "now" atau "target"');
@@ -1425,6 +2063,19 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           const result = await emergencyStopBot(db, id, account.id, mode);
           emergencyClose = result.closedPosition;
           closeOnTarget = result.closeOnTarget;
+        } catch (err) {
+          if (err instanceof EmergencyStopError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      } else if (action === 'close-position') {
+        // Tutup manual sebagian/penuh (pct 1-100, default 100) tanpa
+        // mengunci bot; kegagalan testnet = error, posisi tidak berubah.
+        const pct = actionBody.pct === undefined ? 100 : actionBody.pct;
+        if (typeof pct !== 'number' || !Number.isFinite(pct) || pct <= 0 || pct > 100) {
+          throw bad('pct tutup manual harus angka 1-100');
+        }
+        try {
+          manualClose = (await manualCloseBotPosition(db, id, account.id, pct)).closedPosition;
         } catch (err) {
           if (err instanceof EmergencyStopError) throw new HttpError(err.status, err.message);
           throw err;
@@ -1445,7 +2096,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         audit(action === 'toggle' ? 'bot.toggle' : `bot.${action}`, { id, pair: row.pair, status }, account.id);
       }
       const bot = await realtimeBot(account.id, id);
-      return sendJson(res, 200, emergencyClose === undefined ? { bot } : { bot, emergencyClose, closeOnTarget });
+      return sendJson(res, 200, manualClose !== undefined
+        ? { bot, closedPosition: manualClose }
+        : emergencyClose === undefined ? { bot } : { bot, emergencyClose, closeOnTarget });
     }
 
     if (method === 'PATCH' && !isToggle) {
@@ -1476,7 +2129,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       if (nextTakeProfit !== undefined || nextStopLoss !== undefined) {
         validTpSlPair(nextTakeProfit ?? existingBot.takeProfitPct, nextStopLoss ?? existingBot.stopLossPct);
       }
-      if (nextCapital !== undefined) { updates.push('capital_idr = ?'); values.push(nextCapital); }
+      if (nextCapital !== undefined) {
+        // Hanya kenaikan modal yang dicek reservasi: bot lama yang
+        // sudah di atas saldo tetap bisa diedit field lain/diturunkan.
+        if (nextCapital > existing.capital_idr) assertCapitalReservation(account.id, nextCapital, id);
+        updates.push('capital_idr = ?'); values.push(nextCapital);
+      }
       if (nextRisk !== undefined) { updates.push('risk = ?'); values.push(nextRisk); }
       if (nextStrategy !== undefined) { updates.push('strategy = ?'); values.push(nextStrategy); }
       if (nextTakeProfit !== undefined) { updates.push('take_profit_pct = ?'); values.push(nextTakeProfit); }
@@ -1503,6 +2161,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           `Bot ${row.pair} masih punya posisi terbuka. Jeda/stop bot dan tunggu posisi tertutup sebelum menghapus, supaya posisi tidak hilang diam-diam.`,
         );
       }
+      // engine_state/notifikasi tidak punya FK cascade: bersihkan agar
+      // tidak yatim (posisi cascade, order set-null oleh skema).
+      try { db.prepare('DELETE FROM engine_state WHERE bot_id = ?').run(id); } catch { /* tabel belum ada */ }
+      try {
+        db.prepare('DELETE FROM push_outbox WHERE notification_id IN (SELECT id FROM notifications WHERE bot_id = ?)').run(id);
+        db.prepare('DELETE FROM notifications WHERE bot_id = ? AND user_id = ?').run(id, account.id);
+      } catch { /* tabel notifikasi belum ada */ }
       db.prepare('DELETE FROM bots WHERE id = ? AND user_id = ?').run(id, account.id);
       audit('bot.delete', { id, pair: row.pair }, account.id);
       return sendJson(res, 200, { ok: true });
@@ -1632,7 +2297,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const user = getUser(account.id);
     const days = period === '7d' ? 7 : period === '1m' ? 30 : 90;
     const since = Date.now() - days * 86_400_000;
-    const txs = allTransactions(account.id).filter((t) => new Date(t.created_at).getTime() >= since);
+    const allTxs = allTransactions(account.id);
+    const txs = allTxs.filter((t) => new Date(t.created_at).getTime() >= since);
     const s = stats(txs, user.balance_idr);
 
     const series =
@@ -1669,11 +2335,67 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       return floored.map((r) => ({ pair: r.pair, pct: r.tenths / 10 })).sort((a, b) => b.pct - a.pct);
     })();
 
+    const realtime = await realtimeBots(account.id);
+    const equity = await paperEquity(account.id, realtime);
+    const topups = (db.prepare(
+      "SELECT detail, created_at FROM audit_log WHERE user_id = ? AND action = 'topup' ORDER BY created_at, id",
+    ).all(account.id) as { detail: string; created_at: string }[]).flatMap((row) => {
+      try {
+        const detail = JSON.parse(row.detail) as { amountIdr?: unknown };
+        return typeof detail.amountIdr === 'number' && detail.amountIdr > 0
+          ? [{ amountIdr: detail.amountIdr, createdAt: row.created_at }] : [];
+      } catch { return []; }
+    });
+    const bucketCount = period === '7d' ? 7 : period === '1m' ? 5 : 13;
+    const bucketDays = period === '7d' ? 1 : 7;
+    const startTodayMs = jakartaMidnightUtc(new Date());
+    const buckets = Array.from({ length: bucketCount }, (_, i) => {
+      const startMs = startTodayMs - (bucketCount - 1 - i) * bucketDays * 86_400_000;
+      return { label: series[i]?.label ?? '', startMs, endMs: startMs + bucketDays * 86_400_000 };
+    });
+    // Benchmark BTC buy-and-hold dari candle harian Binance Testnet,
+    // cache 5 menit agar polling analitik tidak spam. Gagal = null jujur.
+    let market = benchmarkCache.get(period)?.value ?? null;
+    if (!market || Date.now() - benchmarkCache.get(period)!.at > 300_000) {
+      const klines = await getHistoricalKlines('BTC/USDT', '1d', days + 2).catch(() => null);
+      const candles = (klines?.candles ?? []).filter((c) => Date.parse(c.ts) >= since - 86_400_000);
+      market = benchmarkMarket(candles);
+      benchmarkCache.set(period, { at: Date.now(), value: market });
+    }
+    const contributedAtStart = equity.contributedIdr - topups
+      .filter((t) => Date.parse(t.createdAt) >= since).reduce((sum, t) => sum + t.amountIdr, 0);
+    const benchmark = benchmarkForAccount(market, contributedAtStart);
+    const openPositions = realtime.filter((b) => b.openPosition).map((b) => ({
+      botId: b.id, pair: b.pair, strategy: b.strategy,
+      direction: b.openPosition!.direction,
+      entryPriceIdr: b.openPosition!.entryPriceIdr,
+      currentPriceIdr: b.openPosition!.currentPriceIdr,
+      unrealizedProfitLossIdr: b.openPosition!.unrealizedPnlIdr,
+      unrealizedProfitLossPct: b.openPosition!.unrealizedPnlPct,
+    }));
     return sendJson(res, 200, {
       period,
       totalProfitIdr: s.totalProfitIdr,
       totalProfitPct: s.totalProfitPct,
       series,
+      equitySeries: equityCurve({
+        allTxs, contributedIdr: equity.contributedIdr, topups,
+        unrealizedIdr: equity.unrealizedIdr, buckets,
+      }),
+      equity: {
+        contributedIdr: equity.contributedIdr,
+        realizedIdr: equity.realizedIdr,
+        unrealizedIdr: equity.unrealizedIdr,
+        balanceIdr: equity.balanceIdr,
+        realtime: equity.pnlRealtime,
+        topupCount: topups.length,
+        note: topups.length
+          ? 'Kurva ekuitas memisahkan topup dari profit; unrealized hanya di titik terakhir (harga kini).'
+          : 'Belum ada catatan topup; kurva memakai modal disetor kini sebagai basis. Unrealized hanya di titik terakhir.',
+      },
+      benchmark,
+      advanced: advancedAnalytics(allTxs, txs, bots),
+      openPositions,
       winRate: s.winRate,
       totalTrades: s.totalTrades,
       maxDrawdownPct: s.maxDrawdownPct,
@@ -1681,6 +2403,53 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       profitByPair,
       allocation,
     });
+  }
+
+
+  // Panel admin terbatas: hanya username admin (env TUYUL_ADMIN_USERNAMES,
+  // default akun legacy nobi). Tanpa data sensitif/kredensial, tanpa
+  // pembayaran: pemberian tier manual tercatat audit.
+  if (path === '/api/admin/overview' || /^\/api\/admin\/users\/[^/]+\/tier$/.test(path)) {
+    if (!isAdminUsername(account.username)) throw new HttpError(403, 'Panel admin hanya untuk admin.');
+    if (method === 'GET' && path === '/api/admin/overview') {
+      const users = (db.prepare(
+        `SELECT u.id, u.username, u.name, u.tier, u.tier_granted_at, u.created_at,
+                COUNT(b.id) AS bot_count
+         FROM users u LEFT JOIN bots b ON b.user_id = u.id
+         GROUP BY u.id ORDER BY u.id`,
+      ).all() as { id: number; username: string | null; name: string; tier: string; tier_granted_at: string | null; created_at: string; bot_count: number }[])
+        .map((u) => {
+          const tier = accountTier(db, u.id);
+          return {
+            username: u.username ?? u.name, tier: tier.label, tierKey: tier.key,
+            maxBots: tier.maxBots, botCount: u.bot_count, createdAt: u.created_at,
+            isAdmin: isAdminUsername(u.username ?? u.name),
+          };
+        });
+      return sendJson(res, 200, {
+        totals: {
+          users: users.length,
+          premium: users.filter((u) => u.tierKey === 'premium').length,
+          bots: users.reduce((sum, u) => sum + u.botCount, 0),
+        },
+        users,
+        note: 'Fondasi monetisasi tanpa pembayaran eksternal: tier hanya diubah manual admin dan tercatat audit.',
+      });
+    }
+    const tierMatch = path.match(/^\/api\/admin\/users\/([^/]+)\/tier$/);
+    if (method === 'PATCH' && tierMatch) {
+      const body = await readJsonBody(req);
+      if (body.tier !== 'gratis' && body.tier !== 'premium') throw bad('tier harus gratis atau premium');
+      const username = decodeURIComponent(tierMatch[1]).trim().toLowerCase();
+      const target = db.prepare('SELECT id, username FROM users WHERE lower(username) = ?').get(username) as { id: number; username: string } | undefined;
+      if (!target) throw new HttpError(404, 'Pengguna tidak ditemukan');
+      const key = normalizeTier(body.tier);
+      db.prepare('UPDATE users SET tier = ?, tier_granted_at = ? WHERE id = ?')
+        .run(tierLabel(key), key === 'premium' ? nowIso() : null, target.id);
+      audit('admin.tier', { username: target.username, tier: key }, account.id);
+      return sendJson(res, 200, { username: target.username, tier: tierLabel(key), tierInfo: accountTier(db, target.id) });
+    }
+    throw new HttpError(405, `Method ${method} tidak diizinkan untuk ${path}`);
   }
 
   // GET /api/profile
@@ -1691,7 +2460,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return sendJson(res, 200, {
       name: user.name,
       username: user.username ?? account.username,
-      tier: user.tier,
+      tier: accountTier(db, account.id).label,
+      tierInfo: accountTier(db, account.id),
+      isAdmin: isAdminUsername(account.username),
       balanceIdr: equity.balanceIdr,
       contributedIdr: equity.contributedIdr,
       balanceTs: equity.ts,
@@ -1699,6 +2470,16 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       exchangeCredentials: credentials,
       mode: mode(account),
       settings: readSettings(account.id),
+      security: {
+        consent: accountConsent(db, account.id),
+        totp: totpStatus(db, account.id),
+        recoveryCodesRemaining: recoveryCodesRemaining(db, account.id),
+      },
+      notifications: {
+        unread: listNotifications(db, account.id, 1).unread,
+        preferences: notificationPreferences(db, account.id),
+        push: pushStatus(db, account.id),
+      },
     });
   }
 
@@ -1817,6 +2598,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (typeof body.enabled !== 'boolean') throw bad('enabled harus boolean');
     setSetting(account.id, 'killSwitch', String(body.enabled));
     audit('kill_switch', { enabled: body.enabled }, account.id);
+    if (body.enabled) {
+      createNotification(db, {
+        userId: account.id, kind: 'stop',
+        title: 'Stop darurat global aktif',
+        body: 'Semua bot akun ini berhenti trading sampai stop darurat dimatikan di Profil.',
+      });
+    }
     return sendJson(res, 200, { killSwitch: body.enabled });
   }
 
@@ -1876,16 +2664,106 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return sendJson(res, 200, price);
   }
 
+  // GET /api/ops/status — monitoring operasional akun ini: heartbeat
+  // worker/cron, alert (worker mati, cron gagal/basi, Binance
+  // error/rate-limit/geo, konflik snapshot, bot lama tidak tick).
+  // Baca-saja, tidak memutasi snapshot.
+  if (method === 'GET' && path === '/api/ops/status') {
+    return sendJson(res, 200, getOpsStatus(db, account.id));
+  }
+
+  // POST /api/backtest — backtest + walk-forward dari candle
+  // historis Binance Testnet (publik, tanpa key) memakai strategi/
+  // fee/spread/slippage yang sama dengan engine. Tidak memutasi
+  // state (tidak disimpan ke snapshot), live tetap dikunci.
+  if (method === 'POST' && path === '/api/backtest') {
+    const body = await readJsonBody(req);
+    const pair = typeof body.pair === 'string' ? body.pair.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9]{2,15}\/USDT$/.test(pair)) {
+      throw bad('pair harus format ASET/USDT, mis. BTC/USDT');
+    }
+    const strategy = body.strategy as string;
+    if (!['scalping', 'dca', 'grid'].includes(strategy)) {
+      throw bad('strategy harus scalping, dca, atau grid');
+    }
+    const risk = (body.risk ?? 'sedang') as string;
+    if (!['rendah', 'sedang', 'tinggi'].includes(risk)) {
+      throw bad('risk harus rendah, sedang, atau tinggi');
+    }
+    const interval = (body.interval ?? '15m') as string;
+    if (!['1m', '5m', '15m', '1h', '4h', '1d'].includes(interval)) {
+      throw bad('interval harus 1m, 5m, 15m, 1h, 4h, atau 1d');
+    }
+    const capitalIdr = Number(body.capitalIdr ?? 10_000_000);
+    if (!Number.isFinite(capitalIdr) || capitalIdr < 100_000 || capitalIdr > 1_000_000_000_000) {
+      throw bad('capitalIdr harus antara Rp100.000 dan Rp1 triliun');
+    }
+    const limit = Math.min(2000, Math.max(100, Math.floor(Number(body.limit) || 500)));
+    const folds = Math.min(8, Math.max(2, Math.floor(Number(body.folds) || 4)));
+    const takeProfitPct = body.takeProfitPct === undefined ? undefined : Number(body.takeProfitPct);
+    const stopLossPct = body.stopLossPct === undefined ? undefined : Number(body.stopLossPct);
+    if (
+      (takeProfitPct !== undefined && !(takeProfitPct > 0 && takeProfitPct <= 100)) ||
+      (stopLossPct !== undefined && !(stopLossPct > 0 && stopLossPct <= 100))
+    ) {
+      throw bad('takeProfitPct/stopLossPct harus > 0 dan <= 100');
+    }
+    const [klines, fx] = await Promise.all([
+      getHistoricalKlines(pair, interval, limit),
+      getUsdIdrRate(),
+    ]);
+    if (klines.candles.length < 50) {
+      throw new HttpError(
+        502,
+        klines.error
+          ? `Candle historis ${pair} tidak bisa diambil: ${klines.error.message}`
+          : `Candle historis ${pair} di Binance Testnet hanya ${klines.candles.length}, belum cukup untuk backtest (min 50).`,
+      );
+    }
+    if (!fx) {
+      throw new HttpError(502, 'Kurs USD/IDR tidak tersedia, backtest ditunda (tanpa kurs karangan).');
+    }
+    const config = {
+      strategy: strategy as StrategyKind, risk, capitalIdr,
+      usdIdrRate: fx.rate, takeProfitPct, stopLossPct,
+    };
+    const result = runBacktest(klines.candles, config);
+    const walkForward = runWalkForward(klines.candles, config, folds);
+    return sendJson(res, 200, {
+      pair, strategy, risk, interval,
+      source: 'binance-testnet',
+      usdIdrRate: fx.rate,
+      ...result,
+      walkForward,
+      assumptions: [
+        'Candle historis Binance Spot Testnet (bukan live); hasil masa lalu bukan janji hasil berikutnya.',
+        'Strategi, fee taker 0,10%, spread, dan slippage sama dengan engine paper.',
+        'Hanya harga close candle yang dievaluasi; sentuhan TP/SL intrabar high/low tidak disimulasikan.',
+        'Kurs USD/IDR dianggap konstan selama periode; risiko portofolio multi-bot tidak ikut (satu bot).',
+        walkForward.note,
+      ],
+    });
+  }
+
   const knownPaths = [
     '/api/health', '/api/dashboard', '/api/transactions', '/api/bots',
     '/api/analytics', '/api/profile', '/api/settings', '/api/topup', '/api/kill-switch',
     '/api/exchange-credentials', '/api/exchange-credentials/test',
     '/api/auth/me', '/api/auth/login', '/api/auth/register', '/api/auth/logout',
-    '/api/auth/change-password', '/api/cron/tick', '/api/engine/tick',
+    '/api/auth/change-password', '/api/auth/reset-password', '/api/auth/consent',
+    '/api/auth/recovery-codes', '/api/auth/security', '/api/auth/totp/setup',
+    '/api/auth/totp/confirm', '/api/auth/totp/disable', '/api/auth/sessions',
+    '/api/auth/sessions/revoke-others', '/api/auth/login-history',
+    '/api/account/export', '/api/account/delete', '/api/notifications',
+    '/api/notifications/read-all', '/api/notifications/preferences',
+    '/api/notifications/push', '/api/notifications/push/subscribe',
+    '/api/notifications/push/unsubscribe',
+    '/api/cron/tick', '/api/engine/tick',
     '/api/testnet-balance', '/api/bot-activity', '/api/bots/:id/activity-chart',
-    '/api/strategy-recommendation',
+    '/api/strategy-recommendation', '/api/ops/status', '/api/backtest',
+    '/api/transactions/export', '/api/bots/bulk', '/api/admin/overview',
   ];
-  if (knownPaths.includes(path) || botMatch || marketMatch) {
+  if (knownPaths.includes(path) || botMatch || marketMatch || /^\/api\/bots\/\d+\/(duplicate|activity-chart)$/.test(path) || /^\/api\/admin\/users\/[^/]+\/tier$/.test(path) || /^\/api\/notifications\/\d+\/read$/.test(path) || /^\/api\/auth\/sessions\/[0-9a-f]{16}$/.test(path)) {
     throw new HttpError(405, `Method ${method} tidak diizinkan untuk ${path}`);
   }
   throw new HttpError(404, 'Endpoint tidak ditemukan');
@@ -1950,6 +2828,62 @@ function flushResponse(res: ServerResponse, captured: CapturedResponse): void {
   res.end(captured.body || undefined);
 }
 
+/**
+ * Catat kejadian operasional ke snapshot TERBARU (best-effort,
+ * dibatasi waktu): dipakai saat snapshot hasil handler tidak bisa
+ * disimpan (konflik final / cron gagal) supaya alert tetap muncul
+ * tanpa menimpa state yang lebih baru.
+ */
+async function recordOpsEventInSnapshot(
+  cfg: ReturnType<typeof supabaseConfig>,
+  event: Parameters<typeof recordOpsEvent>[1],
+): Promise<void> {
+  if (!cfg) return;
+  const work = (async () => {
+    const { data: snapshot, version } = await loadSnapshotVersioned(cfg);
+    const memoryDb = new DatabaseSync(':memory:');
+    try {
+      initDb(memoryDb, snapshot);
+      recordOpsEvent(memoryDb, event);
+      await saveSnapshotConditional(cfg, serializeDb(memoryDb), version);
+    } finally {
+      memoryDb.close();
+    }
+  })();
+  await Promise.race([
+    work.catch(() => undefined),
+    new Promise((r) => setTimeout(r, 2_000)),
+  ]);
+}
+
+/**
+ * Apakah request ini harus menyimpan snapshot hasil handler?
+ * Selain mutasi non-GET: cron tick (GET Vercel), snapshot pertama,
+ * ekspor GET (menulis audit log — tanpa simpan, audit ekspor hilang
+ * di deploy), dan snapshot lama yang baru dimigrasi initDb (tabel/
+ * penanda tahap baru belum ada di snapshot tersimpan; tanpa simpan,
+ * migrasi berulang tiap GET dan tidak pernah menetap).
+ */
+export function requestMutatesSnapshot(
+  method: string,
+  pathname: string,
+  snapshot: Record<string, Record<string, unknown>[]> | null,
+): boolean {
+  if (snapshot === null) return true;
+  if (pathname === '/api/cron/tick') return true;
+  if (method !== 'GET' && pathname !== '/api/backtest') return true;
+  if (pathname === '/api/account/export' || pathname === '/api/transactions/export') return true;
+  if (SNAPSHOT_TABLES.some((table) => !(table in snapshot))) return true;
+  const settings = Array.isArray(snapshot.settings) ? snapshot.settings : [];
+  const hasMarker = settings.some(
+    (row) => Number(row.user_id) === 0 && row.key === LEGACY_INITIALIZED_KEY,
+  );
+  const hasNobi = (Array.isArray(snapshot.users) ? snapshot.users : []).some(
+    (row) => typeof row.username === 'string' && row.username.toLowerCase() === 'nobi',
+  );
+  return hasNobi && !hasMarker;
+}
+
 export async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -1986,8 +2920,9 @@ export async function handleRequest(
         const memoryDb = new DatabaseSync(':memory:');
         try {
           initDb(memoryDb, snapshot);
-          const mutates =
-            method !== 'GET' || pathname === '/api/cron/tick' || snapshot === null;
+          // Backtest POST hanya menghitung (tidak memutasi state),
+          // jadi tidak ikut simpan snapshot/konflik.
+          const mutates = requestMutatesSnapshot(method, pathname, snapshot);
           const replay = Readable.from(
             rawBody.length ? [rawBody] : [],
           ) as unknown as IncomingMessage;
@@ -2008,7 +2943,8 @@ export async function handleRequest(
             mutates &&
             (handlerError === null ||
               pathname === '/api/auth/login' ||
-              pathname === '/api/auth/register');
+              pathname === '/api/auth/register' ||
+              pathname === '/api/auth/reset-password');
           if (shouldSave) {
             const saved = await saveSnapshotConditional(
               cfg,
@@ -2022,6 +2958,11 @@ export async function handleRequest(
                 );
                 continue;
               }
+              await recordOpsEventInSnapshot(cfg, {
+                kind: 'snapshot_conflict', severity: 'warning', source: pathname,
+                message: `Simpan snapshot ${pathname} konflik dengan perubahan bersamaan; state baru tidak ditimpa.`,
+                dedupeKey: `snapshot_conflict:${pathname}`,
+              });
               if (isTickPath) {
                 // Konflik tick: lewati siklus ini, jangan timpa state baru.
                 flushResponse(res, {
@@ -2037,7 +2978,18 @@ export async function handleRequest(
               );
             }
           }
-          if (handlerError) throw handlerError;
+          if (handlerError) {
+            // Cron gagal (secret salah/engine error): catat alert ke
+            // snapshot terbaru, snapshot handler yang gagal dibuang.
+            if (pathname === '/api/cron/tick') {
+              await recordOpsEventInSnapshot(cfg, {
+                kind: 'cron_failed', severity: 'critical', source: 'cron',
+                message: `Cron tick gagal: ${handlerError instanceof Error ? handlerError.message.slice(0, 200) : 'error'}`,
+                dedupeKey: 'cron_failed',
+              });
+            }
+            throw handlerError;
+          }
           flushResponse(res, captured);
           return;
         } finally {

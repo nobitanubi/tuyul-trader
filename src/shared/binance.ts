@@ -21,6 +21,83 @@ export interface PriceResult {
   source: PriceSource;
   /** ISO timestamp saat harga diambil/dihitung. */
   ts: string;
+  /** Klasifikasi kegagalan bila price null (untuk alert operasional). */
+  error?: BinanceErrorInfo | null;
+}
+
+/** Jenis kegagalan Binance yang dibedakan untuk monitoring/alert. */
+export type BinanceErrorKind =
+  | "rate_limit"
+  | "geo_block"
+  | "http"
+  | "network"
+  | "invalid";
+
+export interface BinanceErrorInfo {
+  kind: BinanceErrorKind;
+  /** Status HTTP bila ada; null untuk kegagalan jaringan/payload. */
+  status: number | null;
+  /** Pesan ringkas aman ditampilkan (tanpa key/secret/URL bertanda tangan). */
+  message: string;
+}
+
+/**
+ * Klasifikasi error HTTP Binance: 429/418 = rate-limit (418 = IP
+ * diban sementara karena terus menabrak limit), 451 atau pesan
+ * restricted/unavailable = geo-block wilayah, selain itu HTTP umum.
+ */
+export function classifyBinanceHttpError(
+  status: number,
+  bodyText = "",
+): BinanceErrorInfo {
+  if (status === 429 || status === 418) {
+    return {
+      kind: "rate_limit",
+      status,
+      message: `Binance Testnet membatasi laju permintaan (HTTP ${status}). Tunggu sebentar sebelum tick berikutnya.`,
+    };
+  }
+  if (status === 451 || /restricted|unavailable from|geo/i.test(bodyText)) {
+    return {
+      kind: "geo_block",
+      status,
+      message: `Binance Testnet tidak tersedia dari wilayah/jaringan ini (HTTP ${status}, ciri geo-block).`,
+    };
+  }
+  return {
+    kind: "http",
+    status,
+    message: `Binance Testnet menjawab HTTP ${status}.`,
+  };
+}
+
+/** Klasifikasi error apa pun (throw fetch/order) untuk alert. */
+export function classifyBinanceError(err: unknown): BinanceErrorInfo {
+  const text = err instanceof Error ? err.message : String(err);
+  const httpMatch = text.match(/HTTP (\d{3})/);
+  if (httpMatch) return classifyBinanceHttpError(Number(httpMatch[1]), text);
+  if (/restricted|unavailable from|geo-block/i.test(text)) {
+    return { kind: "geo_block", status: null, message: text.slice(0, 240) };
+  }
+  if (/tidak valid|kosong|invalid/i.test(text)) {
+    return { kind: "invalid", status: null, message: text.slice(0, 240) };
+  }
+  return {
+    kind: "network",
+    status: null,
+    message:
+      "Tidak bisa menjangkau Binance Testnet (jaringan/timeout/geo-block). Harga tidak dikarang.",
+  };
+}
+
+class BinanceHttpError extends Error {
+  constructor(public info: BinanceErrorInfo) {
+    super(info.message);
+  }
+}
+
+function toBinanceErrorInfo(err: unknown): BinanceErrorInfo {
+  return err instanceof BinanceHttpError ? err.info : classifyBinanceError(err);
 }
 
 /** "BTC/USDT" | "btc-usdt" | "BTC" -> "BTCUSDT". */
@@ -130,15 +207,21 @@ async function fetchPrice(
   try {
     const url = `${testnetBaseUrl()}/api/v3/ticker/price?symbol=${ticker}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(3_000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new BinanceHttpError(classifyBinanceHttpError(res.status, body));
+    }
     const data = (await res.json()) as { price?: string };
     const price = Number(data.price);
     if (!Number.isFinite(price) || price <= 0) {
       throw new Error(`Harga tidak valid: ${String(data.price)}`);
     }
-    return { symbol, price, source: "binance-testnet", ts: new Date(now).toISOString() };
-  } catch {
-    return { symbol, price: null, source: "unavailable", ts: new Date(now).toISOString() };
+    return { symbol, price, source: "binance-testnet", ts: new Date(now).toISOString(), error: null };
+  } catch (err) {
+    return {
+      symbol, price: null, source: "unavailable",
+      ts: new Date(now).toISOString(), error: toBinanceErrorInfo(err),
+    };
   }
 }
 
@@ -150,32 +233,53 @@ export interface KlinesResult {
   ts: string;
   interval: string;
   candles: Kline[];
+  /** Klasifikasi kegagalan bila candles kosong. */
+  error?: BinanceErrorInfo | null;
 }
 const klinesCache = new Map<string, { value: KlinesResult; expiresAt: number }>();
+
+export const KLINE_INTERVALS = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"] as const;
+
+export interface KlinesOptions {
+  /** Batas waktu candle (epoch ms) untuk paginasi historis/backtest. */
+  startTimeMs?: number;
+  endTimeMs?: number;
+}
 
 /**
  * Riwayat candle Binance Spot Testnet (GET /api/v3/klines) untuk
  * mengisi grafik pergerakan bot sejak awal, lalu titik harga live
  * menyambung. Cache server 15 detik per simbol+interval supaya
- * polling grafik tidak membanjiri Binance. Gagal = candles kosong +
- * source "unavailable" (tanpa garis karangan).
+ * polling grafik tidak membanjiri Binance (permintaan historis
+ * ber-start/endTime tidak di-cache). Gagal = candles kosong +
+ * source "unavailable" + error terklasifikasi (tanpa garis karangan).
  */
 export async function getKlines(
   symbol: string,
   interval: string = "1m",
   limit: number = 60,
   now: number = Date.now(),
+  options: KlinesOptions = {},
 ): Promise<KlinesResult> {
   const ticker = normalizeSymbol(symbol);
-  const safeInterval = ["1m", "3m", "5m", "15m"].includes(interval) ? interval : "1m";
-  const safeLimit = Math.min(200, Math.max(1, Math.floor(limit) || 60));
+  const safeInterval = (KLINE_INTERVALS as readonly string[]).includes(interval) ? interval : "1m";
+  const safeLimit = Math.min(1000, Math.max(1, Math.floor(limit) || 60));
+  const historical = options.startTimeMs !== undefined || options.endTimeMs !== undefined;
   const key = `${ticker}:${safeInterval}:${safeLimit}`;
-  const cached = klinesCache.get(key);
+  const cached = historical ? undefined : klinesCache.get(key);
   if (cached && cached.expiresAt > now) return cached.value;
   try {
-    const url = `${testnetBaseUrl()}/api/v3/klines?symbol=${ticker}&interval=${safeInterval}&limit=${safeLimit}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(3_000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const params = new URLSearchParams({
+      symbol: ticker, interval: safeInterval, limit: String(safeLimit),
+    });
+    if (options.startTimeMs !== undefined) params.set("startTime", String(Math.floor(options.startTimeMs)));
+    if (options.endTimeMs !== undefined) params.set("endTime", String(Math.floor(options.endTimeMs)));
+    const url = `${testnetBaseUrl()}/api/v3/klines?${params.toString()}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(5_000) });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new BinanceHttpError(classifyBinanceHttpError(res.status, body));
+    }
     const raw = (await res.json()) as unknown;
     if (!Array.isArray(raw)) throw new Error("klines tidak valid");
     const candles: Kline[] = [];
@@ -188,18 +292,64 @@ export async function getKlines(
       candles.push({ ts: new Date(openTime).toISOString(), open, high, low, close });
     }
     if (candles.length === 0) throw new Error("klines kosong");
+    candles.sort((a, b) => a.ts.localeCompare(b.ts));
     const value: KlinesResult = {
       symbol, source: "binance-testnet", ts: new Date(now).toISOString(),
-      interval: safeInterval, candles,
+      interval: safeInterval, candles, error: null,
     };
-    klinesCache.set(key, { value, expiresAt: now + 15_000 });
+    if (!historical) klinesCache.set(key, { value, expiresAt: now + 15_000 });
     return value;
-  } catch {
+  } catch (err) {
     return {
       symbol, source: "unavailable", ts: new Date(now).toISOString(),
-      interval: safeInterval, candles: [],
+      interval: safeInterval, candles: [], error: toBinanceErrorInfo(err),
     };
   }
+}
+
+/**
+ * Candle historis testnet sampai `totalLimit` (paginasi mundur
+ * memakai endTime, maks 1000/panggilan sesuai batas Binance).
+ * Berhenti jujur bila Binance mengembalikan lebih sedikit/kosong;
+ * kegagalan di tengah paginasi mengembalikan candle yang sudah
+ * terkumpul + error, bukan mengarang sisanya.
+ */
+export async function getHistoricalKlines(
+  symbol: string,
+  interval: string,
+  totalLimit: number,
+  now: number = Date.now(),
+): Promise<KlinesResult> {
+  const wanted = Math.min(5000, Math.max(1, Math.floor(totalLimit) || 1));
+  const byTs = new Map<string, Kline>();
+  let endTimeMs: number | undefined;
+  let lastError: BinanceErrorInfo | null = null;
+  let safeInterval = interval;
+  while (byTs.size < wanted) {
+    const batchLimit = Math.min(1000, wanted - byTs.size);
+    const batch = await getKlines(symbol, interval, batchLimit, now, { endTimeMs });
+    safeInterval = batch.interval;
+    if (batch.candles.length === 0) {
+      lastError = batch.error ?? null;
+      break;
+    }
+    for (const candle of batch.candles) byTs.set(candle.ts, candle);
+    if (batch.candles.length < batchLimit) break; // riwayat testnet habis
+    const oldestMs = Date.parse(batch.candles[0].ts);
+    if (!Number.isFinite(oldestMs)) break;
+    endTimeMs = oldestMs - 1;
+  }
+  const candles = [...byTs.values()]
+    .sort((a, b) => a.ts.localeCompare(b.ts))
+    .slice(-wanted);
+  return {
+    symbol,
+    source: candles.length > 0 ? "binance-testnet" : "unavailable",
+    ts: new Date(now).toISOString(),
+    interval: safeInterval,
+    candles,
+    error: candles.length > 0 ? null : lastError,
+  };
 }
 
 // --- Kurs USD/IDR -----------------------------------------------------------
@@ -331,6 +481,8 @@ export interface TestnetOrderResult {
   status?: string;
   executedQty?: string;
   cummulativeQuoteQty?: string;
+  /** Rincian fill (newOrderRespType=FULL): harga/qty/komisi per fill. */
+  fills?: { price?: string; qty?: string; commission?: string; commissionAsset?: string }[];
   [key: string]: unknown;
 }
 
@@ -455,6 +607,9 @@ export async function placeTestnetOrder(
     symbol: normalizeSymbol(input.symbol),
     side: input.side,
     type: "MARKET",
+    // FULL: respons membawa fills + commission untuk rekonsiliasi
+    // executedQty/status/fee apa adanya, bukan asumsi qty diminta.
+    newOrderRespType: "FULL",
     timestamp: String(Date.now()),
     recvWindow: "5000",
   });

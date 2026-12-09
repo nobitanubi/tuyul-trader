@@ -12,7 +12,10 @@
     "test": "node --import tsx --test tests/*.test.ts",
     "smoke": "node --import tsx tests/smoke.ts",
     "build:server": "tsc -p tsconfig.server.json",
-    "build:deploy": "npm run build && npm run build:server"
+    "build:deploy": "npm run build && npm run build:server",
+    "worker:once": "tsx src/worker/index.ts --once",
+    "worker:check": "tsx src/worker/index.ts --check",
+    "worker:prod": "node dist-server/worker/index.js"
   },
   "dependencies": {
     "react": "^19.0.0",

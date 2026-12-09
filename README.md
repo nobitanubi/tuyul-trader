@@ -11,9 +11,14 @@ fitur withdrawal.
 - Web/PWA: Vite + React + TypeScript (`src/web`)
 - API: Node.js + TypeScript via tsx, `node:http` tanpa framework (`src/server`);
   di deploy menjadi fungsi serverless Vercel (`api/[...path].js`)
-- Bot worker: proses Node terpisah (`src/worker`) untuk lokal; di deploy
-  diganti endpoint tick cron/dashboard. Strategi & risk manager murni di
-  `src/shared`, siklus engine bersama di `src/server/engine.ts`
+- Bot worker: proses Node persisten terpisah (`src/worker`, siap jalan
+  24 jam di VPS — lihat `docs/WORKER-VPS.md`; belum terpasang sampai
+  operator menjalankannya). Mode sqlite (lokal/API satu mesin) atau
+  supabase (state yang sama dengan deploy Vercel, simpan bersyarat
+  versi + lease anti worker dobel + heartbeat/health endpoint).
+  Tanpa worker, deploy bergerak lewat tick cron/dashboard. Strategi &
+  risk manager murni di `src/shared`, siklus engine bersama di
+  `src/server/engine.ts`
 - Database lokal: SQLite bawaan Node (`node:sqlite`), file `data/tuyul.db`.
   Database deploy: snapshot state JSONB satu baris di Supabase
   (`tuyul_state`, RLS tanpa policy publik) — lihat bagian Deploy
@@ -131,8 +136,9 @@ Aturan keamanan:
   pengaturan + detail bot), **Pause/Lanjut** (atau **Aktifkan lagi**
   saat terkunci), dan **Stop Darurat**. Stop darurat per bot
   mengunci bot itu (toggle/pause/resume ditolak) sampai tombol
-  **Aktifkan lagi** di kartu yang sama ditekan; posisi tidak dijual
-  otomatis. Kill switch global akun di Profil tetap menghentikan
+  **Aktifkan lagi** di kartu yang sama ditekan; modal peringatan
+  memberi pilihan batal, tutup saat target TP/SL, atau tutup sekarang.
+  Kill switch global akun di Profil tetap menghentikan
   semua bot akun.
 - Tidak ada panel pantau terpisah: fungsi pantau hidup di dalam
   kartu tiap bot (halaman
@@ -143,12 +149,12 @@ Aturan keamanan:
   perubahan % 60 menit, sumbu harga/waktu, penanda
   beli/jual/tahan/pause/stop darurat, dan aksi terakhir bot itu.
 - Semua angka terkait pergerakan bot ikut berubah realtime tanpa
-  refresh manual: Dashboard (ekuitas, profit, P&L bot) dan halaman
+  refresh manual: Dashboard (ekuitas, profit, Profit/Loss bot) dan halaman
   Bot polling 1 detik, Transaksi dan Analitik 2 detik, Profil dan
   saldo Testnet 5 detik. Polling hanya GET baca-saja (snapshot
   tidak dimutasi), berhenti saat tab tersembunyi, dan angka berubah
   di tempatnya tanpa flicker loading. Harga tidak tersedia =
-  angka P&L ditandai basi, grafik menampilkan status tidak
+  angka Profit/Loss ditandai basi, grafik menampilkan status tidak
   tersedia, bukan garis karangan.
 - Layout kartu padat informasi: identitas -> status -> angka kunci
   (label kecil di atas nilai dalam grid sejajar) -> grafik -> aksi
@@ -197,21 +203,66 @@ Urutan langkah:
    Profil, lalu input API key testnet di Profil → API key Binance
    Testnet → Tes koneksi.
 
+Akun, keamanan & notifikasi (tahap 3):
+
+- Daftar wajib persetujuan Syarat/Privasi/disclaimer (versi tercatat
+  per akun; akun lama diminta setuju saat login berikutnya).
+- Tanpa email: reset kata sandi memakai **kode pemulihan** sekali
+  pakai yang ditampilkan sekali saat daftar / dibuat ulang di
+  Profil → Keamanan (server hanya menyimpan hash-nya).
+- 2FA TOTP (aplikasi authenticator) opsional di Profil → Keamanan;
+  secret terenkripsi master key. Passkey/WebAuthn belum tersedia.
+- Daftar sesi + cabut sesi lain, riwayat login/keamanan, ekspor data
+  pribadi JSON, dan hapus akun permanen ada di Profil → Keamanan.
+- Pusat notifikasi in-app (lonceng header) untuk event take-profit,
+  stop-loss, stop, error, dan keamanan, dengan preferensi per jenis
+  di Profil → Notifikasi.
+- Web Push opsional tanpa layanan berbayar: isi `VAPID_PUBLIC_KEY`,
+  `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` di env server (generate:
+  `node scripts/generate-vapid.mjs`). Tanpa VAPID, push dilaporkan
+  belum dikonfigurasi dan hanya notifikasi in-app yang berjalan;
+  antrean push diproses worker/cron/tick dashboard.
+- Tier nyata tanpa pembayaran: Gratis maks 5 bot, Premium maks 20 bot
+  (tetap dibatasi `TUYUL_MAX_BOTS_PER_ACCOUNT` bila operator memasang
+  batas lebih kecil). Premium lama tanpa catatan pemberian admin
+  dimigrasi jadi Gratis. Panel admin terbatas di Profil hanya untuk
+  `TUYUL_ADMIN_USERNAMES` (default akun legacy nobi): lihat pengguna/
+  tier/jumlah bot dan ubah tier manual tercatat audit. Tidak ada
+  checkout/pembayaran palsu.
+- Kuota anti-abuse: bot/akun mengikuti tier di atas,
+  total akun (default 500, `TUYUL_MAX_ACCOUNTS`), sesi/akun (10),
+  perangkat push/akun (5), plus rate limit login/daftar/reset per IP.
+- Header CSP + pemeriksaan Origin/CSRF eksplisit untuk request mutasi.
+
 Batasan deploy yang jujur:
 
 - Cron Vercel Hobby terbatas (jadwal di `vercel.json` harian
   `0 0 * * *` UTC). Di luar itu bot paper bergerak saat dashboard
   dibuka (tick ter-throttle default 2 detik) — bukan bot 24 jam
-  realtime. Untuk 24 jam sungguhan perlu VPS/worker terpisah.
+  realtime. Untuk 24 jam sungguhan jalankan worker di VPS
+  (`docs/WORKER-VPS.md`, mode supabase); worker siap jalan tetapi
+  tidak terpasang otomatis oleh deploy ini.
 - Binance testnet bisa ter-geo-block dari region server Vercel
   tertentu; harga lalu tidak tersedia (engine tidak trading) dan
   saldo/tes koneksi testnet melaporkan gagal apa adanya. Region
   fungsi bisa diganti di pengaturan Vercel bila itu terjadi.
-- State satu baris JSONB, tulis-menang-terakhir: memuat semua akun,
-  request bersamaan persis di detik yang sama bisa saling menimpa.
+- State satu baris JSONB memuat semua akun; simpan bersyarat versi
+  membuat snapshot basi tidak menimpa yang lebih baru (mutasi
+  pengguna diulang otomatis, tick konflik dilewati + dicatat alert).
   Cukup untuk MVP; skala besar perlu PostgreSQL relasional per baris.
-- Daftar akun terbuka tanpa verifikasi email/reset kata sandi mandiri;
-  rate limit daftar & login per IP. Belum ada role/admin.
+- Monitoring/alert operasional in-app di Analitik → Status
+  Operasional (`GET /api/ops/status`): worker mati/belum jalan,
+  cron gagal/basi, Binance error/rate-limit/geo-block, konflik
+  snapshot, bot lama tidak tick. Tanpa email/push eksternal.
+- Backtest + walk-forward di Analitik dari candle historis Binance
+  Testnet (`POST /api/backtest`) memakai strategi/fee/spread/
+  slippage yang sama; hanya close candle, kurs konstan, konfigurasi
+  tetap antar-segmen (tanpa optimasi parameter).
+- Daftar akun terbuka tanpa verifikasi email; reset kata sandi mandiri
+  memakai kode pemulihan sekali pakai (bukan email). Rate limit
+  daftar/login/reset per IP. Admin terbatas hanya untuk tier manual
+  (di atas); username legacy nobi dicadangkan dan tidak bisa
+  didaftarkan ulang setelah akun pemilik dihapus.
 
 ## Tes
 
@@ -222,8 +273,9 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
 
 ## Batasan saat ini
 
-- Multi-akun username + kata sandi, data terisolasi per akun; belum
-  ada role/admin, verifikasi email, atau reset kata sandi mandiri.
+- Multi-akun username + kata sandi, data terisolasi per akun; admin
+  terbatas hanya panel tier manual, belum ada verifikasi email atau
+  reset kata sandi mandiri (kode pemulihan tersedia).
   Tidak ada seed dummy untuk akun mana pun; semua akun mulai modal
   simulasi bersih Rp10.000.000 tanpa bot/transaksi. Key testnet dari env server hanya
   fallback akun nobi — akun lain wajib key sendiri dari Profil.
@@ -244,3 +296,21 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
 - Lokal: worker dan API berbagi file SQLite yang sama. Deploy: snapshot
   JSONB Supabase satu baris untuk semua akun. Keduanya cocok untuk MVP;
   skala banyak user perlu PostgreSQL relasional + queue (Redis/BullMQ).
+
+## Analitik, ekspor & UX tahap 4
+
+- Label tampil keuntungan/kerugian memakai **Profit/Loss**.
+- Analitik: kurva ekuitas (topup dipisahkan dari Profit/Loss,
+  unrealized hanya titik terakhir harga kini), benchmark BTC
+  buy-and-hold dari candle Binance Testnet bila tersedia (gagal =
+  tidak tersedia, tidak dikarang), expectancy, rata-rata win/loss,
+  median, holding time FIFO, Profit/Loss per strategi/bot, distribusi
+  trade tertutup, dan ringkasan posisi terbuka.
+- Transaksi: filter tanggal Asia/Jakarta + ekspor CSV/JSON mengikuti
+  filter/jenis/aset/tanggal (`GET /api/transactions/export`).
+- Bot: cari/filter status-strategi/sortir, pilih massal untuk
+  pause/lanjut/stop darurat, duplikasi konfigurasi (mulai jeda),
+  tutup posisi 25%/50%/100% dari Atur & Detail, tampilan reservasi
+  modal + posisi terbuka, panduan Mode Pemula yang bisa disembunyikan.
+- Deep-link tab/bot lewat hash, mis. `#tab=analitik` atau
+  `#tab=bot&bot=123`.

@@ -16,7 +16,7 @@ describe("kartu bot beranda fokus grafik", () => {
   });
 
   it("tinggi grafik mini simetris setinggi blok objek kiri", () => {
-    // SVG membentang baris 1-4 (pair/P&L/harga/aksi terakhir)
+    // SVG membentang baris 1-4 (pair/Profit/Loss/harga/aksi terakhir)
     assert.match(css, /\.bot-chart-mini \.bot-chart-svg \{\s*grid-column: 2; grid-row: 1 \/ 5; align-self: stretch;\s*width: 100%; height: 100%; max-height: 100%;/);
     // Tanpa letterbox: gambar mengisi penuh tinggi grid, dan
     // viewBox mini setinggi blok kiri, bukan pendek 80.

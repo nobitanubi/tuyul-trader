@@ -34,9 +34,13 @@ export default function Transactions() {
   const [sortByAmount, setSortByAmount] = useState(false);
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(10);
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const validDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const rangeQuery = `${validDate(fromDate) ? `&from=${fromDate}` : ""}${validDate(toDate) ? `&to=${toDate}` : ""}`;
   const { data, error, loading, reload } = useLoad<TransactionsData>(
-    () => api.get(`/api/transactions?filter=${filter}&asset=${encodeURIComponent(asset)}`),
-    [filter, asset],
+    () => api.get(`/api/transactions?filter=${filter}&asset=${encodeURIComponent(asset)}${rangeQuery}`),
+    [filter, asset, rangeQuery],
   );
 
   useLivePolling(reload, 2_000);
@@ -148,6 +152,18 @@ export default function Transactions() {
                 <button key={a} type="button" aria-pressed={asset === a} className={`chip chip-lg ${asset === a ? "chip-on" : ""}`} onClick={() => { setAsset(a); setPage(1); }}>{a}</button>
               ))}
             </div>
+
+            <p className="tx-filter-label">Tanggal (Asia/Jakarta)</p>
+            <div className="chip-row" role="group" aria-label="Filter tanggal transaksi">
+              <label className="field">Dari (YYYY-MM-DD)<input type="text" inputMode="numeric" placeholder="2026-12-01" pattern="\d{4}-\d{2}-\d{2}" value={fromDate} onChange={(e) => { setFromDate(e.target.value.trim()); setPage(1); }} /></label>
+              <label className="field">Sampai (YYYY-MM-DD)<input type="text" inputMode="numeric" placeholder="2026-12-10" pattern="\d{4}-\d{2}-\d{2}" value={toDate} onChange={(e) => { setToDate(e.target.value.trim()); setPage(1); }} /></label>
+              {(fromDate || toDate) && <button type="button" className="chip chip-lg" onClick={() => { setFromDate(""); setToDate(""); setPage(1); }}>Reset tanggal</button>}
+            </div>
+            <p className="tx-filter-label">Ekspor (mengikuti filter di atas)</p>
+            <div className="chip-row">
+              <a className="chip chip-lg" href={`/api/transactions/export?format=csv&filter=${filter}&asset=${encodeURIComponent(asset)}${rangeQuery}`} download>Unduh CSV</a>
+              <a className="chip chip-lg" href={`/api/transactions/export?format=json&filter=${filter}&asset=${encodeURIComponent(asset)}${rangeQuery}`} download>Unduh JSON</a>
+            </div>
             <p className="tx-filter-label">Urutan</p>
             <div className="chip-row" role="group" aria-label="Urutan transaksi">
               <button type="button" aria-pressed={!sortByAmount} className={`chip chip-lg ${!sortByAmount ? "chip-on" : ""}`} onClick={() => { setSortByAmount(false); setPage(1); }}>Terbaru</button>
@@ -184,6 +200,14 @@ export default function Transactions() {
                       {relativeDateTime(tx.createdAt)} • {rp(tx.priceIdr)}/
                       {tx.pair.split("/")[1] ?? "USDT"}
                     </p>
+                    {(tx.feeIdr != null || tx.source) && (
+                      <p className="muted small">
+                        {tx.source === "testnet" ? "Testnet" : tx.source === "paper-testnet-failed" ? "Paper (order testnet gagal)" : tx.source === "paper-short" ? "Paper short" : "Paper"}
+                        {tx.orderStatus === "partially_filled" ? " • terisi sebagian" : tx.orderStatus === "testnet_failed" ? " • testnet gagal" : ""}
+                        {tx.feeIdr != null ? ` • fee ${rp(tx.feeIdr)}` : ""}
+                        {tx.executionCostIdr ? ` • spread/slippage ${rp(tx.executionCostIdr)}` : ""}
+                      </p>
+                    )}
                   </div>
                   <strong
                     className={`tx-amount ${

@@ -453,7 +453,7 @@ export default function Dashboard({
   const { data, setData, error, loading, reload } = useLoad<DashboardData>(() =>
     api.get("/api/dashboard"),
   );
-  // Ekuitas, profit, P&L bot mengikuti pergerakan realtime.
+  // Ekuitas, profit, Profit/Loss bot mengikuti pergerakan realtime.
   useLivePolling(reload, 1_000);
   const [showTopup, setShowTopup] = useState(false);
   // Daftar Saldo Testnet default terlipat; polling tidak mereset keadaan ini.

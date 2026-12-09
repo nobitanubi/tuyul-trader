@@ -246,7 +246,7 @@ export function BotActionChart({
   const up = (changePct ?? 0) >= 0;
 
   // Mini beranda hidup di kolom kanan kartu, membentang setinggi
-  // total blok teks kiri (nama, P&L, harga, aksi terakhir) lewat
+  // total blok teks kiri (nama, Profit/Loss, harga, aksi terakhir) lewat
   // CSS grid. viewBox mini dibuat setinggi blok kiri itu (bukan
   // pendek 80) dan preserveAspectRatio="none" di bawah, supaya
   // gambar grafik benar-benar mengisi tinggi grid sejajar

@@ -58,7 +58,7 @@ describe("mode swap kartu bot mobile", () => {
     assert.match(bots, /disabled=\{activeBotIndex <= 0\}/);
     assert.match(bots, /aria-label="Bot berikutnya"/);
     assert.match(bots, /onClick=\{\(\) => scrollToBotIndex\(activeBotIndex \+ 1\)\}/);
-    assert.match(bots, /disabled=\{activeBotIndex >= data\.bots\.length - 1\}/);
+    assert.match(bots, /disabled=\{activeBotIndex >= visibleBots\.length - 1\}/);
     // Posisi tepi, tengah vertikal tinggi kartu aktif.
     assert.match(bots, /style=\{swapCardHeight \? \{ top: swapCardHeight \/ 2 \} : undefined\}/);
     assert.match(css, /\.bot-swap-arrow \{ display: none; \}/);

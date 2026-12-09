@@ -309,7 +309,7 @@ describe('API Tuyul Trader', () => {
       assertNumber(bot.capitalIdr, 'bot.capitalIdr');
       assertNumber(bot.pnlPct, 'bot.pnlPct');
       assertNumber(bot.pnlIdr, 'bot.pnlIdr');
-      assert.equal(bot.balanceRealtimeIdr, bot.capitalIdr + bot.pnlIdr, 'saldo realtime = modal + P&L berjalan');
+      assert.equal(bot.balanceRealtimeIdr, bot.capitalIdr + bot.pnlIdr, 'saldo realtime = modal + Profit/Loss berjalan');
       assertNumber(bot.winRate, 'bot.winRate');
     }
     seedBotId = body.bots[0]?.id ?? null;

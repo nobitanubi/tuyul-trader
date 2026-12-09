@@ -17,10 +17,12 @@
 // Snapshot memuat semua akun (multi-pengguna); isolasi antar akun
 // ditegakkan handler API per users.id, bukan oleh snapshot ini.
 //
-// Batasan jujur: tulis-menang-terakhir. Request bersamaan (mis. cron
-// tick + simpan pengaturan di detik yang sama) bisa saling menimpa
-// snapshot; untuk skala MVP ini diterima dan didokumentasikan di
-// README. Skala besar perlu PostgreSQL relasional per baris.
+// Konkurensi: simpan bersyarat versi (saveSnapshotConditional) —
+// snapshot basi tidak menimpa yang lebih baru; mutasi pengguna
+// diulang dari snapshot terbaru, tick yang konflik dilewati dan
+// dicatat sebagai kejadian operasional (monitoring.ts). Worker VPS
+// mode Supabase memakai jalur yang sama persis. Skala besar tetap
+// perlu PostgreSQL relasional per baris.
 
 import type { DatabaseSync } from "node:sqlite";
 
@@ -39,6 +41,13 @@ export const SNAPSHOT_TABLES = [
   "login_attempts",
   "register_attempts",
   "engine_state",
+  "ops_heartbeats",
+  "ops_events",
+  "recovery_codes",
+  "login_history",
+  "notifications",
+  "push_subscriptions",
+  "push_outbox",
 ] as const;
 
 export type Snapshot = Record<string, Record<string, unknown>[]>;

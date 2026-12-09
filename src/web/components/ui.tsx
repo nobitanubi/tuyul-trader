@@ -5,6 +5,7 @@ import { balanceToneClass, balanceVsCapitalToneClass, pct, rp, rpSigned, riskLab
 import { CheckIcon, CloseIcon, PauseIcon, PlayIcon, RobotIcon, ShieldIcon, SlidersIcon, StopIcon, SwapIcon, TargetIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
 import { useTradeMode } from "./trade-mode";
 import { CustomCheckbox } from "./controls";
+import { NotificationBell } from "./NotificationBell";
 
 export { RobotIcon };
 
@@ -467,6 +468,7 @@ export function AppHeader() {
           <span className="brand-mark" aria-hidden><RobotIcon /></span>
           <span className="app-title brand-text">Tuyul Trader</span>
         </div>
+        <NotificationBell />
         <div className="mode-switch" role="group" aria-label="Mode trading">
           <button type="button" className={`mode-btn ${tradeMode === "testnet" ? "mode-btn-on-testnet" : ""}`} aria-pressed={tradeMode === "testnet"} onClick={() => applyTradeMode("testnet")}>
             <span className="online-dot" aria-hidden />Testnet
@@ -547,7 +549,7 @@ export function BotCard({
   panelOpen?: boolean;
   busy?: boolean;
   /**
-   * Varian simpel khusus beranda: pair + status + P&L saja,
+   * Varian simpel khusus beranda: pair + status + Profit/Loss saja,
    * tanpa badge strategi dan grid Modal/Win Rate/Risiko.
    * Kartu lengkap tetap dipakai di halaman Bot.
    */
@@ -564,7 +566,7 @@ export function BotCard({
   const stale = bot.pnlRealtime === false;
   // Urutan baca kartu lengkap: identitas -> status -> angka kunci ->
   // grafik -> aksi terakhir -> tepat 3 tombol sejajar.
-  // Varian simpel (beranda): P&L saja, tanpa tombol aksi; seluruh
+  // Varian simpel (beranda): Profit/Loss saja, tanpa tombol aksi; seluruh
   // kartu diklik untuk menuju bot ini di halaman Bot.
   const clickable = simple && Boolean(onSelect);
   return (
@@ -621,7 +623,7 @@ export function BotCard({
       </div>
       {simple ? (
         <p className="bot-simple-pnl">
-          <span className="kv-label">P&amp;L{stale ? " (basi)" : ""}</span>
+          <span className="kv-label">Profit/Loss{stale ? " (basi)" : ""}</span>
           <span className={balanceToneClass(bot.pnlIdr)}>
             {rpSigned(bot.pnlIdr)} ({pct(bot.pnlPct)})
           </span>
@@ -636,7 +638,7 @@ export function BotCard({
             </dd>
           </div>
           <div className="kv">
-            <dt>P&amp;L{stale ? " (basi)" : ""}</dt>
+            <dt>Profit/Loss{stale ? " (basi)" : ""}</dt>
             <dd className={balanceToneClass(bot.pnlIdr)}>
               {rpSigned(bot.pnlIdr)}
               <span className="kv-sub">{pct(bot.pnlPct)}</span>

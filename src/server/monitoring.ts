@@ -1,0 +1,443 @@
+// Monitoring & alert operasional Tuyul Trader (in-app/API).
+//
+// Dua tabel persisten (ikut snapshot Supabase, lihat store.ts):
+// - ops_heartbeats: denyut terakhir worker/cron/dashboard per
+//   instance — dasar alert "worker mati" & "cron tidak jalan".
+// - ops_events: kejadian operasional terklasifikasi (Binance
+//   error/rate-limit/geo-block, konflik snapshot, cron gagal,
+//   engine error) dengan dedupe supaya tick 2 detik tidak
+//   membanjiri tabel; retensi 30 hari / maks 500 baris.
+//
+// Alert lain diturunkan saat dibaca (getOpsStatus): worker belum
+// pernah/mati, cron basi, bot aktif lama tidak tick berhasil.
+// Semua fungsi tulis best-effort: monitoring tidak boleh
+// menjatuhkan tick/trading. Tidak ada secret yang dicatat.
+
+import type { DatabaseSync } from "node:sqlite";
+
+export type OpsSource = "worker" | "cron" | "dashboard";
+export type OpsSeverity = "info" | "warning" | "critical";
+
+export function ensureOpsTables(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ops_heartbeats (
+      source        TEXT NOT NULL,
+      instance_id   TEXT NOT NULL,
+      status        TEXT NOT NULL DEFAULT 'ok',
+      started_at    TEXT,
+      last_seen_at  TEXT NOT NULL,
+      last_tick_at  TEXT,
+      last_tick_ok_at TEXT,
+      last_error    TEXT,
+      tick_count    INTEGER NOT NULL DEFAULT 0,
+      detail_json   TEXT NOT NULL DEFAULT '{}',
+      PRIMARY KEY (source, instance_id)
+    );
+    CREATE TABLE IF NOT EXISTS ops_events (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id     INTEGER,
+      kind        TEXT NOT NULL,
+      severity    TEXT NOT NULL DEFAULT 'warning',
+      source      TEXT NOT NULL DEFAULT '',
+      message     TEXT NOT NULL,
+      dedupe_key  TEXT NOT NULL DEFAULT '',
+      created_at  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ops_events_created ON ops_events (created_at);
+  `);
+}
+
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+export interface HeartbeatInput {
+  source: OpsSource;
+  instanceId: string;
+  status?: "ok" | "degraded" | "error" | "standby" | "stopped";
+  startedAtMs?: number;
+  /** Tick engine baru saja dijalankan pada heartbeat ini. */
+  ticked?: boolean;
+  tickOk?: boolean;
+  error?: string | null;
+  detail?: Record<string, unknown>;
+  nowMs?: number;
+}
+
+/** Catat/perbarui heartbeat satu instance (best-effort). */
+export function recordHeartbeat(db: DatabaseSync, input: HeartbeatInput): void {
+  try {
+    ensureOpsTables(db);
+    const now = input.nowMs ?? Date.now();
+    const existing = db
+      .prepare("SELECT tick_count, started_at, last_tick_at, last_tick_ok_at FROM ops_heartbeats WHERE source = ? AND instance_id = ?")
+      .get(input.source, input.instanceId) as
+      | { tick_count: number; started_at: string | null; last_tick_at: string | null; last_tick_ok_at: string | null }
+      | undefined;
+    db.prepare(
+      `INSERT INTO ops_heartbeats
+         (source, instance_id, status, started_at, last_seen_at, last_tick_at, last_tick_ok_at, last_error, tick_count, detail_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(source, instance_id) DO UPDATE SET
+         status = excluded.status,
+         started_at = COALESCE(excluded.started_at, ops_heartbeats.started_at),
+         last_seen_at = excluded.last_seen_at,
+         last_tick_at = COALESCE(excluded.last_tick_at, ops_heartbeats.last_tick_at),
+         last_tick_ok_at = COALESCE(excluded.last_tick_ok_at, ops_heartbeats.last_tick_ok_at),
+         last_error = excluded.last_error,
+         tick_count = excluded.tick_count,
+         detail_json = excluded.detail_json`,
+    ).run(
+      input.source,
+      input.instanceId,
+      input.status ?? "ok",
+      input.startedAtMs !== undefined ? iso(input.startedAtMs) : existing?.started_at ?? null,
+      iso(now),
+      input.ticked ? iso(now) : existing?.last_tick_at ?? null,
+      input.ticked && input.tickOk ? iso(now) : existing?.last_tick_ok_at ?? null,
+      input.error ? input.error.slice(0, 300) : null,
+      (existing?.tick_count ?? 0) + (input.ticked ? 1 : 0),
+      JSON.stringify(input.detail ?? {}).slice(0, 1000),
+    );
+    // Heartbeat instance lama yang sudah lama mati dibersihkan.
+    db.prepare("DELETE FROM ops_heartbeats WHERE last_seen_at < ?").run(iso(now - 7 * 86_400_000));
+  } catch {
+    /* monitoring tidak boleh menjatuhkan pemanggil */
+  }
+}
+
+export interface OpsEventInput {
+  kind: string;
+  severity?: OpsSeverity;
+  source?: string;
+  message: string;
+  userId?: number | null;
+  /** Kunci dedupe; kejadian sama dalam jendela tidak dicatat ulang. */
+  dedupeKey?: string;
+  dedupeWindowMs?: number;
+  nowMs?: number;
+}
+
+/** Catat kejadian operasional (best-effort, ter-dedupe). */
+export function recordOpsEvent(db: DatabaseSync, input: OpsEventInput): boolean {
+  try {
+    ensureOpsTables(db);
+    const now = input.nowMs ?? Date.now();
+    const dedupeKey = input.dedupeKey ?? `${input.kind}:${input.source ?? ""}:${input.userId ?? "global"}`;
+    const windowMs = input.dedupeWindowMs ?? 5 * 60_000;
+    const recent = db
+      .prepare("SELECT id FROM ops_events WHERE dedupe_key = ? AND created_at >= ? LIMIT 1")
+      .get(dedupeKey, iso(now - windowMs)) as { id: number } | undefined;
+    if (recent) return false;
+    db.prepare(
+      "INSERT INTO ops_events (user_id, kind, severity, source, message, dedupe_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      input.userId ?? null,
+      input.kind,
+      input.severity ?? "warning",
+      input.source ?? "",
+      input.message.slice(0, 500),
+      dedupeKey,
+      iso(now),
+    );
+    db.prepare("DELETE FROM ops_events WHERE created_at < ?").run(iso(now - 30 * 86_400_000));
+    db.exec(
+      "DELETE FROM ops_events WHERE id NOT IN (SELECT id FROM ops_events ORDER BY id DESC LIMIT 500)",
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface OpsThresholds {
+  workerStaleMs: number;
+  cronStaleMs: number;
+  botStaleMs: number;
+}
+
+export function opsThresholds(env: NodeJS.ProcessEnv = process.env): OpsThresholds {
+  const num = (v: string | undefined, fallback: number, min: number): number => {
+    const parsed = Number(v);
+    return Number.isFinite(parsed) && parsed >= min ? parsed : fallback;
+  };
+  return {
+    workerStaleMs: num(env.TUYUL_WORKER_STALE_MS, 120_000, 10_000),
+    cronStaleMs: num(env.TUYUL_CRON_STALE_MS, 26 * 3_600_000, 60_000),
+    botStaleMs: num(env.TUYUL_BOT_STALE_MS, 15 * 60_000, 60_000),
+  };
+}
+
+interface HeartbeatRow {
+  source: string;
+  instance_id: string;
+  status: string;
+  started_at: string | null;
+  last_seen_at: string;
+  last_tick_at: string | null;
+  last_tick_ok_at: string | null;
+  last_error: string | null;
+  tick_count: number;
+}
+
+export interface SourceStatus {
+  state: "alive" | "stale" | "never" | "stopped" | "standby";
+  instanceId: string | null;
+  status: string | null;
+  lastSeenAt: string | null;
+  ageMs: number | null;
+  lastTickAt: string | null;
+  lastTickOkAt: string | null;
+  lastError: string | null;
+  tickCount: number;
+}
+
+function sourceStatus(
+  db: DatabaseSync,
+  source: OpsSource,
+  now: number,
+  staleMs: number,
+): SourceStatus {
+  let row: HeartbeatRow | undefined;
+  try {
+    // Instance aktif (bukan standby) diprioritaskan: heartbeat standby
+    // yang lebih baru tidak boleh menutupi leader yang sehat.
+    row = db
+      .prepare(
+        `SELECT * FROM ops_heartbeats WHERE source = ?
+         ORDER BY (status = 'standby') ASC, last_seen_at DESC LIMIT 1`,
+      )
+      .get(source) as HeartbeatRow | undefined;
+  } catch {
+    row = undefined;
+  }
+  if (!row) {
+    return {
+      state: "never", instanceId: null, status: null, lastSeenAt: null,
+      ageMs: null, lastTickAt: null, lastTickOkAt: null, lastError: null, tickCount: 0,
+    };
+  }
+  const ageMs = Math.max(0, now - Date.parse(row.last_seen_at));
+  const state: SourceStatus["state"] =
+    row.status === "stopped" ? "stopped"
+    : row.status === "standby" && ageMs <= staleMs ? "standby"
+    : ageMs <= staleMs ? "alive"
+    : "stale";
+  return {
+    state,
+    instanceId: row.instance_id,
+    status: row.status,
+    lastSeenAt: row.last_seen_at,
+    ageMs,
+    lastTickAt: row.last_tick_at,
+    lastTickOkAt: row.last_tick_ok_at,
+    lastError: row.last_error,
+    tickCount: row.tick_count,
+  };
+}
+
+/**
+ * Instance worker lain yang masih hidup (untuk lease anti dobel):
+ * worker kedua harus standby, bukan ikut trading.
+ */
+export function liveWorkerInstance(
+  db: DatabaseSync,
+  excludeInstanceId: string,
+  staleMs: number,
+  nowMs: number = Date.now(),
+): { instanceId: string; lastSeenAt: string } | null {
+  try {
+    ensureOpsTables(db);
+    const row = db
+      .prepare(
+        `SELECT instance_id, last_seen_at FROM ops_heartbeats
+         WHERE source = 'worker' AND instance_id != ? AND status != 'stopped'
+           AND last_seen_at >= ?
+         ORDER BY last_seen_at DESC LIMIT 1`,
+      )
+      .get(excludeInstanceId, iso(nowMs - staleMs)) as
+      | { instance_id: string; last_seen_at: string }
+      | undefined;
+    return row ? { instanceId: row.instance_id, lastSeenAt: row.last_seen_at } : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface OpsAlert {
+  kind: string;
+  severity: OpsSeverity;
+  title: string;
+  message: string;
+  at: string | null;
+  botId?: number;
+}
+
+export interface OpsStatus {
+  ok: boolean;
+  checkedAt: string;
+  worker: SourceStatus;
+  cron: SourceStatus;
+  dashboard: SourceStatus;
+  alerts: OpsAlert[];
+  recentEvents: {
+    kind: string; severity: string; source: string;
+    message: string; createdAt: string;
+  }[];
+  thresholds: OpsThresholds;
+}
+
+const fmtAge = (ms: number): string => {
+  if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))} detik`;
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)} menit`;
+  return `${(ms / 3_600_000).toFixed(1).replace(".", ",")} jam`;
+};
+
+/**
+ * Status operasional untuk satu akun: heartbeat global worker/cron
+ * + alert turunan + kejadian terbaru milik akun itu/global.
+ * Baca-saja (tidak memutasi snapshot).
+ */
+export function getOpsStatus(
+  db: DatabaseSync,
+  userId: number,
+  options: { nowMs?: number; thresholds?: OpsThresholds } = {},
+): OpsStatus {
+  const now = options.nowMs ?? Date.now();
+  const thresholds = options.thresholds ?? opsThresholds();
+  try {
+    ensureOpsTables(db);
+  } catch {
+    /* tabel belum ada di skema tes lama: status never */
+  }
+  const worker = sourceStatus(db, "worker", now, thresholds.workerStaleMs);
+  const cron = sourceStatus(db, "cron", now, thresholds.cronStaleMs);
+  const dashboard = sourceStatus(db, "dashboard", now, thresholds.botStaleMs);
+  const alerts: OpsAlert[] = [];
+
+  let activeBots: { id: number; pair: string; created_at: string; last_tick_at: string | null }[] = [];
+  try {
+    activeBots = db
+      .prepare(
+        `SELECT b.id, b.pair, b.created_at, e.updated_at AS last_tick_at
+         FROM bots b LEFT JOIN engine_state e ON e.bot_id = b.id
+         WHERE b.user_id = ? AND b.status = 'aktif'
+           AND COALESCE(b.emergency_stopped, 0) = 0
+         ORDER BY b.id`,
+      )
+      .all(userId) as typeof activeBots;
+  } catch {
+    activeBots = [];
+  }
+
+  if (activeBots.length > 0 && worker.state === "never") {
+    alerts.push({
+      kind: "worker_never", severity: "warning",
+      title: "Worker 24 jam belum jalan",
+      message:
+        "Belum ada heartbeat worker. Bot hanya bergerak saat dashboard dibuka atau cron tick jalan. Jalankan worker di VPS (lihat docs/WORKER-VPS.md).",
+      at: null,
+    });
+  }
+  if (worker.state === "stale" || worker.state === "stopped") {
+    alerts.push({
+      kind: "worker_down", severity: "critical",
+      title: "Worker tidak berdenyut",
+      message:
+        `Heartbeat worker terakhir ${worker.ageMs !== null ? fmtAge(worker.ageMs) : "?"} lalu` +
+        `${worker.lastError ? `; error terakhir: ${worker.lastError}` : ""}. ` +
+        "Bot tidak tick dari worker sampai prosesnya jalan lagi.",
+      at: worker.lastSeenAt,
+    });
+  }
+  if (worker.state === "standby") {
+    alerts.push({
+      kind: "worker_standby", severity: "info",
+      title: "Worker standby (anti dobel)",
+      message: "Ada instance worker lain yang masih hidup, instance ini menunggu agar trading tidak dobel.",
+      at: worker.lastSeenAt,
+    });
+  }
+  // Cron hanya jalur cadangan: alert basi hanya bila worker juga
+  // tidak hidup, supaya tidak bising saat worker sehat.
+  if (worker.state !== "alive" && cron.state === "stale") {
+    alerts.push({
+      kind: "cron_stale", severity: "warning",
+      title: "Cron tick basi",
+      message: `Cron tick terakhir ${cron.ageMs !== null ? fmtAge(cron.ageMs) : "?"} lalu dan worker tidak hidup. Periksa jadwal/secret cron.`,
+      at: cron.lastSeenAt,
+    });
+  }
+
+  // Kejadian terbaru: Binance, konflik snapshot, cron gagal, engine.
+  let events: { kind: string; severity: string; source: string; message: string; created_at: string }[] = [];
+  try {
+    events = db
+      .prepare(
+        `SELECT kind, severity, source, message, created_at FROM ops_events
+         WHERE (user_id IS NULL OR user_id = ?) AND created_at >= ?
+         ORDER BY created_at DESC, id DESC LIMIT 50`,
+      )
+      .all(userId, iso(now - 24 * 3_600_000)) as typeof events;
+  } catch {
+    events = [];
+  }
+  const seenKinds = new Set<string>();
+  for (const event of events) {
+    const ageMs = now - Date.parse(event.created_at);
+    const relevant =
+      (event.kind.startsWith("binance_") && ageMs <= 3_600_000) ||
+      ((event.kind === "snapshot_conflict" || event.kind === "cron_failed" || event.kind === "engine_error") &&
+        ageMs <= 24 * 3_600_000);
+    if (!relevant || seenKinds.has(event.kind)) continue;
+    seenKinds.add(event.kind);
+    const count = events.filter((e) => e.kind === event.kind).length;
+    const titles: Record<string, string> = {
+      binance_rate_limit: "Binance rate-limit",
+      binance_geo_block: "Binance geo-block",
+      binance_unavailable: "Binance Testnet tidak terjangkau",
+      binance_order_failed: "Order testnet gagal",
+      snapshot_conflict: "Konflik snapshot state",
+      cron_failed: "Cron tick gagal",
+      engine_error: "Engine error",
+    };
+    alerts.push({
+      kind: event.kind,
+      severity: event.severity === "critical" ? "critical" : "warning",
+      title: titles[event.kind] ?? "Kejadian operasional",
+      message: count > 1 ? `${event.message} (${count}x dalam 24 jam terakhir)` : event.message,
+      at: event.created_at,
+    });
+  }
+
+  for (const bot of activeBots) {
+    const lastTickMs = bot.last_tick_at ? Date.parse(bot.last_tick_at) : NaN;
+    const createdMs = Date.parse(bot.created_at);
+    const referenceMs = Number.isFinite(lastTickMs) ? lastTickMs : createdMs;
+    if (Number.isFinite(referenceMs) && now - referenceMs > thresholds.botStaleMs) {
+      alerts.push({
+        kind: "bot_stale", severity: "warning",
+        title: `Bot ${bot.pair} lama tidak tick`,
+        message: Number.isFinite(lastTickMs)
+          ? `Tick berhasil terakhir ${fmtAge(now - lastTickMs)} lalu. Periksa worker/cron dan koneksi Binance Testnet.`
+          : `Bot aktif sejak ${fmtAge(now - createdMs)} lalu tetapi belum pernah tick berhasil. Periksa worker/cron dan koneksi Binance Testnet.`,
+        at: bot.last_tick_at,
+        botId: bot.id,
+      });
+    }
+  }
+
+  const severityRank: Record<OpsSeverity, number> = { critical: 0, warning: 1, info: 2 };
+  alerts.sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+  return {
+    ok: !alerts.some((a) => a.severity === "critical"),
+    checkedAt: iso(now),
+    worker,
+    cron,
+    dashboard,
+    alerts,
+    recentEvents: events.slice(0, 20).map((e) => ({
+      kind: e.kind, severity: e.severity, source: e.source,
+      message: e.message, createdAt: e.created_at,
+    })),
+    thresholds,
+  };
+}

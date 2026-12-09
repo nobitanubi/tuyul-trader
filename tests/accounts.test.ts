@@ -156,6 +156,7 @@ describe('daftar akun multi-pengguna', () => {
       username: 'Alice_1',
       password: ALICE_PASSWORD,
       confirmPassword: ALICE_PASSWORD,
+      acceptTerms: true,
     });
     assert.equal(reg.status, 201, JSON.stringify(reg.body));
     assert.equal(reg.body.username, 'alice_1');
@@ -178,6 +179,7 @@ describe('daftar akun multi-pengguna', () => {
       username: 'bob',
       password: BOB_PASSWORD,
       confirmPassword: BOB_PASSWORD,
+      acceptTerms: true,
     });
     assert.equal(reg.status, 201, JSON.stringify(reg.body));
     bobCookie = cookiePair(reg.setCookie);
@@ -191,6 +193,7 @@ describe('daftar akun multi-pengguna', () => {
       username: 'ALICE_1',
       password: ALICE_PASSWORD,
       confirmPassword: ALICE_PASSWORD,
+      acceptTerms: true,
     });
     assert.equal(dup.status, 409, JSON.stringify(dup.body));
     assert.match(dup.body.error, /sudah dipakai/);
@@ -199,6 +202,7 @@ describe('daftar akun multi-pengguna', () => {
       username: 'Nobi',
       password: ALICE_PASSWORD,
       confirmPassword: ALICE_PASSWORD,
+      acceptTerms: true,
     });
     assert.equal(dupLegacy.status, 409, JSON.stringify(dupLegacy.body));
 
@@ -206,6 +210,7 @@ describe('daftar akun multi-pengguna', () => {
       username: 'a!',
       password: ALICE_PASSWORD,
       confirmPassword: ALICE_PASSWORD,
+      acceptTerms: true,
     });
     assert.equal(badName.status, 400, JSON.stringify(badName.body));
 
@@ -213,6 +218,7 @@ describe('daftar akun multi-pengguna', () => {
       username: 'carol',
       password: 'pendek',
       confirmPassword: 'pendek',
+      acceptTerms: true,
     });
     assert.equal(shortPw.status, 400, JSON.stringify(shortPw.body));
     assert.match(shortPw.body.error, /minimal 8/);
@@ -221,6 +227,7 @@ describe('daftar akun multi-pengguna', () => {
       username: 'carol',
       password: ALICE_PASSWORD,
       confirmPassword: BOB_PASSWORD,
+      acceptTerms: true,
     });
     assert.equal(mismatch.status, 400, JSON.stringify(mismatch.body));
     assert.match(mismatch.body.error, /tidak sama/);

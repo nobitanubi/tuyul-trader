@@ -83,15 +83,22 @@ describe('stop darurat menutup posisi', () => {
     ).run();
     const { closedPosition } = await withPrice(110, () => emergencyStopBot(db, 1, 1));
     assert.equal(closedPosition?.direction, 'long');
-    assert.equal(closedPosition?.closePriceIdr, 1_760_000);
-    assert.equal(closedPosition?.realizedPnlIdr, 80_000);
+    // Harga eksekusi paper di bawah referensi (spread/slippage) dan
+    // Profit/Loss bersih setelah fee 0,1%: di bawah kotor Rp80.000.
+    assert.ok((closedPosition?.closePriceIdr ?? 0) < 1_760_000);
+    assert.ok((closedPosition?.realizedPnlIdr ?? 0) < 80_000);
+    assert.ok((closedPosition?.realizedPnlIdr ?? 0) > 70_000);
+    assert.ok((closedPosition?.feeIdr ?? 0) > 0);
     assert.equal(closedPosition?.orderSource, 'paper');
     const bot = db.prepare('SELECT status, emergency_stopped, pnl_idr FROM bots WHERE id = 1').get() as any;
-    assert.deepEqual([bot.status, bot.emergency_stopped, bot.pnl_idr], ['jeda', 1, 80_000]);
+    assert.deepEqual([bot.status, bot.emergency_stopped, bot.pnl_idr],
+      ['jeda', 1, closedPosition?.realizedPnlIdr]);
     const pos = db.prepare('SELECT status, quantity FROM positions WHERE bot_id = 1').get() as any;
     assert.deepEqual([pos.status, pos.quantity], ['closed', 0]);
-    const tx = db.prepare('SELECT side, amount_idr, price_idr FROM transactions WHERE bot_id = 1').all() as any[];
-    assert.deepEqual(tx.map((t) => [t.side, t.amount_idr, t.price_idr]), [['SELL', 80_000, 1_760_000]]);
+    const tx = db.prepare('SELECT side, amount_idr, price_idr, fee_idr FROM transactions WHERE bot_id = 1').all() as any[];
+    assert.deepEqual(tx.map((t) => [t.side, t.amount_idr, t.price_idr]),
+      [['SELL', closedPosition?.realizedPnlIdr, closedPosition?.closePriceIdr]]);
+    assert.ok(tx[0].fee_idr > 0);
     // Ulangi: tanpa posisi tidak ada transaksi dobel.
     const again = await withPrice(110, () => emergencyStopBot(db, 1, 1));
     assert.equal(again.closedPosition, null);
@@ -107,10 +114,13 @@ describe('stop darurat menutup posisi', () => {
     ).run();
     const { closedPosition } = await withPrice(110, () => emergencyStopBot(db, 2, 1));
     assert.equal(closedPosition?.direction, 'short');
-    assert.equal(closedPosition?.realizedPnlIdr, -80_000);
+    // Rugi bersih lebih besar dari kotor Rp80.000 karena fee +
+    // spread/slippage paper.
+    assert.ok((closedPosition?.realizedPnlIdr ?? 0) < -80_000);
+    assert.ok((closedPosition?.feeIdr ?? 0) > 0);
     assert.equal(closedPosition?.orderSource, 'paper-short');
     const tx = db.prepare('SELECT side, amount_idr FROM transactions WHERE bot_id = 2').all() as any[];
-    assert.deepEqual(tx.map((t) => [t.side, t.amount_idr]), [['COVER', -80_000]]);
+    assert.deepEqual(tx.map((t) => [t.side, t.amount_idr]), [['COVER', closedPosition?.realizedPnlIdr]]);
     db.close();
   });
 
@@ -149,7 +159,7 @@ describe('stop darurat menutup posisi', () => {
     for (const label of ['Pair', 'Arah', 'Harga masuk', 'Harga kini', 'Saldo realtime']) {
       assert.ok(bots.includes(label), `modal harus menampilkan ${label}`);
     }
-    assert.match(bots, /P&amp;L berjalan/);
+    assert.match(bots, /Profit\/Loss berjalan/);
     assert.match(bots, /Pilih: batal, tutup saat target/);
     assert.match(bots, /aria-label="Batal — tidak stop"/);
     assert.match(bots, /Tutup sekarang/);

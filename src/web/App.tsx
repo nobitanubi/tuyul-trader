@@ -12,6 +12,8 @@ import Bots from "./pages/Bots";
 import Analytics from "./pages/Analytics";
 import Profile from "./pages/Profile";
 import { isPageSwipeExcludedTarget, tabForPageSwipe } from "./page-swipe";
+import { LegalText } from "./components/Legal";
+import { CustomCheckbox } from "./components/controls";
 
 type Tab = "dashboard" | "transaksi" | "bot" | "analitik" | "profil";
 
@@ -33,17 +35,29 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "profil", label: "Profil" },
 ];
 
-type AuthState = "checking" | "login" | "in" | "error";
+type AuthState = "checking" | "login" | "consent" | "in" | "error";
+
+function tabFromHash(): { tab: Tab; botId: string | null } {
+  try {
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const raw = params.get("tab");
+    const tab = (["dashboard", "transaksi", "bot", "analitik", "profil"] as Tab[]).includes(raw as Tab) ? raw as Tab : "dashboard";
+    return { tab, botId: params.get("bot") };
+  } catch { return { tab: "dashboard", botId: null }; }
+}
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>("dashboard");
+  const [tab, setTab] = useState<Tab>(() => tabFromHash().tab);
   // Bot yang ditunjuk dari kartu beranda untuk disorot di halaman Bot.
-  const [focusBotId, setFocusBotId] = useState<string | number | null>(null);
+  const [focusBotId, setFocusBotId] = useState<string | number | null>(() => tabFromHash().botId);
   const [health, setHealth] = useState<Health | null>(null);
   const [authState, setAuthState] = useState<AuthState>("checking");
   const [authRequired, setAuthRequired] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [username, setUsername] = useState<string>("akun");
+  const [consentChecked, setConsentChecked] = useState(false);
+  const [consentBusy, setConsentBusy] = useState(false);
+  const [consentError, setConsentError] = useState<string | null>(null);
   const tickedRef = useRef(false);
   // Klik kartu bot beranda menuju kartu terpilih: lewati scroll-to-top sekali.
   const skipScrollTopRef = useRef(false);
@@ -96,7 +110,8 @@ export default function App() {
       const me = await api.get<AuthMe>("/api/auth/me");
       setAuthRequired(me.authRequired);
       if (me.username) setUsername(me.username);
-      if (!me.authRequired || me.authenticated) enterApp();
+      if (me.authenticated && me.consent?.needsConsent) setAuthState("consent");
+      else if (!me.authRequired || me.authenticated) enterApp();
       else setAuthState("login");
     } catch (e) {
       setAuthError(
@@ -109,6 +124,22 @@ export default function App() {
   useEffect(() => {
     void checkAuth();
   }, [checkAuth]);
+
+  // Deep-link tab/bot: #tab=bot&bot=123, #tab=analitik, dst.
+  useEffect(() => {
+    const onHash = () => {
+      const next = tabFromHash();
+      setTab(next.tab);
+      if (next.botId) setFocusBotId(next.botId);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  useEffect(() => {
+    if (authState !== "in") return;
+    const hash = `#tab=${tab}${tab === "bot" && focusBotId != null ? `&bot=${encodeURIComponent(String(focusBotId))}` : ""}`;
+    if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
+  }, [tab, focusBotId, authState]);
 
   // Pindah halaman selalu mulai dari atas.
   useEffect(() => {
@@ -231,6 +262,54 @@ export default function App() {
           >
             Coba lagi
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (authState === "consent") {
+    return (
+      <div className="app">
+        <div className="login-wrap">
+          <div className="card form login-card">
+            <h1 className="card-title">Syarat, Privasi &amp; Disclaimer</h1>
+            <p className="muted small">
+              Versi terbaru perlu persetujuanmu sebelum lanjut memakai Tuyul Trader.
+            </p>
+            <LegalText />
+            <label className="consent-check">
+              <CustomCheckbox
+                ariaLabel="Setuju Syarat, Privasi, dan disclaimer risiko"
+                checked={consentChecked}
+                onChange={setConsentChecked}
+              />
+              <span>Saya setuju dan paham disclaimer risiko di atas.</span>
+            </label>
+            {consentError && <p className="notice err" role="alert">{consentError}</p>}
+            <button
+              type="button"
+              className="btn btn-primary btn-block"
+              disabled={!consentChecked || consentBusy}
+              onClick={() => {
+                setConsentBusy(true);
+                setConsentError(null);
+                api.post("/api/auth/consent", { acceptTerms: true })
+                  .then(() => enterApp())
+                  .catch((e) => setConsentError(
+                    e instanceof Error ? e.message : "Gagal menyimpan persetujuan.",
+                  ))
+                  .finally(() => setConsentBusy(false));
+              }}
+            >
+              {consentBusy ? "Menyimpan…" : "Setuju & lanjut"}
+            </button>
+            <button
+              type="button" className="btn btn-block"
+              onClick={() => void api.post("/api/auth/logout", {}).catch(() => undefined).finally(goLogin)}
+            >
+              Keluar
+            </button>
+          </div>
         </div>
       </div>
     );

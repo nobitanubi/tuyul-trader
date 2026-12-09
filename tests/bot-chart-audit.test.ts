@@ -98,9 +98,11 @@ describe('grafik aksi per bot + sinkron modal + audit angka', () => {
   it('dua bot, pause satu: grafik hanya aksi bot itu, akun lain 404', async () => {
     alice = cookieOf(await post('/api/auth/register', {
       username: 'alice', password: 'kata-sandi-alice-123', confirmPassword: 'kata-sandi-alice-123',
+      acceptTerms: true,
     }));
     bob = cookieOf(await post('/api/auth/register', {
       username: 'bob', password: 'kata-sandi-bob-123', confirmPassword: 'kata-sandi-bob-123',
+      acceptTerms: true,
     }));
     botA = (await post('/api/bots', { pair: 'BTC/USDT', strategy: 'scalping', capitalIdr: 1_000_000, risk: 'sedang' }, alice)).body.bot.id;
     botB = (await post('/api/bots', { pair: 'ETH/USDT', strategy: 'grid', capitalIdr: 2_000_000, risk: 'rendah' }, alice)).body.bot.id;

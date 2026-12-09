@@ -73,7 +73,7 @@ before(async () => {
   }
   const reg = await api('/api/auth/register', {
     method: 'POST',
-    body: JSON.stringify({ username: 'tpsluser', password: 'kata-sandi-tpsl-123', confirmPassword: 'kata-sandi-tpsl-123' }),
+    body: JSON.stringify({ username: 'tpsluser', password: 'kata-sandi-tpsl-123', confirmPassword: 'kata-sandi-tpsl-123', acceptTerms: true }),
   });
   assert.equal(reg.status, 201, JSON.stringify(reg.body));
   cookie = (reg.setCookie ?? '').split(';')[0];
@@ -210,9 +210,14 @@ describe('TP/SL per bot', () => {
     await withPrice(101, () => runEngineTick(db, { userId: 1 })); // +1% < TP manual 2%
     assert.equal((db.prepare('SELECT status FROM positions WHERE bot_id=1').get() as any).status, 'open');
     await withPrice(102.5, () => runEngineTick(db, { userId: 1 })); // +2,5% >= TP manual
+    // DCA partial take-profit: tutup 50% dulu, sisanya lanjut.
+    const partial = db.prepare('SELECT status, quantity FROM positions WHERE bot_id=1').get() as any;
+    assert.deepEqual([partial.status, partial.quantity], ['open', 0.25]);
+    await new Promise((r) => setTimeout(r, 2100)); // lewati bucket idempotency
+    await withPrice(102.5, () => runEngineTick(db, { userId: 1 })); // TP lagi: tutup sisa
     assert.equal((db.prepare('SELECT status FROM positions WHERE bot_id=1').get() as any).status, 'closed');
     const tx = db.prepare('SELECT side FROM transactions WHERE bot_id=1').all() as any[];
-    assert.deepEqual(tx.map((t) => t.side), ['SELL']);
+    assert.deepEqual(tx.map((t) => t.side), ['SELL', 'SELL']);
     db.close();
   });
 

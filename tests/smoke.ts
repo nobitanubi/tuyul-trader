@@ -203,6 +203,7 @@ async function main(): Promise<void> {
         username: 'smoke_user',
         password: 'kata-sandi-smoke-tes-123',
         confirmPassword: 'kata-sandi-smoke-tes-123',
+      acceptTerms: true,
       });
       expect(reg.status === 201 && reg.body.username === 'smoke_user', `daftar ${reg.status} ${JSON.stringify(reg.body)}`);
       const dash = await api('/api/dashboard');
