@@ -3,7 +3,6 @@ import { api } from "../api";
 import type { TransactionsData, TxFilter } from "../types";
 import { num, relativeDateTime, rp, rpSigned } from "../format";
 import { ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
-import { ModeStrip } from "../components/trade-mode";
 import { ChartIcon, DrawdownIcon, RobotIcon, SearchIcon, SlidersIcon, StopIcon, SwapIcon, ChevronLeftIcon, ChevronRightIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 
 const FILTERS: { key: TxFilter; label: string }[] = [
@@ -57,7 +56,6 @@ export default function Transactions() {
     <div className="page">
       <div className="page-head">
         <h1 className="page-title-big">Transaksi</h1>
-      <ModeStrip />
       </div>
 
       {loading && !data ? (

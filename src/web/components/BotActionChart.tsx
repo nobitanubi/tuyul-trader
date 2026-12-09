@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { BotActionChartData } from "../types";
 import { relativeDateTime } from "../format";
-import { ChartMarkerIcon, ChartMarkerShape, TrendDownIcon, TrendUpIcon, type ChartAction } from "./icons";
+import { ChartMarkerIcon, ChartMarkerShape, ChevronLeftIcon, ChevronRightIcon, MinusIcon, PlusIcon, RefreshIcon, TrendDownIcon, TrendUpIcon, type ChartAction } from "./icons";
 import { useTradeMode } from "./trade-mode";
 import { computeIndicators } from "../../shared/strategy";
 
@@ -42,9 +42,13 @@ export function BotActionChart({
   botId,
   pair,
   mini = false,
+  botStatus,
+  emergencyStopped,
 }: {
   botId: number | string;
   pair: string;
+  botStatus?: string;
+  emergencyStopped?: boolean;
   /**
    * Varian mini khusus beranda: grafik lebih pendek, tanpa sumbu
    * harga/waktu, legenda, dan detail aksi panjang. Polling live
@@ -60,7 +64,24 @@ export function BotActionChart({
   const visibleRef = useRef(true);
   const inFlightRef = useRef(false);
   const [displayPrice, setDisplayPrice] = useState<number | null>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [actionsPage, setActionsPage] = useState(1);
+  const [actionsPerPage, setActionsPerPage] = useState(5);
+  const [actionsData, setActionsData] = useState<Pick<BotActionChartData, "actions" | "actionsTotal" | "actionsPage" | "actionsPerPage" | "actionsTotalPages"> | null>(null);
   const displayRef = useRef<number | null>(null);
+  // Zoom grafik (halaman Bot saja): zoom 1 = 60 menit penuh,
+  // maks 12x. pan = geser jendela ke masa lalu (fraksi rentang).
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState(0);
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const dragRef = useRef<{ x: number; pan: number } | null>(null);
+  const applyZoom = useCallback((next: number) => {
+    const z = Math.min(12, Math.max(1, next));
+    setZoom(z);
+    if (z <= 1) setPan(0);
+    else setPan((prev) => Math.min(prev, 1 - 1 / z));
+  }, []);
 
   const load = useCallback(async (liveOnly: boolean) => {
     if (inFlightRef.current) return;
@@ -90,6 +111,20 @@ export function BotActionChart({
     } finally {
       inFlightRef.current = false;
     }
+  }, [botId]);
+
+  const loadActions = useCallback(async (page: number, perPage: number) => {
+    try {
+      const next = await api.get<BotActionChartData>(
+        `/api/bots/${botId}/activity-chart?live=1&actionsPage=${page}&actionsPerPage=${perPage}`,
+      );
+      setActionsData({
+        actions: next.actions ?? [], actionsTotal: next.actionsTotal ?? 0,
+        actionsPage: next.actionsPage ?? page, actionsPerPage: next.actionsPerPage ?? perPage,
+        actionsTotalPages: next.actionsTotalPages ?? 1,
+      });
+      setActionsPage(next.actionsPage ?? page);
+    } catch { /* aksi terakhir tetap tampil dari polling */ }
   }, [botId]);
 
   useEffect(() => {
@@ -179,21 +214,28 @@ export function BotActionChart({
   const padB = mini ? 8 : 18;
   const times = series.map((p) => new Date(p.ts).getTime());
   const prices = series.map((p) => p.price);
-  const tMin = times.length ? Math.min(...times) : 0;
-  const tMax = times.length ? Math.max(...times) : 1;
-  const pMin = prices.length ? Math.min(...prices) : 0;
-  const pMax = prices.length ? Math.max(...prices) : 1;
+  const tFullMin = times.length ? Math.min(...times) : 0;
+  const tFullMax = times.length ? Math.max(...times) : 1;
+  const tSpan = Math.max(1, tFullMax - tFullMin);
+  const effZoom = mini ? 1 : zoom;
+  const viewSpan = tSpan / effZoom;
+  const tMax = tFullMax - (mini ? 0 : pan) * tSpan;
+  const tMin = tMax - viewSpan;
+  const visibleIdx = series.map((_, i) => i).filter((i) => times[i] >= tMin - viewSpan * 0.02 && times[i] <= tMax + viewSpan * 0.02);
+  const visPrices = visibleIdx.map((i) => prices[i]);
+  const pMin = visPrices.length ? Math.min(...visPrices) : 0;
+  const pMax = visPrices.length ? Math.max(...visPrices) : 1;
   const pRange = pMax - pMin || Math.max(pMax * 0.002, 1e-9);
   const x = (t: number) =>
     tMax === tMin ? (padL + w - padR) / 2 : padL + ((t - tMin) / (tMax - tMin)) * (w - padL - padR);
   const y = (v: number) => padT + (1 - (v - pMin) / pRange) * (h - padT - padB);
-  const line = series.map((p) => `${x(new Date(p.ts).getTime())},${y(p.price)}`).join(" ");
-  const area = series.length
-    ? `${x(times[0])},${h - padB} ${line} ${x(times[times.length - 1])},${h - padB}`
+  const line = visibleIdx.map((i) => `${x(times[i])},${y(prices[i])}`).join(" ");
+  const area = visibleIdx.length
+    ? `${x(times[visibleIdx[0]])},${h - padB} ${line} ${x(times[visibleIdx[visibleIdx.length - 1]])},${h - padB}`
     : "";
   const smaLine = (period: number) =>
-    series
-      .map((pt, i) => {
+    visibleIdx
+      .map((i) => {
         if (i + 1 < Math.min(period, 3)) return null;
         const slice = prices.slice(Math.max(0, i + 1 - period), i + 1);
         const avg = slice.reduce((a, b) => a + b, 0) / slice.length;
@@ -215,7 +257,7 @@ export function BotActionChart({
     .map((e) => {
       const t = new Date(e.createdAt).getTime();
       const price = e.price ?? priceAt(t);
-      return price === null || t < tMin || t > Math.max(tMax, Date.now())
+      return price === null || t < tMin || t > tMax
         ? null
         : { event: e, t, price };
     })
@@ -240,10 +282,25 @@ export function BotActionChart({
             )}
           </span>
         </div>
-        <span className="monitor-live">
-          <span className={`online-dot ${currentPrice === null ? "dot-off" : ""}`} aria-hidden />
-          {currentPrice === null ? "Offline" : mini ? "Live" : "Live 1 dtk"}
-        </span>
+        {(() => {
+          const stopped = emergencyStopped ?? data?.bot.emergencyStopped;
+          const status = botStatus ?? data?.bot.status;
+          const badge = stopped
+            ? { cls: "status-stop", text: "Stop Darurat" }
+            : status === "aktif"
+              ? currentPrice === null
+                ? { cls: "status-pause", text: "Aktif · Offline" }
+                : { cls: "status-on", text: mini ? "Aktif · Live" : "Aktif · Live 1 dtk" }
+              : status === "jeda"
+                ? { cls: "status-pause", text: "Pause" }
+                : { cls: "status-off", text: "Nonaktif" };
+          return (
+            <span className={`status-pill ${badge.cls}`} role="status" aria-label={`Status bot: ${badge.text}`}>
+              <span className="status-dot" aria-hidden />
+              {badge.text}
+            </span>
+          );
+        })()}
       </div>
 
       {error && !data && <p className="notice err" role="alert">{error}</p>}
@@ -255,17 +312,53 @@ export function BotActionChart({
         </p>
       )}
       {data && series.length > 0 && (
+        <div className="bot-chart-plot">
+        {!mini && (
+          <div className="chart-zoom-controls" role="group" aria-label="Zoom grafik">
+            <button type="button" className="chart-zoom-btn" aria-label="Zoom keluar" title="Zoom keluar" disabled={zoom <= 1} onClick={() => applyZoom(zoom / 1.6)}><MinusIcon /></button>
+            <span className="chart-zoom-level" aria-live="polite">{zoom.toLocaleString("id-ID", { maximumFractionDigits: 1 })}x</span>
+            <button type="button" className="chart-zoom-btn" aria-label="Zoom masuk" title="Zoom masuk" disabled={zoom >= 12} onClick={() => applyZoom(zoom * 1.6)}><PlusIcon /></button>
+            <button type="button" className="chart-zoom-btn" aria-label="Reset zoom" title="Reset zoom" disabled={zoom <= 1 && pan === 0} onClick={() => { setZoom(1); setPan(0); }}><RefreshIcon /></button>
+          </div>
+        )}
         <svg
           viewBox={`0 0 ${w} ${h}`}
           role="img"
           className="bot-chart-svg"
           aria-label={`Grafik harga ${pair} 60 menit, terakhir ${lastPrice !== null ? fmtPrice(lastPrice) : "-"} USDT`}
+          onWheel={mini ? undefined : (e) => { e.preventDefault(); applyZoom(zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2)); }}
+          onPointerDown={mini ? undefined : (e) => {
+            (e.target as Element).setPointerCapture?.(e.pointerId);
+            pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+            if (pointersRef.current.size === 2) {
+              const [a, b] = [...pointersRef.current.values()];
+              pinchRef.current = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom };
+              dragRef.current = null;
+            } else dragRef.current = { x: e.clientX, pan };
+          }}
+          onPointerMove={mini ? undefined : (e) => {
+            if (!pointersRef.current.has(e.pointerId)) return;
+            pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+            if (pointersRef.current.size === 2 && pinchRef.current) {
+              const [a, b] = [...pointersRef.current.values()];
+              const dist = Math.hypot(a.x - b.x, a.y - b.y);
+              if (pinchRef.current.dist > 0) applyZoom(pinchRef.current.zoom * (dist / pinchRef.current.dist));
+            } else if (dragRef.current && zoom > 1) {
+              const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+              const dxFrac = rect.width ? (e.clientX - dragRef.current.x) / rect.width : 0;
+              setPan(Math.min(1 - 1 / zoom, Math.max(0, dragRef.current.pan + dxFrac / zoom)));
+            }
+          }}
+          onPointerUp={mini ? undefined : (e) => { pointersRef.current.delete(e.pointerId); if (pointersRef.current.size < 2) pinchRef.current = null; if (pointersRef.current.size === 0) dragRef.current = null; }}
+          onPointerCancel={mini ? undefined : (e) => { pointersRef.current.delete(e.pointerId); pinchRef.current = null; dragRef.current = null; }}
+          onDoubleClick={mini ? undefined : () => { if (zoom > 1) { setZoom(1); setPan(0); } else applyZoom(3); }}
         >
           <defs>
             <linearGradient id={`botFill-${botId}`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={up ? "#2ee6a8" : "#fb7185"} stopOpacity="0.32" />
               <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0.03" />
             </linearGradient>
+            <clipPath id={`botClip-${botId}`}><rect x={padL} y={0} width={w - padL - padR} height={h} /></clipPath>
           </defs>
           {(mini ? [(pMax + pMin) / 2] : [pMax, (pMax + pMin) / 2, pMin]).map((v, i) => (
             <g key={i}>
@@ -275,6 +368,7 @@ export function BotActionChart({
               )}
             </g>
           ))}
+          <g clipPath={`url(#botClip-${botId})`}>
           {series.length > 1 && <polygon points={area} fill={`url(#botFill-${botId})`} />}
           {series.length > 1 && (
             <polyline
@@ -289,6 +383,7 @@ export function BotActionChart({
               <polyline points={smaLine(5)} fill="none" className="chart-sma-fast" strokeWidth="1.4" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" opacity="0.95" />
             </>
           )}
+          </g>
           {indicators && (
             <text x={padL + 2} y={padT + 2} className="chart-indicator-legend">
               SMA5 · SMA20 · RSI {indicators.rsi.toLocaleString("id-ID", { maximumFractionDigits: 0 })} · Mom {indicators.momentumPct >= 0 ? "+" : ""}{indicators.momentumPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%
@@ -300,7 +395,7 @@ export function BotActionChart({
               <ChartMarkerShape key={event.id} action={marker.action} x={x(t)} y={y(price)} className={marker.className} />
             );
           })}
-          {lastPrice !== null && series.length > 0 && (
+          {lastPrice !== null && series.length > 0 && pan === 0 && (
             <circle
               cx={x(times[times.length - 1])} cy={y(displayPrice ?? lastPrice)} r="4"
               className={`chart-live-dot ${up ? "marker-buy" : "marker-sell"}`}
@@ -308,13 +403,14 @@ export function BotActionChart({
           )}
           {!mini && (
             <>
-              <text x={padL} y={h - 4} className="chart-label">{fmtTime(series[0].ts)}</text>
+              <text x={padL} y={h - 4} className="chart-label">{fmtTime(new Date(tMin).toISOString())}</text>
               <text x={w - padR} y={h - 4} textAnchor="end" className="chart-label">
-                {fmtTime(series[series.length - 1].ts)}
+                {fmtTime(new Date(tMax).toISOString())}
               </text>
             </>
           )}
         </svg>
+        </div>
       )}
 
       {!mini && (
@@ -331,8 +427,22 @@ export function BotActionChart({
           </span>
         </div>
       )}
-      <p className="bot-last-action">
-        {!mini && <span className="kv-label">Aksi terakhir</span>}
+      <div className="bot-last-action">
+        <div className="bot-last-action-head">
+          {!mini && <span className="kv-label">Aksi terakhir</span>}
+          {!mini && (
+            <button
+              type="button" className="text-btn" aria-expanded={actionsOpen}
+              onClick={() => {
+                const next = !actionsOpen;
+                setActionsOpen(next);
+                if (next) void loadActions(actionsPage, actionsPerPage);
+              }}
+            >
+              {actionsOpen ? "Sembunyikan" : "Lihat semua"}
+            </button>
+          )}
+        </div>
         {lastEvent ? (
           <span>
             {lastEvent.label}
@@ -345,7 +455,52 @@ export function BotActionChart({
         ) : (
           <span className="muted">Belum ada aksi tercatat{mini ? "" : " untuk bot ini"}.</span>
         )}
-      </p>
+        {!mini && actionsOpen && (
+          <div className="bot-actions-accordion">
+            {(actionsData?.actions ?? data?.actions ?? []).length === 0 ? (
+              <p className="muted small">Belum ada aksi tercatat untuk bot ini.</p>
+            ) : (
+              <ul className="bot-actions-list">
+                {(actionsData?.actions ?? data?.actions ?? []).map((e) => (
+                  <li key={e.id}>
+                    <span>{e.label}{e.price !== null ? ` · ${fmtPrice(e.price)} USDT` : ""}</span>
+                    <span className="muted">{relativeDateTime(e.createdAt)} · {e.detail}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="bot-actions-pager">
+              <label className="muted small">
+                Per halaman{" "}
+                <select
+                  value={actionsPerPage}
+                  onChange={(e) => { const v = Number(e.target.value); setActionsPerPage(v); void loadActions(1, v); }}
+                >
+                  <option value={5}>5</option>
+                  <option value={10}>10</option>
+                  <option value={20}>20</option>
+                </select>
+              </label>
+              <span className="muted small">
+                Halaman {actionsData?.actionsPage ?? data?.actionsPage ?? 1} dari {actionsData?.actionsTotalPages ?? data?.actionsTotalPages ?? 1}
+                {" · "}{actionsData?.actionsTotal ?? data?.actionsTotal ?? 0} aksi
+              </span>
+              <span className="bot-actions-pager-btns">
+                <button type="button" className="icon-btn" aria-label="Sebelumnya" title="Sebelumnya"
+                  disabled={(actionsData?.actionsPage ?? 1) <= 1}
+                  onClick={() => void loadActions((actionsData?.actionsPage ?? 1) - 1, actionsPerPage)}>
+                  <ChevronLeftIcon />
+                </button>
+                <button type="button" className="icon-btn" aria-label="Berikutnya" title="Berikutnya"
+                  disabled={(actionsData?.actionsPage ?? 1) >= (actionsData?.actionsTotalPages ?? 1)}
+                  onClick={() => void loadActions((actionsData?.actionsPage ?? 1) + 1, actionsPerPage)}>
+                  <ChevronRightIcon />
+                </button>
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

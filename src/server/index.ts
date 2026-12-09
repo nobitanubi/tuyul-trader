@@ -1425,6 +1425,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     // ?live=1 = polling ringan tiap beberapa detik: harga kini +
     // aksi terakhir saja, tanpa memuat ulang klines.
     const liveOnly = url.searchParams.get('live') === '1';
+    const actionsPerPage = [5, 10, 20].includes(Number(url.searchParams.get('actionsPerPage')))
+      ? Number(url.searchParams.get('actionsPerPage')) : 5;
+    const actionsTotal = events.length;
+    const actionsTotalPages = Math.max(1, Math.ceil(actionsTotal / actionsPerPage));
+    const actionsPage = Math.min(actionsTotalPages, Math.max(1, Number(url.searchParams.get('actionsPage')) || 1));
+    const actions = events.slice((actionsPage - 1) * actionsPerPage, actionsPage * actionsPerPage);
     const [current, klines] = await Promise.all([
       getPrice(bot.pair),
       liveOnly ? Promise.resolve(null) : getKlines(bot.pair, '1m', 60),
@@ -1448,6 +1454,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       changePct,
       points,
       events: events.slice(0, 20),
+      actions,
+      actionsTotal,
+      actionsPage,
+      actionsPerPage,
+      actionsTotalPages,
     });
   }
 

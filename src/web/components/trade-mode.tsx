@@ -67,9 +67,3 @@ export function useTradeMode(): TradeModeValue {
   if (!ctx) throw new Error("useTradeMode harus di dalam TradeModeProvider");
   return ctx;
 }
-
-/** Strip narasi mode di tiap halaman, warna mengikuti mode. */
-export function ModeStrip() {
-  const { isLive, label } = useTradeMode();
-  return <p className={`mode-strip ${isLive ? "mode-strip-live" : "mode-strip-testnet"}`} role="status">{label.strip}</p>;
-}

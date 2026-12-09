@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot } from "../types";
 import { pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
-import { RobotIcon, SwapIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
+import { PauseIcon, PlayIcon, RobotIcon, SlidersIcon, StopIcon, SwapIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
 import { useTradeMode } from "./trade-mode";
 
 export { RobotIcon };
@@ -459,13 +459,12 @@ export function BotCard({
   simple?: boolean;
   /** Grafik pergerakan realtime bot ini. */
   children?: React.ReactNode;
-  /** Satu blok Atur & Detail, tampil di bawah tombol aksi. */
+  /** Isi modal Atur & Detail (dirender pemanggil sebagai modal). */
   panel?: React.ReactNode;
 }) {
   const stopped = Boolean(bot.emergencyStopped);
   const active = bot.status === "aktif" && !stopped;
   const strategy = strategyLabel[bot.strategy] ?? bot.strategy;
-  const statusText = stopped ? "Stop Darurat" : active ? "Aktif" : "Jeda";
   const stale = bot.pnlRealtime === false;
   // Urutan baca kartu lengkap: identitas -> status -> angka kunci ->
   // grafik -> aksi terakhir -> tepat 3 tombol sejajar.
@@ -501,18 +500,25 @@ export function BotCard({
               {bot.positionDirection === "long" ? " Long" : " Short paper"}
             </span>
           )}
-          {simple && (
-            <span className={`status-pill ${stopped ? "status-stop" : active ? "status-on" : "status-pause"}`}>
-              <span className="status-dot" aria-hidden />
-              {statusText}
-            </span>
-          )}
         </div>
         {!simple && (
-          <span className={`status-pill ${stopped ? "status-stop" : active ? "status-on" : "status-pause"}`}>
-            <span className="status-dot" aria-hidden />
-            {statusText}
-          </span>
+          <div className="bot-head-actions" role="group" aria-label={`Aksi bot ${bot.pair}`}>
+            <button type="button" className="bot-icon-btn" aria-label="Atur & Detail" title="Atur & Detail" aria-haspopup="dialog" aria-expanded={panelOpen} disabled={busy || !onOpenPanel} onClick={() => onOpenPanel?.(bot)}>
+              <SlidersIcon />
+            </button>
+            {stopped ? (
+              <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label="Aktifkan lagi" title="Aktifkan lagi" disabled={busy} onClick={() => onReactivate?.(bot)}>
+                <PlayIcon />
+              </button>
+            ) : (
+              <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label={active ? "Pause" : "Lanjut"} title={active ? "Pause" : "Lanjut"} disabled={busy} onClick={() => onToggle?.(bot)}>
+                {active ? <PauseIcon /> : <PlayIcon />}
+              </button>
+            )}
+            <button type="button" className="bot-icon-btn bot-icon-btn-danger" aria-label="Stop Darurat" title="Stop Darurat" disabled={busy || stopped} onClick={() => onEmergencyStop?.(bot)}>
+              <StopIcon />
+            </button>
+          </div>
         )}
       </div>
       {simple ? (
@@ -561,46 +567,6 @@ export function BotCard({
         </p>
       )}
       {children}
-      {!simple && (
-      <div className="bot-card-actions">
-        <button
-          type="button"
-          className="btn btn-outline btn-bot-action"
-          aria-expanded={panelOpen}
-          disabled={busy || !onOpenPanel}
-          onClick={() => onOpenPanel?.(bot)}
-        >
-          Atur &amp; Detail
-        </button>
-        {stopped ? (
-          <button
-            type="button"
-            className="btn btn-primary btn-bot-action"
-            disabled={busy}
-            onClick={() => onReactivate?.(bot)}
-          >
-            Aktifkan lagi
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-detail btn-bot-action"
-            disabled={busy}
-            onClick={() => onToggle?.(bot)}
-          >
-            {active ? "Pause" : "Lanjut"}
-          </button>
-        )}
-        <button
-          type="button"
-          className="btn btn-danger btn-bot-action"
-          disabled={busy || stopped}
-          onClick={() => onEmergencyStop?.(bot)}
-        >
-          Stop Darurat
-        </button>
-      </div>
-      )}
       {panel}
     </article>
   );

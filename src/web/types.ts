@@ -199,4 +199,9 @@ export interface BotActionChartData {
   changePct: number | null;
   points: { ts: string; price: number; action: string; label: string }[];
   events: BotActivityEvent[];
+  actions: BotActivityEvent[];
+  actionsTotal: number;
+  actionsPage: number;
+  actionsPerPage: number;
+  actionsTotalPages: number;
 }

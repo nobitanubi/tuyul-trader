@@ -3,7 +3,7 @@ import { api } from "../api";
 import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
 import { rp } from "../format";
 import { ErrorBox, Loading, Toggle, useLivePolling, useLoad } from "../components/ui";
-import { ModeStrip, useTradeMode } from "../components/trade-mode";
+import { useTradeMode } from "../components/trade-mode";
 import { BellIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, KeyIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
 
 export default function Profile({
@@ -240,7 +240,6 @@ export default function Profile({
   return (
     <div className="page">
       <h1 className="page-title-big center">Profil</h1>
-      <ModeStrip />
 
       <section className="card profile-head">
         <div className="avatar" aria-hidden>

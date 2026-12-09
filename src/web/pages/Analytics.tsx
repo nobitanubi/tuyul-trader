@@ -3,7 +3,6 @@ import { api } from "../api";
 import type { AnalyticsData, Period } from "../types";
 import { num, pct, pctPlain, rpSigned } from "../format";
 import { ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
-import { ModeStrip } from "../components/trade-mode";
 import { DrawdownIcon, ListIcon, ScaleIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 
 const PERIODS: { key: Period; label: string }[] = [
@@ -58,7 +57,6 @@ export default function Analytics() {
   return (
     <div className="page">
       <h1 className="page-title-big">Analitik</h1>
-      <ModeStrip />
 
       <div className="chip-row" role="tablist" aria-label="Periode analitik">
         {PERIODS.map((p) => (

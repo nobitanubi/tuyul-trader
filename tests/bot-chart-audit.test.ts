@@ -126,6 +126,17 @@ describe('grafik aksi per bot + sinkron modal + audit angka', () => {
     assert.ok(chartB.body.events.some((e: any) => e.action === 'bot.emergency_stop'));
     assert.ok(!chartB.body.events.some((e: any) => e.action === 'bot.pause'));
 
+    // Paginasi akordeon aksi: halaman/per halaman/total konsisten.
+    const page1 = await api(`/api/bots/${botA}/activity-chart?live=1&actionsPage=1&actionsPerPage=5`, { cookie: alice });
+    assert.equal(page1.status, 200);
+    assert.equal(page1.body.actionsPerPage, 5);
+    assert.equal(page1.body.actionsPage, 1);
+    assert.ok(page1.body.actionsTotal >= page1.body.actions.length);
+    assert.equal(page1.body.actionsTotalPages, Math.max(1, Math.ceil(page1.body.actionsTotal / 5)));
+    assert.ok(page1.body.actions.every((e: any) => e.botId === botA));
+    const pageFar = await api(`/api/bots/${botA}/activity-chart?live=1&actionsPage=999&actionsPerPage=10`, { cookie: alice });
+    assert.equal(pageFar.body.actionsPage, pageFar.body.actionsTotalPages, 'halaman di-clamp');
+
     const foreign = await api(`/api/bots/${botA}/activity-chart`, { cookie: bob });
     assert.equal(foreign.status, 404);
     const anon = await api(`/api/bots/${botA}/activity-chart`);

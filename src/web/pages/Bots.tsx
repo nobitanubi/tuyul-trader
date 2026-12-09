@@ -3,9 +3,8 @@ import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy } from "../types";
 import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { BotCard, ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
-import { ModeStrip } from "../components/trade-mode";
 import { BotActionChart } from "../components/BotActionChart";
-import { PlusIcon } from "../components/icons";
+import { CloseIcon, PlusIcon } from "../components/icons";
 
 const PAIRS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"];
 
@@ -177,6 +176,7 @@ export default function Bots({
         setEditRisk(updated.risk);
         setEditStrategy(updated.strategy);
         setNotice(`Pengaturan bot ${updated.pair} disimpan. Modal ${rp(updated.capitalIdr)}.`);
+        setOpenPanel(null);
       } finally {
         setBusy(null);
       }
@@ -189,6 +189,7 @@ export default function Bots({
       try {
         await api.delete<{ ok: boolean }>(`/api/bots/${bot.id}`);
         applyBots((prev) => prev.filter((b) => b.id !== bot.id));
+        setOpenPanel(null);
         setNotice(`Bot ${bot.pair} dihapus.`);
       } finally {
         setBusy(null);
@@ -204,16 +205,15 @@ export default function Bots({
     <div className="page">
       <div className="page-head">
         <h1 className="page-title-big">Bot Saya</h1>
-      <ModeStrip />
         <button
           type="button"
-          className="btn btn-outline-pill"
+          className="btn btn-topup"
           onClick={() => {
             setShowForm(true);
             document.getElementById("buat-bot")?.scrollIntoView({ behavior: "smooth" });
           }}
         >
-          <span className="plus-circle plus-purple" aria-hidden><PlusIcon /></span> Tambah Bot
+          <span className="plus-circle" aria-hidden><PlusIcon /></span> Tambah Bot
         </button>
       </div>
 
@@ -301,19 +301,23 @@ export default function Bots({
               busy={busy === bot.id}
               panelOpen={openPanel === bot.id}
               onOpenPanel={(b) => {
-                if (openPanel === b.id) {
-                  setOpenPanel(null);
-                } else {
-                  setOpenPanel(b.id);
-                  setEditCapital(b.capitalIdr);
-                  setEditRisk(b.risk);
-                  setEditStrategy(b.strategy);
-                }
+                setOpenPanel(b.id);
+                setEditCapital(b.capitalIdr);
+                setEditRisk(b.risk);
+                setEditStrategy(b.strategy);
               }}
               onToggle={(b) => void toggle(b)}
               onEmergencyStop={(b) => void botAction(b, "emergency-stop")}
               onReactivate={(b) => void botAction(b, "reactivate")}
               panel={openPanel === bot.id ? (
+                <div className="asset-modal-backdrop" role="presentation" onClick={() => setOpenPanel(null)}>
+                <div className="asset-modal bot-detail-modal" role="dialog" aria-modal="true" aria-label={`Atur dan detail bot ${bot.pair}`} onClick={(e) => e.stopPropagation()}>
+                  <div className="section-head">
+                    <h2 className="card-title">Atur &amp; Detail · {bot.pair}</h2>
+                    <button type="button" className="icon-btn" aria-label="Tutup" title="Tutup" onClick={() => setOpenPanel(null)}>
+                      <CloseIcon />
+                    </button>
+                  </div>
                 <div className="bot-panel">
                   <form
                     className="form edit-form"
@@ -348,22 +352,26 @@ export default function Bots({
                         <option value="tinggi">Tinggi</option>
                       </select>
                     </label>
-                    <button type="submit" className="btn btn-primary btn-block" disabled={busy === bot.id}>
-                      Simpan pengaturan
-                    </button>
+                    <div className="bot-settings-actions">
+                      <button
+                        type="button"
+                        className="btn btn-danger-ghost"
+                        disabled={busy === bot.id}
+                        onClick={() => remove(bot)}
+                      >
+                        Hapus bot
+                      </button>
+                      <button type="submit" className="btn btn-primary" disabled={busy === bot.id}>
+                        Simpan pengaturan
+                      </button>
+                    </div>
                   </form>
-                  <button
-                    type="button"
-                    className="btn btn-danger-ghost"
-                    disabled={busy === bot.id}
-                    onClick={() => remove(bot)}
-                  >
-                    Hapus bot
-                  </button>
+                </div>
+                </div>
                 </div>
               ) : undefined}
             >
-              <BotActionChart botId={bot.id} pair={bot.pair} />
+              <BotActionChart botId={bot.id} pair={bot.pair} botStatus={bot.status} emergencyStopped={bot.emergencyStopped} />
             </BotCard>
           ))}
         </div>

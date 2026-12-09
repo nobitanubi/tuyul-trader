@@ -136,8 +136,17 @@ export function CrownIcon(p: IconProps) {
 export function PlusIcon(p: IconProps) {
   return <Base {...p}><path d="M12 5v14M5 12h14" /></Base>;
 }
+export function MinusIcon(p: IconProps) {
+  return <Base {...p}><path d="M5 12h14" /></Base>;
+}
 export function CheckIcon(p: IconProps) {
   return <Base {...p}><path d="m4.5 12.5 5 5L19.5 7" /></Base>;
+}
+export function PauseIcon(p: IconProps) {
+  return <Base {...p}><rect x="6" y="5" width="4" height="14" rx="1.4" fill="currentColor" stroke="none" /><rect x="14" y="5" width="4" height="14" rx="1.4" fill="currentColor" stroke="none" /></Base>;
+}
+export function PlayIcon(p: IconProps) {
+  return <Base {...p}><path d="M8 5.5v13l11-6.5Z" fill="currentColor" stroke="none" /></Base>;
 }
 export function StopIcon(p: IconProps) {
   return <Base {...p}><circle cx="12" cy="12" r="8.5" /><path d="M6.2 6.2 17.8 17.8" /></Base>;

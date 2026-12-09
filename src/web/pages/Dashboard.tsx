@@ -5,7 +5,7 @@ import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } 
 import { BotCard, ErrorBox, Loading, Performance24Chart, useLivePolling, useLoad } from "../components/ui";
 import { CloseIcon, EyeIcon, PieIcon, PlusIcon, RefreshIcon, RobotIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { BotActionChart } from "../components/BotActionChart";
-import { ModeStrip, useTradeMode } from "../components/trade-mode";
+import { useTradeMode } from "../components/trade-mode";
 
 const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
 
@@ -383,7 +383,6 @@ export default function Dashboard({
 
   return (
     <div className="page">
-      <ModeStrip />
 
       <section className={`hero card ${isLive ? "hero-live" : ""}`}>
         <p className="greeting hero-greeting">Halo {displayName}</p>
@@ -487,7 +486,7 @@ export default function Dashboard({
           <div className="stack">
             {activeBots.map((bot) => (
               <BotCard key={bot.id} bot={bot} simple onSelect={(b) => goBots(b.id)}>
-                <BotActionChart botId={bot.id} pair={bot.pair} mini />
+                <BotActionChart botId={bot.id} pair={bot.pair} mini botStatus={bot.status} emergencyStopped={bot.emergencyStopped} />
               </BotCard>
             ))}
           </div>
