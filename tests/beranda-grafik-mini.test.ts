@@ -15,6 +15,16 @@ describe("kartu bot beranda fokus grafik", () => {
     assert.doesNotMatch(chart, /mini \? "Aktif · Live"/);
   });
 
+  it("tinggi grafik mini simetris setinggi blok objek kiri", () => {
+    // SVG membentang baris 1-4 (pair/P&L/harga/aksi terakhir)
+    assert.match(css, /\.bot-chart-mini \.bot-chart-svg \{\s*grid-column: 2; grid-row: 1 \/ 5; align-self: stretch;\s*width: 100%; height: 100%; max-height: 100%;/);
+    // Tanpa letterbox: gambar mengisi penuh tinggi grid, dan
+    // viewBox mini setinggi blok kiri, bukan pendek 80.
+    assert.match(chart, /preserveAspectRatio="none"/);
+    assert.doesNotMatch(chart, /preserveAspectRatio=\{mini \? undefined/);
+    assert.match(chart, /const h = mini \? 168 : 178;/);
+  });
+
   it("info sideways selebar penuh area konten kartu", () => {
     assert.match(css, /\.bot-card-simple \.bot-indicators \{[^}]*grid-column: 1 \/ -1; grid-row: 5; width: 100%;/);
   });
@@ -45,5 +55,13 @@ describe("warna aksi + format nominal uang", () => {
     assert.match(fmt, /Intl\.NumberFormat\("id-ID"/);
     assert.match(chart2, /toLocaleString\("id-ID"/);
     assert.equal((50729.12).toLocaleString("id-ID", { maximumFractionDigits: 2 }), "50.729,12");
+  });
+});
+
+describe("audit layout iPhone SE 375", () => {
+  it("elemen padat tidak overflow di 420px ke bawah", () => {
+    assert.match(css, /@media \(max-width: 420px\) \{[\s\S]*\.bot-chart-head \{ flex-wrap: wrap; \}/);
+    assert.match(css, /\.bot-card-simple \.bot-pair \{ font-size: 1rem; \}/);
+    assert.match(css, /\.tx-amount \{ font-size: 1rem; \}/);
   });
 });

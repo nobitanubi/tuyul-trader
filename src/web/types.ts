@@ -177,7 +177,20 @@ export interface TestnetBalance {
   configured: boolean;
   ok: boolean;
   source: "settings" | "env" | null;
-  balances: { asset: string; free: number; locked: number; total: number }[];
+  balances: {
+    asset: string;
+    free: number;
+    locked: number;
+    total: number;
+    /** Harga pair/USDT testnet; null bila tidak tersedia. */
+    priceUsdt?: number | null;
+    /** total x harga USDT; null bila harga tidak tersedia. */
+    valueUsd?: number | null;
+    /** valueUsd x kurs USD/IDR; null bila harga/kurs tidak tersedia. */
+    valueIdr?: number | null;
+  }[];
+  /** Kurs USD/IDR yang dipakai konversi; null bila tidak tersedia. */
+  usdIdrRate?: number | null;
   message: string;
   ts: string;
 }

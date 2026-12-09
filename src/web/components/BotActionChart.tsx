@@ -246,14 +246,17 @@ export function BotActionChart({
 
   // Mini beranda hidup di kolom kanan kartu, membentang setinggi
   // total blok teks kiri (nama, P&L, harga, aksi terakhir) lewat
-  // CSS grid; viewBox-nya lebih pendek supaya proporsional dengan
-  // tinggi kolom kiri itu dan kartu keseluruhan lebih pendek.
+  // CSS grid. viewBox mini dibuat setinggi blok kiri itu (bukan
+  // pendek 80) dan preserveAspectRatio="none" di bawah, supaya
+  // gambar grafik benar-benar mengisi tinggi grid sejajar
+  // atas-bawah dengan objek kiri, tidak ter-letterbox di tengah
+  // sehingga terlihat pendek/jomplang.
   const w = mini ? 220 : 340;
-  const h = mini ? 80 : 178;
+  const h = mini ? 168 : 178;
   const padL = mini ? 6 : 36; // ruang kontrol vertikal di kiri grafik
   const padR = mini ? 10 : 46;
-  const padT = mini ? 16 : 10;
-  const padB = mini ? 8 : 18;
+  const padT = mini ? 10 : 10;
+  const padB = mini ? 10 : 18;
   const times = series.map((p) => new Date(p.ts).getTime());
   const prices = series.map((p) => p.price);
   const tFullMin = times.length ? Math.min(...times) : 0;
@@ -424,7 +427,7 @@ export function BotActionChart({
         )}
         <svg
           viewBox={`0 0 ${w} ${h}`}
-          preserveAspectRatio={mini ? undefined : "none"}
+          preserveAspectRatio="none"
           role="img"
           className="bot-chart-svg"
           aria-label={`Grafik harga ${pair} 60 menit, terakhir ${lastPrice !== null ? fmtPrice(lastPrice) : "-"} USDT`}

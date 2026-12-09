@@ -186,7 +186,7 @@ export default function App() {
         )}
         {tab === "transaksi" && <Transactions />}
         {tab === "bot" && (
-          <Bots focusBotId={focusBotId} onFocusConsumed={() => setFocusBotId(null)} />
+          <Bots accountKey={username} focusBotId={focusBotId} onFocusConsumed={() => setFocusBotId(null)} />
         )}
         {tab === "analitik" && <Analytics />}
         {tab === "profil" && (

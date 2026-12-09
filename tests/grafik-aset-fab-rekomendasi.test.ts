@@ -108,6 +108,6 @@ describe("FAB plus saja + tinggi grafik simetris", () => {
     assert.match(css, /--chart-controls-h: 163px;/);
     assert.match(css, /@media \(max-width: 640px\) \{[^}]*\.bot-chart:not\(\.bot-chart-mini\) \.bot-chart-plot \{ height: var\(--chart-controls-h\); \}/);
     assert.match(css, /\.bot-chart:not\(\.bot-chart-mini\) \.chart-zoom-controls \{ top: 0; transform: none; height: var\(--chart-controls-h\);/);
-    assert.match(chart, /preserveAspectRatio=\{mini \? undefined : "none"\}/);
+    assert.match(chart, /preserveAspectRatio="none"/);
   });
 });

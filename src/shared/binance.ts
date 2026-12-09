@@ -232,6 +232,88 @@ export async function getUsdIdrRate(now: number = Date.now()): Promise<UsdIdrRat
   }
 }
 
+// --- Konversi saldo aset (harga semua pair + kurs) ---------------------------
+// Daftar saldo bisa ratusan aset; harga diambil sekali lewat
+// GET /api/v3/ticker/price tanpa symbol (semua pair), di-cache 15
+// detik, bukan satu panggilan per aset. Gagal = map kosong sehingga
+// konversi tampil tidak tersedia, tanpa harga karangan.
+let allPricesCache: { value: Map<string, number>; expiresAt: number } | null = null;
+let allPricesInFlight: Promise<Map<string, number>> | null = null;
+
+export function getAllTestnetPrices(
+  now: number = Date.now(),
+): Promise<Map<string, number>> {
+  if (allPricesCache && allPricesCache.expiresAt > now) {
+    return Promise.resolve(allPricesCache.value);
+  }
+  if (allPricesInFlight) return allPricesInFlight;
+  const request = fetchAllTestnetPrices(now).finally(() => {
+    if (allPricesInFlight === request) allPricesInFlight = null;
+  });
+  allPricesInFlight = request;
+  return request;
+}
+
+async function fetchAllTestnetPrices(
+  now: number,
+): Promise<Map<string, number>> {
+  try {
+    const url = `${testnetBaseUrl()}/api/v3/ticker/price`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(3_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = (await res.json()) as unknown;
+    if (!Array.isArray(raw)) throw new Error("harga tidak valid");
+    const prices = new Map<string, number>();
+    for (const row of raw as { symbol?: string; price?: string }[]) {
+      const price = Number(row.price);
+      if (row.symbol && Number.isFinite(price) && price > 0) {
+        prices.set(row.symbol.toUpperCase(), price);
+      }
+    }
+    if (prices.size === 0) throw new Error("harga kosong");
+    allPricesCache = { value: prices, expiresAt: now + 15_000 };
+    return prices;
+  } catch {
+    return new Map<string, number>();
+  }
+}
+
+export interface ConvertedTestnetBalance extends TestnetBalance {
+  /** Harga ASET/USDT testnet; USDT sendiri 1; null bila tidak tersedia. */
+  priceUsdt: number | null;
+  /** total x priceUsdt; null bila harga tidak tersedia. */
+  valueUsd: number | null;
+  /** valueUsd x kurs USD/IDR; null bila harga/kurs tidak tersedia. */
+  valueIdr: number | null;
+}
+
+/**
+ * Tambahkan hasil konversi $ dan Rp ke tiap saldo aset. Aset tanpa
+ * pair USDT di testnet (atau harga gagal diambil) mendapat null —
+ * jujur tidak tersedia, bukan nol/karangan.
+ */
+export function enrichBalancesWithConversion(
+  balances: TestnetBalance[],
+  prices: ReadonlyMap<string, number>,
+  usdIdrRate: number | null,
+): ConvertedTestnetBalance[] {
+  return balances.map((b) => {
+    const asset = b.asset.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const priceUsdt =
+      asset === "USDT" ? 1 : (prices.get(`${asset}USDT`) ?? null);
+    const validPrice =
+      priceUsdt !== null && Number.isFinite(priceUsdt) && priceUsdt > 0
+        ? priceUsdt
+        : null;
+    const valueUsd = validPrice === null ? null : b.total * validPrice;
+    const valueIdr =
+      valueUsd === null || usdIdrRate === null || !(usdIdrRate > 0)
+        ? null
+        : valueUsd * usdIdrRate;
+    return { ...b, priceUsdt: validPrice, valueUsd, valueIdr };
+  });
+}
+
 // --- Signed order testnet ----------------------------------------------------
 
 export interface TestnetOrderInput {

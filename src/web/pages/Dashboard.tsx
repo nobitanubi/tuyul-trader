@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { DashboardData, TestnetBalance } from "../types";
-import { assetAmount, balanceToneClass, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
+import type { Bot, DashboardData, TestnetBalance } from "../types";
+import { assetAmount, balanceToneClass, convertedBalanceText, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned, type ConversionCurrency } from "../format";
 import { BotCard, ErrorBox, Loading, Performance24Chart, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
-import { CloseIcon, EyeIcon, PieIcon, PlusIcon, RefreshIcon, RobotIcon, SwapIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
+import { CheckIcon, CloseIcon, EyeIcon, PieIcon, PlusIcon, RefreshIcon, RobotIcon, SwapIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { BotActionChart } from "../components/BotActionChart";
+import { MoneyInput } from "../components/MoneyInput";
 import { useTradeMode } from "../components/trade-mode";
+import { POPULAR_ASSETS, assetConfigStorageKey, clearCategorySelection, lockedAssetReasons, readSelectedAssets, withLockedAssets } from "../asset-config";
 
 const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
 
@@ -15,7 +17,7 @@ const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
  * testnet tidak memblokir dashboard; saat gagal hanya pesan yang
  * ditampilkan, tidak ada angka.
  */
-function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey: string }) {
+function TestnetBalanceSection({ open, accountKey, bots }: { open: boolean; accountKey: string; bots: Bot[] }) {
   const { data, error, loading, reload } = useLoad<TestnetBalance>(() =>
     api.get("/api/testnet-balance"),
   );
@@ -25,25 +27,20 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
   // Pilihan aset dari modal mata: null = belum memilih, perilaku default
   // (8 teratas + lihat semua). Array = hanya aset terpilih yang tampil.
   // Tersimpan per akun di localStorage; polling tidak mereset pilihan/modal.
-  const storageKey = `tuyul:testnet-assets:${accountKey}`;
+  const storageKey = assetConfigStorageKey(accountKey);
   const [showAll, setShowAll] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  // Urutan modal dibekukan saat dibuka: aset terpilih di atas, lalu sisanya.
-  // Membeku supaya baris tidak melompat saat centang diubah/dipolling.
-  const [pickerOrder, setPickerOrder] = useState<string[]>([]);
   const [assetSearch, setAssetSearch] = useState("");
-  const [selectedAssets, setSelectedAssets] = useState<string[] | null>(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      if (!raw) return null;
-      const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed)
-        ? parsed.filter((a): a is string => typeof a === "string")
-        : null;
-    } catch {
-      return null;
-    }
-  });
+  const [selectedAssets, setSelectedAssets] = useState<string[] | null>(() =>
+    readSelectedAssets(accountKey),
+  );
+  // Filter konversi saldo aset: Rp atau $, berlaku daftar beranda
+  // dan modal Pilih Aset (keadaan yang sama).
+  const [conversionCurrency, setConversionCurrency] =
+    useState<ConversionCurrency>("idr");
+  // Status aset terkunci hanya tampil sebagai toast saat centang abu-abu
+  // diklik; tanpa label keterangan di baris aset.
+  const [lockedToast, setLockedToast] = useToast();
   useEffect(() => {
     try {
       if (selectedAssets === null) window.localStorage.removeItem(storageKey);
@@ -53,39 +50,172 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
     }
   }, [selectedAssets, storageKey]);
   const balances = data?.balances ?? [];
+  // Aset pair bot aktif / posisi terbuka sedang dipakai transaksi:
+  // tidak bisa disembunyikan, walau pilihan tersimpan mengecualikannya.
+  const lockedReasons = lockedAssetReasons(bots);
+  const lockedAssets = Object.keys(lockedReasons);
+  const lockedSet = new Set(lockedAssets);
   const visibleBalances =
     selectedAssets === null
       ? balances
-      : balances.filter((b) => selectedAssets.includes(b.asset));
-  const shownBalances = showAll ? visibleBalances : visibleBalances.slice(0, 8);
-  // Centang awal modal mengikuti yang sedang tampil di kartu.
-  const checkedAssets =
-    selectedAssets ?? balances.slice(0, 8).map((b) => b.asset);
-  const search = assetSearch.trim().toUpperCase();
-  const orderedBalances = [
-    ...pickerOrder
-      .map((asset) => balances.find((b) => b.asset === asset))
-      .filter((b): b is (typeof balances)[number] => Boolean(b)),
-    ...balances.filter((b) => !pickerOrder.includes(b.asset)),
+      : balances.filter(
+          (b) => selectedAssets.includes(b.asset) || lockedSet.has(b.asset),
+        );
+  // Aset terkunci didahulukan supaya tetap tampil walau daftar terpotong 8.
+  const prioritizedBalances = [
+    ...visibleBalances.filter((b) => lockedSet.has(b.asset)),
+    ...visibleBalances.filter((b) => !lockedSet.has(b.asset)),
   ];
-  const pickerBalances = search
-    ? orderedBalances.filter((b) => b.asset.toUpperCase().includes(search))
-    : orderedBalances;
+  const shownBalances = showAll
+    ? prioritizedBalances
+    : prioritizedBalances.slice(0, Math.max(8, lockedAssets.length));
+  // Centang awal modal mengikuti yang sedang tampil di kartu;
+  // aset terkunci selalu tercentang.
+  const checkedAssets = withLockedAssets(
+    selectedAssets ?? balances.slice(0, 8).map((b) => b.asset),
+    lockedAssets,
+  );
+  const search = assetSearch.trim().toUpperCase();
+  const matchesSearch = (asset: string) =>
+    !search || asset.toUpperCase().includes(search);
+  // Kategori Populer: 10 aset populer yang ada di saldo, urutan tetap.
+  const popularBalances = POPULAR_ASSETS
+    .map((asset) => balances.find((b) => b.asset === asset))
+    .filter((b): b is (typeof balances)[number] => Boolean(b))
+    .filter((b) => matchesSearch(b.asset));
+  // Kategori Lainnya: aset sisanya di bawah garis pemisah.
+  const otherBalances = balances
+    .filter((b) => !POPULAR_ASSETS.includes(b.asset))
+    .filter((b) => matchesSearch(b.asset));
+  const pickerBalances = [...popularBalances, ...otherBalances];
   function openPicker() {
-    const checked = new Set(checkedAssets);
-    setPickerOrder([
-      ...balances.filter((b) => checked.has(b.asset)).map((b) => b.asset),
-      ...balances.filter((b) => !checked.has(b.asset)).map((b) => b.asset),
-    ]);
     setPickerOpen(true);
   }
+  // Opsi filter konversi di atas tabel: Rp | $.
+  const renderConversionToggle = () => (
+    <div className="conversion-filter">
+      <span className="muted small">Konversi</span>
+      <div className="mode-switch" role="group" aria-label="Filter konversi saldo aset">
+        <button
+          type="button"
+          className={`mode-btn conversion-btn${conversionCurrency === "idr" ? " conversion-btn-on" : ""}`}
+          aria-pressed={conversionCurrency === "idr"}
+          onClick={() => setConversionCurrency("idr")}
+        >
+          Rp
+        </button>
+        <button
+          type="button"
+          className={`mode-btn conversion-btn${conversionCurrency === "usd" ? " conversion-btn-on" : ""}`}
+          aria-pressed={conversionCurrency === "usd"}
+          onClick={() => setConversionCurrency("usd")}
+        >
+          $
+        </button>
+      </div>
+    </div>
+  );
+  // Saldo hasil konversi rata kanan; "—" jujur bila harga/kurs tak ada.
+  const convertedText = (b: (typeof balances)[number]) =>
+    convertedBalanceText(b, conversionCurrency);
+  const conversionUnavailableNote = (list: typeof balances) => {
+    const missingPrice = list.some(
+      (b) => b.valueUsd === null || b.valueUsd === undefined,
+    );
+    const missingRate =
+      conversionCurrency === "idr" &&
+      list.some(
+        (b) =>
+          b.valueUsd !== null &&
+          b.valueUsd !== undefined &&
+          (b.valueIdr === null || b.valueIdr === undefined),
+      );
+    if (!missingPrice && !missingRate) return null;
+    return (
+      <p className="muted small conversion-note">
+        {missingPrice &&
+          "Konversi “—” berarti harga pair/USDT testnet aset itu tidak tersedia. "}
+        {missingRate && "Kurs USD/IDR sedang tidak tersedia untuk konversi Rp."}
+      </p>
+    );
+  };
+  const renderAssetRow = (b: (typeof balances)[number]) => {
+    const lockedReason = lockedReasons[b.asset];
+    return (
+    <li key={b.asset}>
+      <label className={`asset-picker-row${lockedReason ? " asset-picker-row-locked" : ""}`}>
+        {lockedReason ? (
+          <button
+            type="button"
+            className="asset-picker-locked-check"
+            aria-label={`${b.asset} tidak bisa disembunyikan: ${lockedReason}`}
+            title={`${b.asset} tidak bisa disembunyikan`}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setLockedToast(
+                `${b.asset}: ${lockedReason}, tidak bisa disembunyikan.`,
+              );
+            }}
+          >
+            <CheckIcon />
+          </button>
+        ) : (
+          <input
+            type="checkbox"
+            checked={checkedAssets.includes(b.asset)}
+            onChange={() => toggleAsset(b.asset)}
+          />
+        )}
+        <span className="asset-picker-info">
+          <span className="balance-asset">{b.asset}</span>
+          <span className={`small asset-picker-amount ${balanceToneClass(b.total)}`}>{assetAmount(b.total)}</span>
+        </span>
+        <span className={`asset-picker-converted ${convertedText(b) === "—" ? "muted" : balanceToneClass(b.total)}`}>
+          {convertedText(b)}
+        </span>
+      </label>
+    </li>
+    );
+  };
   function toggleAsset(asset: string) {
+    if (lockedSet.has(asset)) return;
     setSelectedAssets(
       checkedAssets.includes(asset)
         ? checkedAssets.filter((a) => a !== asset)
         : [...checkedAssets, asset],
     );
   }
+  // Pilih/batal semua per kategori: hanya aset kategori itu yang
+  // berubah, pilihan kategori lain tetap.
+  function selectCategory(assets: string[]) {
+    setSelectedAssets([...new Set([...checkedAssets, ...assets])]);
+  }
+  function clearCategory(assets: string[]) {
+    // Batal semua kategori tidak menyembunyikan aset terkunci.
+    setSelectedAssets(clearCategorySelection(checkedAssets, assets, lockedAssets));
+  }
+  const renderCategoryHead = (title: string, categoryBalances: typeof balances) => (
+    <div className="asset-picker-category-head">
+      <h3 className="asset-picker-category">{title}</h3>
+      <div className="asset-picker-category-actions">
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => selectCategory(categoryBalances.map((b) => b.asset))}
+        >
+          Pilih semua
+        </button>
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => clearCategory(categoryBalances.map((b) => b.asset))}
+        >
+          Batal semua
+        </button>
+      </div>
+    </div>
+  );
   const summary =
     loading && !data
       ? "Memuat…"
@@ -101,6 +231,9 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
 
   return (
     <div className="hero-testnet" aria-label="Saldo Testnet">
+      <div className="toast-stack">
+        <Toast message={lockedToast} tone="ok" onDismiss={() => setLockedToast(null)} />
+      </div>
       <div className="section-head">
         <h2 className="hero-testnet-title">
           Saldo Testnet{" "}
@@ -170,29 +303,6 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
                 onChange={(e) => setAssetSearch(e.target.value)}
               />
             </label>
-            <div className="asset-modal-actions">
-              <button
-                type="button"
-                className="link-button"
-                onClick={() => setSelectedAssets(balances.map((b) => b.asset))}
-              >
-                Tampilkan semua
-              </button>
-              <button
-                type="button"
-                className="link-button"
-                onClick={() => setSelectedAssets([])}
-              >
-                Sembunyikan semua
-              </button>
-              <button
-                type="button"
-                className="link-button"
-                onClick={() => setSelectedAssets(null)}
-              >
-                Default
-              </button>
-            </div>
             {balances.length === 0 ? (
               <p className="muted small">
                 Belum ada aset testnet yang bisa dipilih.
@@ -201,25 +311,33 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
               <p className="muted small">Tidak ada aset yang cocok dengan pencarian.</p>
             ) : (
               <>
+              {renderConversionToggle()}
               <div className="asset-picker-head muted small" aria-hidden="true">
                 <span>Aset</span>
-                <span>Saldo</span>
+                <span>Konversi {conversionCurrency === "idr" ? "Rp" : "$"}</span>
               </div>
-              <ul className="asset-picker-list">
-                {pickerBalances.map((b) => (
-                  <li key={b.asset}>
-                    <label className="asset-picker-row">
-                      <input
-                        type="checkbox"
-                        checked={checkedAssets.includes(b.asset)}
-                        onChange={() => toggleAsset(b.asset)}
-                      />
-                      <span className="balance-asset">{b.asset}</span>
-                      <span className={`small asset-picker-amount ${balanceToneClass(b.total)}`}>{assetAmount(b.total)}</span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
+              <div className="asset-picker-scroll">
+                {popularBalances.length > 0 && (
+                  <>
+                    {renderCategoryHead("Populer", popularBalances)}
+                    <ul className="asset-picker-list">
+                      {popularBalances.map(renderAssetRow)}
+                    </ul>
+                  </>
+                )}
+                {popularBalances.length > 0 && otherBalances.length > 0 && (
+                  <div className="asset-picker-divider" role="separator" />
+                )}
+                {otherBalances.length > 0 && (
+                  <>
+                    {renderCategoryHead("Lainnya", otherBalances)}
+                    <ul className="asset-picker-list">
+                      {otherBalances.map(renderAssetRow)}
+                    </ul>
+                  </>
+                )}
+              </div>
+              {conversionUnavailableNote(pickerBalances)}
               </>
             )}
             <button
@@ -271,18 +389,31 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
               untuk memilih aset.
             </p>
           ) : (
+            <>
+            {renderConversionToggle()}
+            <div className="balance-head muted small" aria-hidden="true">
+              <span>Aset</span>
+              <span>Konversi {conversionCurrency === "idr" ? "Rp" : "$"}</span>
+            </div>
             <ul className="balance-grid">
               {shownBalances.map((b) => (
                 <li key={b.asset} className="balance-row">
-                  <span className="balance-asset">{b.asset}</span>
-                  <span className={`balance-amount ${balanceToneClass(b.total)}`}>{assetAmount(b.total)}</span>
-                  <span className="muted small balance-detail">
-                    Bebas <span className={balanceToneClass(b.free)}>{assetAmount(b.free)}</span>
-                    {" · "}Terkunci <span className={balanceToneClass(b.locked)}>{assetAmount(b.locked)}</span>
+                  <span className="balance-asset-info">
+                    <span className="balance-asset">{b.asset}</span>
+                    <span className={`balance-amount ${balanceToneClass(b.total)}`}>{assetAmount(b.total)}</span>
+                    <span className="muted small balance-detail">
+                      Bebas <span className={balanceToneClass(b.free)}>{assetAmount(b.free)}</span>
+                      {" · "}Terkunci <span className={balanceToneClass(b.locked)}>{assetAmount(b.locked)}</span>
+                    </span>
+                  </span>
+                  <span className={`balance-converted ${convertedText(b) === "—" ? "muted" : balanceToneClass(b.total)}`}>
+                    {convertedText(b)}
                   </span>
                 </li>
               ))}
             </ul>
+            {conversionUnavailableNote(shownBalances)}
+            </>
           )}
           {visibleBalances.length > 8 && (
             <button type="button" className="link-button" onClick={() => setShowAll(!showAll)}>
@@ -423,20 +554,14 @@ export default function Dashboard({
             </div>
             <label className="field">
               <span>Nominal lain (Rp)</span>
-              <input
-                type="number"
-                inputMode="numeric"
-                min={1}
-                value={amount}
-                onChange={(e) => setAmount(Number(e.target.value))}
-              />
+              <MoneyInput value={amount} onChange={setAmount} placeholder="250.000" />
             </label>
             <button type="button" className="btn btn-primary btn-block" disabled={topping} onClick={topup}>
               {topping ? "Memproses…" : `Top up ${rp(amount || 0)}`}
             </button>
           </div>
         )}
-        {isLive ? <LiveBalanceLocked /> : <TestnetBalanceSection open={testnetOpen} accountKey={displayName} />}
+        {isLive ? <LiveBalanceLocked /> : <TestnetBalanceSection open={testnetOpen} accountKey={displayName} bots={data.bots} />}
       </section>
 
       <div className="toast-stack">

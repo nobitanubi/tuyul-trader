@@ -4,14 +4,18 @@ import type { Bot, BotsData, Risk, Strategy, StrategyRecommendationData } from "
 import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
+import { MoneyInput } from "../components/MoneyInput";
 import { CloseIcon, PlusIcon, TargetIcon } from "../components/icons";
+import { pairsFromAssetConfig, readSelectedAssets } from "../asset-config";
 
-const PAIRS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"];
 
 export default function Bots({
+  accountKey,
   focusBotId = null,
   onFocusConsumed,
 }: {
+  /** Akun aktif: kunci konfigurasi aset beranda (modal Pilih Aset). */
+  accountKey: string;
   /** Bot yang ditunjuk dari kartu beranda: scroll + sorot sesaat. */
   focusBotId?: string | number | null;
   onFocusConsumed?: () => void;
@@ -85,7 +89,14 @@ export default function Bots({
   }, [hasData]);
 
   // Form buat bot baru berupa modal, dibuka tombol atas maupun FAB.
-  const openCreateForm = () => setShowForm(true);
+  // Konfigurasi aset beranda dibaca ulang tiap modal dibuka, jadi
+  // perubahan pilihan aset di beranda langsung berlaku di sini.
+  const openCreateForm = () => {
+    const nextPairs = pairsFromAssetConfig(readSelectedAssets(accountKey));
+    setPairs(nextPairs);
+    setPair((current) => (nextPairs.includes(current) ? current : nextPairs[0]));
+    setShowForm(true);
+  };
 
   useEffect(() => {
     if (focusBotId === null) {
@@ -121,8 +132,13 @@ export default function Bots({
     return () => window.clearTimeout(timer);
   }, [highlightBotId]);
 
-  // form buat bot
-  const [pair, setPair] = useState(PAIRS[0]);
+  // form buat bot: daftar ticker/pair diambil dari konfigurasi aset
+  // beranda (aset pilihan modal Pilih Aset, tersimpan per akun);
+  // belum ada pilihan -> default aset populer.
+  const [pairs, setPairs] = useState<string[]>(() =>
+    pairsFromAssetConfig(readSelectedAssets(accountKey)),
+  );
+  const [pair, setPair] = useState(pairs[0]);
   const [strategy, setStrategy] = useState<Strategy>("scalping");
   const [capital, setCapital] = useState(1_000_000);
   const [risk, setRisk] = useState<Risk>("sedang");
@@ -406,10 +422,11 @@ export default function Bots({
           <label className="field">
             <span>Pair</span>
             <select value={pair} onChange={(e) => setPair(e.target.value)}>
-              {PAIRS.map((p) => (
+              {pairs.map((p) => (
                 <option key={p} value={p}>{p}</option>
               ))}
             </select>
+            <span className="muted small">Dari aset pilihan beranda</span>
           </label>
           <label className="field">
             <span>Strategi</span>
@@ -421,13 +438,7 @@ export default function Bots({
           </label>
           <label className="field">
             <span>Modal (Rp)</span>
-            <input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              value={capital}
-              onChange={(e) => setCapital(Number(e.target.value))}
-            />
+            <MoneyInput value={capital} onChange={setCapital} placeholder="1.000.000" />
           </label>
           <label className="field">
             <span>Risiko</span>
@@ -498,13 +509,7 @@ export default function Bots({
                   >
                     <label className="field">
                       <span>Modal (Rp)</span>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min={1}
-                        value={editCapital}
-                        onChange={(e) => setEditCapital(Number(e.target.value))}
-                      />
+                      <MoneyInput value={editCapital} onChange={setEditCapital} placeholder="1.000.000" />
                     </label>
                     <label className="field">
                       <span>Strategi</span>

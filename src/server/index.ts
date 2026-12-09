@@ -19,6 +19,8 @@ import {
   validateCredentialValue,
 } from '../shared/credentials.js';
 import {
+  enrichBalancesWithConversion,
+  getAllTestnetPrices,
   getKlines,
   getPrice,
   getTestnetAccountBalances,
@@ -1756,11 +1758,22 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       });
     }
     const result = await getTestnetAccountBalances(resolved.credentials);
+    // Konversi saldo aset ke $/Rp: harga ASET/USDT testnet (satu
+    // panggilan semua pair, cache 15 dtk) x kurs USD/IDR yang sudah
+    // ada. Harga/kurs gagal = nilai null (tampil "—"), tanpa karangan.
+    let balances = enrichBalancesWithConversion(result.balances, new Map(), null);
+    let usdIdrRate: number | null = null;
+    if (result.ok && result.balances.length > 0) {
+      const [prices, fx] = await Promise.all([getAllTestnetPrices(), getUsdIdrRate()]);
+      usdIdrRate = fx?.rate ?? null;
+      balances = enrichBalancesWithConversion(result.balances, prices, usdIdrRate);
+    }
     return sendJson(res, 200, {
       configured: true,
       ok: result.ok,
       source: resolved.source,
-      balances: result.balances,
+      balances,
+      usdIdrRate,
       message: result.message,
       ts: nowIso(),
     });
@@ -1865,13 +1878,17 @@ export async function handleRequest(
               for await (const chunk of req) chunks.push(chunk as Buffer);
               return Buffer.concat(chunks);
             })();
-      const isAuthPath = pathname.startsWith('/api/auth/');
       const isTickPath =
         pathname === '/api/engine/tick' || pathname === '/api/cron/tick';
-      // Ulang hanya endpoint auth (aman diulang: sesi/akun belum
-      // tersimpan saat konflik). Tick tidak diulang & tidak menimpa:
-      // siklus berikutnya 2 detik lagi.
-      const maxAttempts = isAuthPath ? 6 : 1;
+      // Ulang auth DAN semua mutasi pengguna (pause/resume/stop/atur/
+      // hapus/buat bot, top up, settings, kill switch, kredensial):
+      // saat simpan konflik, snapshot hasil handler dibuang dan handler
+      // dijalankan ulang dari snapshot terbaru, jadi mutasi hanya
+      // tersimpan sekali dan user tidak melihat error "data berubah
+      // bersamaan" hanya karena tick engine menyimpan duluan.
+      // Tick tidak diulang & tidak menimpa: siklus berikutnya 2 detik
+      // lagi, dan mengulang tick bisa menggandakan order eksternal.
+      const maxAttempts = isTickPath ? 1 : 8;
 
       for (let attempt = 1; ; attempt++) {
         const { data: snapshot, version } = await loadSnapshotVersioned(cfg);

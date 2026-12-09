@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot } from "../types";
-import { balanceToneClass, pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
+import { balanceToneClass, balanceVsCapitalToneClass, pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { CheckIcon, CloseIcon, PauseIcon, PlayIcon, RobotIcon, ShieldIcon, SlidersIcon, StopIcon, SwapIcon, TargetIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
 import { useTradeMode } from "./trade-mode";
 
@@ -609,7 +609,7 @@ export function BotCard({
       {simple ? (
         <p className="bot-simple-pnl">
           <span className="kv-label">P&amp;L{stale ? " (basi)" : ""}</span>
-          <span className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
+          <span className={balanceToneClass(bot.pnlIdr)}>
             {rpSigned(bot.pnlIdr)} ({pct(bot.pnlPct)})
           </span>
         </p>
@@ -617,14 +617,14 @@ export function BotCard({
         <dl className="kv-grid kv-grid-4">
           <div className="kv">
             <dt>Saldo Realtime{stale ? " (basi)" : ""}</dt>
-            <dd className={balanceToneClass(bot.balanceRealtimeIdr ?? bot.capitalIdr + bot.pnlIdr)}>
+            <dd className={balanceVsCapitalToneClass(bot.balanceRealtimeIdr ?? bot.capitalIdr + bot.pnlIdr, bot.capitalIdr)}>
               {rp(bot.balanceRealtimeIdr ?? bot.capitalIdr + bot.pnlIdr)}
               <span className="kv-sub kv-sub-muted">Modal {rp(bot.capitalIdr)}</span>
             </dd>
           </div>
           <div className="kv">
             <dt>P&amp;L{stale ? " (basi)" : ""}</dt>
-            <dd className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
+            <dd className={balanceToneClass(bot.pnlIdr)}>
               {rpSigned(bot.pnlIdr)}
               <span className="kv-sub">{pct(bot.pnlPct)}</span>
             </dd>
