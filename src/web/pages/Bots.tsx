@@ -245,7 +245,7 @@ export default function Bots({
             void create();
           }}
         >
-          <h2>Buat bot baru</h2>
+          <h2 className="card-title">Buat bot baru</h2>
           <label className="field">
             <span>Pair</span>
             <select value={pair} onChange={(e) => setPair(e.target.value)}>

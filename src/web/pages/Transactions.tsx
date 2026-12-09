@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { TransactionsData, TxFilter } from "../types";
 import { num, relativeDateTime, rp, rpSigned } from "../format";
-import { ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
+import { ErrorBox, Loading, RobotIcon, useLivePolling, useLoad } from "../components/ui";
 
 const FILTERS: { key: TxFilter; label: string }[] = [
   { key: "all", label: "Semua" },
@@ -134,14 +134,19 @@ export default function Transactions() {
               {items.map((tx) => (
                 <li key={tx.id} className="tx-card">
                   <span
-                    className={`tx-side ${
-                      tx.side === "BUY" ? "side-buy" : "side-sell"
+                    className={`activity-icon ${
+                      tx.side !== "BUY" && tx.amountIdr >= 0
+                        ? "icon-green"
+                        : "icon-red"
                     }`}
+                    aria-hidden
                   >
-                    {sideLabel[tx.side] ?? tx.side}
+                    <RobotIcon />
                   </span>
                   <div className="tx-info">
-                    <strong className="tx-pair">{tx.pair}</strong>
+                    <strong className="tx-pair">
+                      {sideLabel[tx.side] ?? tx.side} {tx.pair}
+                    </strong>
                     <p className="muted small">
                       {relativeDateTime(tx.createdAt)} • {rp(tx.priceIdr)}/
                       {tx.pair.split("/")[1] ?? "USDT"}
@@ -149,11 +154,7 @@ export default function Transactions() {
                   </div>
                   <strong
                     className={`tx-amount ${
-                      tx.side === "BUY"
-                        ? ""
-                        : tx.amountIdr >= 0
-                          ? "pos"
-                          : "neg"
+                      tx.side !== "BUY" && tx.amountIdr >= 0 ? "pos" : "neg"
                     }`}
                   >
                     {tx.side === "BUY"

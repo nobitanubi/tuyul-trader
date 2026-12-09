@@ -1,11 +1,16 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { DashboardData, Health, TestnetBalance } from "../types";
+import type { DashboardData, TestnetBalance } from "../types";
 import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
 import { BotCard, ErrorBox, LineChart, Loading, RobotIcon, useLivePolling, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
 
 const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
+
+/** Warna angka saldo aset: hijau bila plus, merah bila minus, netral bila nol. */
+function balanceToneClass(total: number): string {
+  return total > 0 ? "pos" : total < 0 ? "neg" : "balance-zero";
+}
 
 /**
  * Saldo akun Binance Testnet asli (signed GET account), terpisah dari
@@ -206,6 +211,11 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
             ) : pickerBalances.length === 0 ? (
               <p className="muted small">Tidak ada aset yang cocok dengan pencarian.</p>
             ) : (
+              <>
+              <div className="asset-picker-head muted small" aria-hidden="true">
+                <span>Aset</span>
+                <span>Saldo</span>
+              </div>
               <ul className="asset-picker-list">
                 {pickerBalances.map((b) => (
                   <li key={b.asset}>
@@ -216,11 +226,12 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
                         onChange={() => toggleAsset(b.asset)}
                       />
                       <span className="balance-asset">{b.asset}</span>
-                      <span className="muted small">{assetAmount(b.total)}</span>
+                      <span className={`small asset-picker-amount ${balanceToneClass(b.total)}`}>{assetAmount(b.total)}</span>
                     </label>
                   </li>
                 ))}
               </ul>
+              </>
             )}
             <button
               type="button"
@@ -275,7 +286,7 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
               {shownBalances.map((b) => (
                 <li key={b.asset} className="balance-row">
                   <span className="balance-asset">{b.asset}</span>
-                  <span className="balance-amount">{assetAmount(b.total)}</span>
+                  <span className={`balance-amount ${balanceToneClass(b.total)}`}>{assetAmount(b.total)}</span>
                   <span className="muted small balance-detail">
                     Bebas {assetAmount(b.free)} · Terkunci {assetAmount(b.locked)}
                   </span>
@@ -306,11 +317,9 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
 
 export default function Dashboard({
   goBots,
-  health,
 }: {
   /** Tanpa argumen: halaman Bot biasa. Dengan id: sorot bot itu. */
   goBots: (botId?: string | number) => void;
-  health: Health | null;
 }) {
   const { data, setData, error, loading, reload } = useLoad<DashboardData>(() =>
     api.get("/api/dashboard"),
@@ -368,17 +377,6 @@ export default function Dashboard({
 
   return (
     <div className="page">
-      <div className="page-head">
-        <h1 className="app-title">Tuyul Trader</h1>
-        <span className={`online-pill ${health?.killSwitch ? "pill-danger" : ""}`}>
-          <span className="online-dot" aria-hidden />
-          {health?.killSwitch
-            ? "Stop Darurat"
-            : health?.mode === "testnet"
-              ? "Testnet"
-              : "Aktif Online"}
-        </span>
-      </div>
       <p className="greeting">Halo {displayName}</p>
 
       <section className="hero card">
@@ -440,29 +438,33 @@ export default function Dashboard({
       {notice && <p className="notice ok" role="status">{notice}</p>}
       {actionError && <p className="notice err" role="alert">{actionError}</p>}
 
-      <section className="card" aria-label="Ringkasan performa">
-        <dl className="kv-grid kv-grid-3">
-          <div className="kv">
-            <dt>Total Profit</dt>
-            <dd className={data.totalProfitIdr >= 0 ? "pos" : "neg"}>
-              {rpSigned(data.totalProfitIdr)}
-            </dd>
-          </div>
-          <div className="kv">
-            <dt>Win Rate</dt>
-            <dd>{pctPlain(data.winRate, 0)}</dd>
-          </div>
-          <div className="kv">
-            <dt>Bot Aktif</dt>
-            <dd>{data.activeBots}</dd>
-          </div>
-        </dl>
+      <section className="kpi-grid" aria-label="Ringkasan performa">
+        <article className="card kpi-card">
+          <svg className="kpi-icon kpi-icon-profit" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <path d="M7 36 19 24l7 6L39 15" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M29 14h11v11" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <p className="kpi-label">Total Profit</p>
+          <p className={`kpi-value ${data.totalProfitIdr > 0 ? "pos" : data.totalProfitIdr < 0 ? "neg" : "balance-zero"}`}>
+            {rpSigned(data.totalProfitIdr)}
+          </p>
+        </article>
+        <article className="card kpi-card">
+          <span className="kpi-icon pie-icon" aria-hidden="true" />
+          <p className="kpi-label">Win Rate</p>
+          <p className="kpi-value">{pctPlain(data.winRate, 0)}</p>
+        </article>
+        <article className="card kpi-card">
+          <RobotIcon className="kpi-icon stat-robot" />
+          <p className="kpi-label">Bot Aktif</p>
+          <p className="kpi-value">{data.activeBots} Bot</p>
+        </article>
       </section>
 
       <section>
         <h2 className="section-title">Performa 7 Hari</h2>
         <div className="card chart-card">
-          <LineChart series={data.performance} />
+          <LineChart series={data.performance} height={108} />
         </div>
       </section>
 
@@ -494,11 +496,18 @@ export default function Dashboard({
           {data.activity.length === 0 ? (
             <p className="muted">Belum ada aktivitas.</p>
           ) : (
-            <ul className="balance-grid">
+            <ul className="activity-list">
               {data.activity.map((a) => (
-                <li key={a.id}>
-                  <span className={`activity-icon ${a.amountIdr !== null && a.amountIdr >= 0 ? "icon-green" : "icon-purple"}`} aria-hidden>
-                    {a.amountIdr !== null && a.amountIdr >= 0 ? "+" : <RobotIcon />}
+                <li key={a.id} className="activity-row">
+                  <span
+                    className={`activity-icon ${
+                      a.amountIdr !== null && a.amountIdr >= 0
+                        ? "icon-green"
+                        : "icon-red"
+                    }`}
+                    aria-hidden
+                  >
+                    <RobotIcon />
                   </span>
                   <div className="activity-info">
                     <strong>{a.text}</strong>
@@ -507,7 +516,9 @@ export default function Dashboard({
                     </p>
                   </div>
                   {a.amountIdr !== null && (
-                    <strong className={a.amountIdr >= 0 ? "pos" : "neg"}>
+                    <strong
+                      className={`activity-amount ${a.amountIdr >= 0 ? "pos" : "neg"}`}
+                    >
                       {rpSigned(a.amountIdr)}
                     </strong>
                   )}
@@ -521,3 +532,4 @@ export default function Dashboard({
     </div>
   );
 }
+

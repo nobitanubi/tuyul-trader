@@ -290,7 +290,7 @@ export default function Profile({
           "⚿",
           "API Key",
           <>
-            <h2>API key Binance Testnet</h2>
+            <h2 className="card-title">API key Binance Testnet</h2>
             <p className="muted small">
               {credStatus?.configured
                 ? `Tersimpan (${credStatus.source === "settings" ? "dari pengaturan" : "dari env server"})${
@@ -371,7 +371,7 @@ export default function Profile({
           "Keamanan dan PIN",
           authRequired ? (
             <>
-              <h2>Ganti kata sandi</h2>
+              <h2 className="card-title">Ganti kata sandi</h2>
               <form
                 className="form"
                 autoComplete="off"

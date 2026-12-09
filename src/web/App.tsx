@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from "rea
 import { api, AUTH_EXPIRED_EVENT } from "./api";
 import type { AuthMe, Health } from "./types";
 import Login from "./pages/Login";
-import { RobotIcon } from "./components/ui";
+import { AppHeader, RobotIcon } from "./components/ui";
 import Dashboard from "./pages/Dashboard";
 import Transactions from "./pages/Transactions";
 import Bots from "./pages/Bots";
@@ -45,6 +45,7 @@ export default function App() {
   const [authState, setAuthState] = useState<AuthState>("checking");
   const [authRequired, setAuthRequired] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [username, setUsername] = useState<string>("akun");
   const tickedRef = useRef(false);
 
   // Picu satu siklus bot saat dashboard dibuka; server yang men-throttle,
@@ -70,6 +71,7 @@ export default function App() {
     try {
       const me = await api.get<AuthMe>("/api/auth/me");
       setAuthRequired(me.authRequired);
+      if (me.username) setUsername(me.username);
       if (!me.authRequired || me.authenticated) enterApp();
       else setAuthState("login");
     } catch (e) {
@@ -142,6 +144,7 @@ export default function App() {
 
   return (
     <div className="app">
+      <AppHeader accountName={username} />
       {health?.killSwitch && (
         <p className="kill-banner" role="alert">
           ⛔ Stop darurat aktif — semua bot berhenti trading. Matikan di halaman Profil.
@@ -155,7 +158,6 @@ export default function App() {
               setFocusBotId(botId ?? null);
               setTab("bot");
             }}
-            health={health}
           />
         )}
         {tab === "transaksi" && <Transactions />}

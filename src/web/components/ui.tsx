@@ -166,10 +166,10 @@ export function LineChart({
           <line key={`v-${i}`} x1={x(i)} x2={x(i)} y1={8} y2={h - 22} className="chart-grid" />
         ))}
         <polygon points={area} fill="url(#chartFill)" />
-        <polyline points={points} fill="none" stroke="url(#chartLine)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+        <polyline points={points} fill="none" stroke="url(#chartLine)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
         {series.map((s, i) => (
           <g key={`${s.label}-${i}`}>
-            <circle cx={x(i)} cy={y(s.valueIdr)} r={i === series.length - 1 ? 5 : 3} className={positive ? "chart-dot" : "chart-dot neg"} />
+            <circle cx={x(i)} cy={y(s.valueIdr)} r={i === series.length - 1 ? 3.2 : 2} className={positive ? "chart-dot" : "chart-dot neg"} />
             <text x={x(i)} y={h - 6} textAnchor="middle" className="chart-label">
               {s.label}
             </text>
@@ -197,6 +197,78 @@ export function RobotIcon({ className }: { className?: string }) {
       <circle cx="30" cy="26" r="1.5" fill="#2ee6a8" />
       <path d="M19 33c1.6 1.4 8.4 1.4 10 0" fill="none" stroke="#123524" strokeWidth="2.4" strokeLinecap="round" />
     </svg>
+  );
+}
+
+/**
+ * Header branding + switch Testnet/Live, sticky di semua halaman.
+ * Mode hanya status UI tersimpan per akun; eksekusi order uang asli
+ * tetap terkunci (tidak ada host/key live yang diaktifkan di sini).
+ */
+export function AppHeader({ accountName }: { accountName: string }) {
+  const [tradeMode, setTradeMode] = useState<"testnet" | "live">("testnet");
+  const [liveModalOpen, setLiveModalOpen] = useState(false);
+  const [liveAgree, setLiveAgree] = useState(false);
+  const [liveConfirmText, setLiveConfirmText] = useState("");
+  useEffect(() => {
+    try {
+      setTradeMode(window.localStorage.getItem(`tuyul:trade-mode:${accountName}`) === "live" ? "live" : "testnet");
+    } catch { setTradeMode("testnet"); }
+  }, [accountName]);
+  function applyTradeMode(mode: "testnet" | "live") {
+    setTradeMode(mode);
+    try { window.localStorage.setItem(`tuyul:trade-mode:${accountName}`, mode); } catch { /* abaikan */ }
+  }
+  return (
+    <header className="app-header">
+      <div className="page-head">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden><RobotIcon /></span>
+          <span className="app-title brand-text">Tuyul Trader</span>
+        </div>
+        <div className="mode-switch" role="group" aria-label="Mode trading">
+          <button type="button" className={`mode-btn ${tradeMode === "testnet" ? "mode-btn-on-testnet" : ""}`} aria-pressed={tradeMode === "testnet"} onClick={() => applyTradeMode("testnet")}>
+            <span className="online-dot" aria-hidden />Testnet
+          </button>
+          <button type="button" className={`mode-btn ${tradeMode === "live" ? "mode-btn-on-live" : ""}`} aria-pressed={tradeMode === "live"} onClick={() => { if (tradeMode !== "live") { setLiveAgree(false); setLiveConfirmText(""); setLiveModalOpen(true); } }}>
+            Live
+          </button>
+        </div>
+      </div>
+      {tradeMode === "live" && (
+        <p className="notice live-locked-note" role="status">
+          Mode Live dipilih, tetapi trading live masih terkunci sampai API key live diisi di Profil dan aktivasi final dilakukan. Order uang asli belum berjalan.
+        </p>
+      )}
+      {liveModalOpen && (
+        <div className="asset-modal-backdrop" role="presentation" onClick={() => setLiveModalOpen(false)}>
+          <div className="asset-modal live-modal" role="dialog" aria-modal="true" aria-labelledby="live-modal-title" onClick={(e) => e.stopPropagation()}>
+            <h2 id="live-modal-title" className="card-title">Peringatan Mode Live</h2>
+            <p>Mode Live memakai uang asli. Trading bisa rugi, termasuk kehilangan modal.</p>
+            <ul className="live-warning-list">
+              <li>Pastikan API key live hanya izin trade, tanpa withdrawal.</li>
+              <li>Periksa batas risiko tiap bot sebelum aktivasi.</li>
+              <li>Stop darurat per bot dan global tetap harus siap dipakai.</li>
+              <li>Trading live masih terkunci sampai key live diisi di Profil dan aktivasi final dilakukan.</li>
+            </ul>
+            <label className="live-agree">
+              <input type="checkbox" checked={liveAgree} onChange={(e) => setLiveAgree(e.target.checked)} />
+              <span>Saya paham risikonya dan bertanggung jawab atas keputusan trading saya.</span>
+            </label>
+            <label className="field">
+              <span>Ketik LIVE untuk konfirmasi</span>
+              <input type="text" autoComplete="off" value={liveConfirmText} onChange={(e) => setLiveConfirmText(e.target.value)} placeholder="LIVE" />
+            </label>
+            <div className="live-modal-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => setLiveModalOpen(false)}>Batal</button>
+              <button type="button" className="btn btn-danger" disabled={!liveAgree || liveConfirmText !== "LIVE"} onClick={() => { applyTradeMode("live"); setLiveModalOpen(false); }}>
+                Saya paham, pilih Live
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </header>
   );
 }
 
