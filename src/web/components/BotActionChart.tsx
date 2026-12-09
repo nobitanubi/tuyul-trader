@@ -33,7 +33,20 @@ const fmtClock = (iso: string) =>
  * bot ini (beli/jual/tahan/pause/stop) di titik waktunya. Harga
  * gagal diambil = status tidak tersedia, tanpa garis karangan.
  */
-export function BotActionChart({ botId, pair }: { botId: number | string; pair: string }) {
+export function BotActionChart({
+  botId,
+  pair,
+  mini = false,
+}: {
+  botId: number | string;
+  pair: string;
+  /**
+   * Varian mini khusus beranda: grafik lebih pendek, tanpa sumbu
+   * harga/waktu, legenda, dan detail aksi panjang. Polling live
+   * 4 detik dan penanda aksi tetap sama.
+   */
+  mini?: boolean;
+}) {
   const [data, setData] = useState<BotActionChartData | null>(null);
   const [livePoints, setLivePoints] = useState<LivePoint[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -111,11 +124,11 @@ export function BotActionChart({ botId, pair }: { botId: number | string; pair: 
   const up = (changePct ?? 0) >= 0;
 
   const w = 340;
-  const h = 118;
+  const h = mini ? 64 : 118;
   const padL = 6;
-  const padR = 46;
-  const padT = 10;
-  const padB = 18;
+  const padR = mini ? 8 : 46;
+  const padT = mini ? 8 : 10;
+  const padB = mini ? 8 : 18;
   const times = series.map((p) => new Date(p.ts).getTime());
   const prices = series.map((p) => p.price);
   const tMin = times.length ? Math.min(...times) : 0;
@@ -153,24 +166,24 @@ export function BotActionChart({ botId, pair }: { botId: number | string; pair: 
   const unavailable = data !== null && series.length === 0 && currentPrice === null;
 
   return (
-    <div className="bot-chart" ref={rootRef} aria-label={`Grafik pergerakan bot ${pair}`}>
+    <div className={`bot-chart ${mini ? "bot-chart-mini" : ""}`} ref={rootRef} aria-label={`Grafik pergerakan bot ${pair}`}>
       <div className="bot-chart-head">
         <div className="bot-chart-price">
-          <span className="kv-label">Harga {pair} · 1m</span>
+          {!mini && <span className="kv-label">Harga {pair} · 1m</span>}
           <span className="bot-chart-now">
             {currentPrice !== null ? `${fmtPrice(currentPrice)} USDT` : "Tidak tersedia"}
             {changePct !== null && (
               <span className={up ? "pos" : "neg"}>
                 {" "}{up ? "↗" : "↘"} {changePct >= 0 ? "+" : ""}
                 {changePct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%
-                <span className="muted"> /60 mnt</span>
+                {!mini && <span className="muted"> /60 mnt</span>}
               </span>
             )}
           </span>
         </div>
         <span className="monitor-live">
           <span className={`online-dot ${currentPrice === null ? "dot-off" : ""}`} aria-hidden />
-          {currentPrice === null ? "Offline" : "Live 4 dtk"}
+          {currentPrice === null ? "Offline" : mini ? "Live" : "Live 4 dtk"}
         </span>
       </div>
 
@@ -195,10 +208,12 @@ export function BotActionChart({ botId, pair }: { botId: number | string; pair: 
               <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0.03" />
             </linearGradient>
           </defs>
-          {[pMax, (pMax + pMin) / 2, pMin].map((v, i) => (
+          {(mini ? [(pMax + pMin) / 2] : [pMax, (pMax + pMin) / 2, pMin]).map((v, i) => (
             <g key={i}>
               <line x1={padL} x2={w - padR} y1={y(v)} y2={y(v)} className="chart-grid" />
-              <text x={w - padR + 5} y={y(v) + 3.5} className="chart-label">{fmtPrice(v)}</text>
+              {!mini && (
+                <text x={w - padR + 5} y={y(v) + 3.5} className="chart-label">{fmtPrice(v)}</text>
+              )}
             </g>
           ))}
           {series.length > 1 && <polygon points={area} fill={`url(#botFill-${botId})`} />}
@@ -230,35 +245,44 @@ export function BotActionChart({ botId, pair }: { botId: number | string; pair: 
               className={`chart-live-dot ${up ? "marker-buy" : "marker-sell"}`}
             />
           )}
-          <text x={padL} y={h - 4} className="chart-label">{fmtTime(series[0].ts)}</text>
-          <text x={w - padR} y={h - 4} textAnchor="end" className="chart-label">
-            {fmtTime(series[series.length - 1].ts)}
-          </text>
+          {!mini && (
+            <>
+              <text x={padL} y={h - 4} className="chart-label">{fmtTime(series[0].ts)}</text>
+              <text x={w - padR} y={h - 4} textAnchor="end" className="chart-label">
+                {fmtTime(series[series.length - 1].ts)}
+              </text>
+            </>
+          )}
         </svg>
       )}
 
-      <div className="bot-chart-foot">
-        <span className="chart-legend">
-          <span className="marker-buy">▲ Beli</span>
-          <span className="marker-sell">▼ Jual</span>
-          <span className="marker-hold">● Tahan</span>
-          <span className="marker-pause">❚❚ Pause</span>
-          <span className="marker-stop">■ Stop</span>
-        </span>
-        <span className="muted">
-          Binance Testnet{data ? ` · ${fmtClock(data.ts)}` : ""}
-        </span>
-      </div>
+      {!mini && (
+        <div className="bot-chart-foot">
+          <span className="chart-legend">
+            <span className="marker-buy">▲ Beli</span>
+            <span className="marker-sell">▼ Jual</span>
+            <span className="marker-hold">● Tahan</span>
+            <span className="marker-pause">❚❚ Pause</span>
+            <span className="marker-stop">■ Stop</span>
+          </span>
+          <span className="muted">
+            Binance Testnet{data ? ` · ${fmtClock(data.ts)}` : ""}
+          </span>
+        </div>
+      )}
       <p className="bot-last-action">
-        <span className="kv-label">Aksi terakhir</span>
+        {!mini && <span className="kv-label">Aksi terakhir</span>}
         {lastEvent ? (
           <span>
             {lastEvent.label}
             {lastEvent.price !== null ? ` · ${fmtPrice(lastEvent.price)} USDT` : ""}
-            <span className="muted"> · {relativeDateTime(lastEvent.createdAt)} · {lastEvent.detail}</span>
+            <span className="muted">
+              {" "}· {relativeDateTime(lastEvent.createdAt)}
+              {!mini && ` · ${lastEvent.detail}`}
+            </span>
           </span>
         ) : (
-          <span className="muted">Belum ada aksi tercatat untuk bot ini.</span>
+          <span className="muted">Belum ada aksi tercatat{mini ? "" : " untuk bot ini"}.</span>
         )}
       </p>
     </div>

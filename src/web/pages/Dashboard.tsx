@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
-import type { Bot, DashboardData, Health, TestnetBalance } from "../types";
+import type { DashboardData, Health, TestnetBalance } from "../types";
 import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
 import { BotCard, ErrorBox, LineChart, Loading, RobotIcon, useLivePolling, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
@@ -132,54 +132,25 @@ function TestnetBalanceSection() {
   );
 }
 
-export default function Dashboard({ goBots, health }: { goBots: () => void; health: Health | null }) {
+export default function Dashboard({
+  goBots,
+  health,
+}: {
+  /** Tanpa argumen: halaman Bot biasa. Dengan id: sorot bot itu. */
+  goBots: (botId?: string | number) => void;
+  health: Health | null;
+}) {
   const { data, setData, error, loading, reload } = useLoad<DashboardData>(() =>
     api.get("/api/dashboard"),
   );
   // Ekuitas, profit, P&L bot mengikuti pergerakan realtime.
   useLivePolling(reload, 5_000);
-  const [busyBot, setBusyBot] = useState<string | number | null>(null);
   const [showTopup, setShowTopup] = useState(false);
   const [amount, setAmount] = useState(250_000);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [topping, setTopping] = useState(false);
 
-  async function botAction(bot: Bot, action: "toggle" | "emergency-stop" | "reactivate") {
-    if (
-      action === "emergency-stop" &&
-      !window.confirm(
-        `Stop darurat bot ${bot.pair}? Bot langsung berhenti dan terkunci sampai kamu menekan "Aktifkan lagi". Posisi tidak dijual otomatis.`,
-      )
-    )
-      return;
-    setBusyBot(bot.id);
-    setActionError(null);
-    try {
-      const { bot: updated } = await api.post<{ bot: Bot }>(
-        `/api/bots/${bot.id}/${action}`,
-      );
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              bots: prev.bots.map((b) => (b.id === updated.id ? updated : b)),
-              activeBots: prev.bots
-                .map((b) => (b.id === updated.id ? updated : b))
-                .filter((b) => b.status === "aktif" && !b.emergencyStopped).length,
-            }
-          : prev,
-      );
-      if (action === "emergency-stop")
-        setNotice(`Bot ${updated.pair} kena stop darurat dan terkunci.`);
-      if (action === "reactivate") setNotice(`Bot ${updated.pair} diaktifkan lagi.`);
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Gagal mengubah status bot.");
-    } finally {
-      setBusyBot(null);
-    }
-  }
-  const toggleBot = (bot: Bot) => void botAction(bot, "toggle");
 
   async function topup() {
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -218,7 +189,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
   if (error && !data) return <ErrorBox message={error} onRetry={reload} />;
   if (!data) return null;
 
-  const activeBots = data.bots; // semua bot: jeda/stop darurat tetap bisa dilanjut/diaktifkan dari kartu ini
+  const activeBots = data.bots; // semua bot tampil; klik kartu menuju bot itu di halaman Bot
   const displayName = data.user.username ?? data.user.name;
 
   return (
@@ -314,7 +285,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
       <section>
         <div className="section-head">
           <h2 className="section-title">Bot Saya</h2>
-          <button type="button" className="link-btn" onClick={goBots}>
+          <button type="button" className="link-btn" onClick={() => goBots()}>
             Lihat semua
           </button>
         </div>
@@ -325,8 +296,8 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
         ) : (
           <div className="stack">
             {activeBots.map((bot) => (
-              <BotCard key={bot.id} bot={bot} busy={busyBot === bot.id} onOpenPanel={goBots} onToggle={toggleBot} onEmergencyStop={(b) => void botAction(b, "emergency-stop")} onReactivate={(b) => void botAction(b, "reactivate")}>
-                <BotActionChart botId={bot.id} pair={bot.pair} />
+              <BotCard key={bot.id} bot={bot} simple onSelect={(b) => goBots(b.id)}>
+                <BotActionChart botId={bot.id} pair={bot.pair} mini />
               </BotCard>
             ))}
           </div>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy } from "../types";
 import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
@@ -7,7 +7,14 @@ import { BotActionChart } from "../components/BotActionChart";
 
 const PAIRS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"];
 
-export default function Bots() {
+export default function Bots({
+  focusBotId = null,
+  onFocusConsumed,
+}: {
+  /** Bot yang ditunjuk dari kartu beranda: scroll + sorot sesaat. */
+  focusBotId?: string | number | null;
+  onFocusConsumed?: () => void;
+}) {
   const { data, setData, error, loading, reload } = useLoad<BotsData>(() =>
     api.get("/api/bots"),
   );
@@ -19,6 +26,35 @@ export default function Bots() {
   const [showForm, setShowForm] = useState(false);
   // Satu blok gabungan pengaturan + detail per bot.
   const [openPanel, setOpenPanel] = useState<string | number | null>(null);
+  // Sorotan sesaat untuk bot yang ditunjuk dari beranda.
+  const [highlightBotId, setHighlightBotId] = useState<string | number | null>(null);
+  const focusHandledRef = useRef<string | number | null>(null);
+
+  useEffect(() => {
+    if (focusBotId === null) {
+      focusHandledRef.current = null;
+      return;
+    }
+    // Sekali saja per penunjukan: polling 5 detik tidak boleh
+    // menarik scroll/highlight berulang.
+    if (focusHandledRef.current === focusBotId || !data) return;
+    focusHandledRef.current = focusBotId;
+    if (data.bots.some((b) => b.id === focusBotId)) {
+      setHighlightBotId(focusBotId);
+      requestAnimationFrame(() =>
+        document
+          .getElementById(`bot-card-${focusBotId}`)
+          ?.scrollIntoView({ behavior: "smooth", block: "center" }),
+      );
+    }
+    onFocusConsumed?.();
+  }, [focusBotId, data, onFocusConsumed]);
+
+  useEffect(() => {
+    if (highlightBotId === null) return;
+    const timer = window.setTimeout(() => setHighlightBotId(null), 2_600);
+    return () => window.clearTimeout(timer);
+  }, [highlightBotId]);
 
   // form buat bot
   const [pair, setPair] = useState(PAIRS[0]);
@@ -258,6 +294,7 @@ export default function Bots() {
             <BotCard
               key={bot.id}
               bot={bot}
+              highlighted={highlightBotId === bot.id}
               busy={busy === bot.id}
               panelOpen={openPanel === bot.id}
               onOpenPanel={(b) => {

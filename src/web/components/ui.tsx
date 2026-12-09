@@ -208,20 +208,34 @@ export function BotCard({
   onOpenPanel,
   panelOpen = false,
   busy,
+  simple = false,
+  onSelect,
+  highlighted = false,
   children,
   panel,
 }: {
   bot: Bot;
-  /** Pause/Lanjut (toggle lama disatukan ke tombol ini). */
-  onToggle: (bot: Bot) => void;
-  onEmergencyStop: (bot: Bot) => void;
-  onReactivate: (bot: Bot) => void;
+  /** Pause/Lanjut; hanya kartu lengkap halaman Bot. */
+  onToggle?: (bot: Bot) => void;
+  onEmergencyStop?: (bot: Bot) => void;
+  onReactivate?: (bot: Bot) => void;
+  /**
+   * Klik seluruh kartu simpel beranda: menuju halaman Bot dan
+   * menyorot bot ini. Kartu beranda tanpa tombol aksi sama sekali.
+   */
+  onSelect?: (bot: Bot) => void;
+  /** Penanda visual sesaat saat ditunjuk dari beranda. */
+  highlighted?: boolean;
   /** Membuka satu blok gabungan pengaturan + detail bot. */
   onOpenPanel?: (bot: Bot) => void;
   panelOpen?: boolean;
   busy?: boolean;
-  /** @deprecated varian lama; layout kartu kini satu untuk semua halaman. */
-  compact?: boolean;
+  /**
+   * Varian simpel khusus beranda: pair + status + P&L saja,
+   * tanpa badge strategi dan grid Modal/Win Rate/Risiko.
+   * Kartu lengkap tetap dipakai di halaman Bot.
+   */
+  simple?: boolean;
   /** Grafik pergerakan realtime bot ini. */
   children?: React.ReactNode;
   /** Satu blok Atur & Detail, tampil di bawah tombol aksi. */
@@ -232,42 +246,72 @@ export function BotCard({
   const strategy = strategyLabel[bot.strategy] ?? bot.strategy;
   const statusText = stopped ? "Stop Darurat" : active ? "Aktif" : "Jeda";
   const stale = bot.pnlRealtime === false;
-  // Urutan baca kartu: identitas -> status -> angka kunci ->
-  // grafik pergerakan -> aksi terakhir -> tepat 3 tombol sejajar.
+  // Urutan baca kartu lengkap: identitas -> status -> angka kunci ->
+  // grafik -> aksi terakhir -> tepat 3 tombol sejajar.
+  // Varian simpel (beranda): P&L saja, tanpa tombol aksi; seluruh
+  // kartu diklik untuk menuju bot ini di halaman Bot.
+  const clickable = simple && Boolean(onSelect);
   return (
-    <article className={`bot-card ${active ? "active" : ""} ${stopped ? "emergency-stopped" : ""}`}>
+    <article
+      id={`bot-card-${bot.id}`}
+      className={`bot-card ${simple ? "bot-card-simple" : ""} ${clickable ? "bot-card-clickable" : ""} ${highlighted ? "bot-card-highlight" : ""} ${active ? "active" : ""} ${stopped ? "emergency-stopped" : ""}`}
+      role={clickable ? "button" : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      aria-label={clickable ? `Lihat bot ${bot.pair} di halaman Bot` : undefined}
+      onClick={clickable ? () => onSelect?.(bot) : undefined}
+      onKeyDown={
+        clickable
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onSelect?.(bot);
+              }
+            }
+          : undefined
+      }
+    >
       <div className="bot-head">
         <div className="bot-title">
           <span className="bot-pair">{bot.pair}</span>
-          <span className="badge badge-strategy">{strategy}</span>
+          {!simple && <span className="badge badge-strategy">{strategy}</span>}
         </div>
         <span className={`status-pill ${stopped ? "status-stop" : active ? "status-on" : "status-pause"}`}>
           <span className="status-dot" aria-hidden />
           {statusText}
         </span>
       </div>
-      <dl className="kv-grid kv-grid-4">
-        <div className="kv">
-          <dt>Modal</dt>
-          <dd>{rp(bot.capitalIdr)}</dd>
-        </div>
-        <div className="kv">
-          <dt>P&amp;L{stale ? " (basi)" : ""}</dt>
-          <dd className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
-            {rpSigned(bot.pnlIdr)}
-            <span className="kv-sub">{pct(bot.pnlPct)}</span>
-          </dd>
-        </div>
-        <div className="kv">
-          <dt>Win Rate</dt>
-          <dd>{bot.winRate.toLocaleString("id-ID")}%</dd>
-        </div>
-        <div className="kv">
-          <dt>Risiko</dt>
-          <dd className={`risk-${bot.risk}`}>{riskLabel[bot.risk] ?? bot.risk}</dd>
-        </div>
-      </dl>
+      {simple ? (
+        <p className="bot-simple-pnl">
+          <span className="kv-label">P&amp;L{stale ? " (basi)" : ""}</span>
+          <span className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
+            {rpSigned(bot.pnlIdr)} ({pct(bot.pnlPct)})
+          </span>
+        </p>
+      ) : (
+        <dl className="kv-grid kv-grid-4">
+          <div className="kv">
+            <dt>Modal</dt>
+            <dd>{rp(bot.capitalIdr)}</dd>
+          </div>
+          <div className="kv">
+            <dt>P&amp;L{stale ? " (basi)" : ""}</dt>
+            <dd className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
+              {rpSigned(bot.pnlIdr)}
+              <span className="kv-sub">{pct(bot.pnlPct)}</span>
+            </dd>
+          </div>
+          <div className="kv">
+            <dt>Win Rate</dt>
+            <dd>{bot.winRate.toLocaleString("id-ID")}%</dd>
+          </div>
+          <div className="kv">
+            <dt>Risiko</dt>
+            <dd className={`risk-${bot.risk}`}>{riskLabel[bot.risk] ?? bot.risk}</dd>
+          </div>
+        </dl>
+      )}
       {children}
+      {!simple && (
       <div className="bot-card-actions">
         <button
           type="button"
@@ -283,7 +327,7 @@ export function BotCard({
             type="button"
             className="btn btn-primary btn-bot-action"
             disabled={busy}
-            onClick={() => onReactivate(bot)}
+            onClick={() => onReactivate?.(bot)}
           >
             Aktifkan lagi
           </button>
@@ -292,7 +336,7 @@ export function BotCard({
             type="button"
             className="btn btn-outline btn-bot-action"
             disabled={busy}
-            onClick={() => onToggle(bot)}
+            onClick={() => onToggle?.(bot)}
           >
             {active ? "Pause" : "Lanjut"}
           </button>
@@ -301,11 +345,12 @@ export function BotCard({
           type="button"
           className="btn btn-danger btn-bot-action"
           disabled={busy || stopped}
-          onClick={() => onEmergencyStop(bot)}
+          onClick={() => onEmergencyStop?.(bot)}
         >
           Stop Darurat
         </button>
       </div>
+      )}
       {panel}
     </article>
   );

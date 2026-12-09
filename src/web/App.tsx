@@ -39,6 +39,8 @@ type AuthState = "checking" | "login" | "in" | "error";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("dashboard");
+  // Bot yang ditunjuk dari kartu beranda untuk disorot di halaman Bot.
+  const [focusBotId, setFocusBotId] = useState<string | number | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
   const [authState, setAuthState] = useState<AuthState>("checking");
   const [authRequired, setAuthRequired] = useState(true);
@@ -147,9 +149,19 @@ export default function App() {
       )}
 
       <main className="main">
-        {tab === "dashboard" && <Dashboard goBots={() => setTab("bot")} health={health} />}
+        {tab === "dashboard" && (
+          <Dashboard
+            goBots={(botId) => {
+              setFocusBotId(botId ?? null);
+              setTab("bot");
+            }}
+            health={health}
+          />
+        )}
         {tab === "transaksi" && <Transactions />}
-        {tab === "bot" && <Bots />}
+        {tab === "bot" && (
+          <Bots focusBotId={focusBotId} onFocusConsumed={() => setFocusBotId(null)} />
+        )}
         {tab === "analitik" && <Analytics />}
         {tab === "profil" && (
           <Profile

@@ -742,6 +742,31 @@ section > .section-head { margin-bottom: 12px; }
   display: flex; flex-direction: column; gap: 1px;
 }
 
+/* Kartu bot simpel khusus beranda: sekali lihat, tidak ramai */
+.bot-card-simple { padding: 12px 14px; }
+.bot-simple-pnl {
+  display: flex; align-items: baseline; gap: 8px; margin-top: 6px;
+  font-size: 1.02rem; font-variant-numeric: tabular-nums;
+}
+.bot-chart-mini { margin-top: 8px; padding-top: 8px; }
+.bot-chart-mini .bot-chart-head { align-items: center; }
+.bot-chart-mini .bot-chart-now { font-size: .98rem; margin-top: 0; }
+.bot-chart-mini .monitor-live { font-size: .8rem; }
+.bot-chart-mini .bot-last-action {
+  margin-top: 6px; padding-top: 6px; font-size: .84rem;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.bot-card-clickable { cursor: pointer; }
+.bot-card-clickable:focus-visible {
+  outline: 2px solid var(--mint); outline-offset: 2px;
+}
+/* Sorotan sesaat bot yang ditunjuk dari beranda */
+.bot-card-highlight {
+  border-color: var(--mint);
+  box-shadow: 0 0 0 2px rgba(46,230,168,.65), 0 0 22px rgba(46,230,168,.35);
+  transition: box-shadow .3s ease, border-color .3s ease;
+}
+
 /* Hero + ringkasan padat */
 .hero { padding: 14px; }
 .hero-balance { font-size: clamp(1.3rem, 5.4vw, 1.8rem); font-variant-numeric: tabular-nums; }
