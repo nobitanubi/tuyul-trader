@@ -60,6 +60,7 @@ CredentialStatus = {configured:boolean,source:'settings'|'env'|null,environment:
 - POST /api/topup {amountIdr} -> {balanceIdr}
 - POST /api/kill-switch {enabled:boolean} -> {killSwitch:boolean}
 - GET /api/market/:symbol -> {symbol,price:number|null,source:"binance-testnet"|"unavailable",ts} (realtime saja, tanpa mock)
+- GET /api/bot-activity -> {ts,bots:[{id,pair,strategy,status,emergencyStopped,price:number|null,priceSource:"binance-testnet"|"unavailable",lastAction,lastActionAt}],events:[{id,botId,pair,action,label,detail,price:number|null,createdAt}]} pantau aksi bot realtime akun sesi (status+harga realtime tiap bot, umpan audit/decision log terakhir maks 50; aksi bot akun lain tidak terlihat). Engine menulis audit bot.decision terstruktur {botId,pair,action:buy|sell|hold|price_unavailable|risk_rejected,price,reason} tiap tick bot. Panel web di halaman Bot polling 7 dtk, berhenti saat tab tidak terlihat. Kartu bot: tepat 3 tombol sejajar (Atur & Detail satu blok gabungan pengaturan+detail, Pause/Lanjut atau Aktifkan lagi, Stop Darurat); tanpa font bold di web.
 Error: {error:string} + status 4xx. Validasi input wajib.
 
 Bot = {id,pair,strategy,capitalIdr,risk,status:"aktif"|"jeda",emergencyStopped:boolean,pnlPct,pnlIdr,winRate} (winRate dari transaksi tertutup bot itu; 0 bila belum ada)

@@ -286,7 +286,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
         ) : (
           <div className="card bot-list-card">
             {activeBots.map((bot) => (
-              <BotCard key={bot.id} bot={bot} compact busy={busyBot === bot.id} onToggle={toggleBot} onEmergencyStop={(b) => void botAction(b, "emergency-stop")} onReactivate={(b) => void botAction(b, "reactivate")} />
+              <BotCard key={bot.id} bot={bot} compact busy={busyBot === bot.id} onOpenPanel={goBots} onToggle={toggleBot} onEmergencyStop={(b) => void botAction(b, "emergency-stop")} onReactivate={(b) => void botAction(b, "reactivate")} />
             ))}
           </div>
         )}

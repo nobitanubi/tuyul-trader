@@ -1022,6 +1022,126 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
   }
 
+  // GET /api/bot-activity — pantau aksi bot realtime akun yang login:
+  // status + harga pasar realtime tiap bot dan umpan keputusan/aksi
+  // engine terakhir dari audit/decision log nyata (tanpa data karangan).
+  if (method === 'GET' && path === '/api/bot-activity') {
+    const bots = listBots(account.id);
+    const pairs = [...new Set(bots.map((b) => b.pair))];
+    const prices = new Map(
+      await Promise.all(
+        pairs.map(async (pair) => [pair, await getPrice(pair)] as const),
+      ),
+    );
+    const rows = db
+      .prepare(
+        `SELECT id, action, detail, created_at FROM audit_log
+         WHERE user_id = ? AND action IN (
+           'bot.decision', 'buy', 'sell', 'price_unavailable',
+           'risk_rejected', 'testnet_order_failed', 'engine_error',
+           'engine.tick', 'kill_switch', 'bot.create', 'bot.update',
+           'bot.delete', 'bot.toggle', 'bot.pause', 'bot.resume',
+           'bot.emergency_stop', 'bot.reactivate',
+           'bot.action_rejected_locked'
+         )
+         ORDER BY created_at DESC, id DESC LIMIT 50`,
+      )
+      .all(account.id) as unknown as {
+      id: number;
+      action: string;
+      detail: string;
+      created_at: string;
+    }[];
+    const botById = new Map(bots.map((b) => [Number(b.id), b]));
+    const labels: Record<string, string> = {
+      hold: 'Tahan',
+      buy: 'Beli',
+      sell: 'Jual',
+      price_unavailable: 'Harga tidak tersedia',
+      risk_rejected: 'Ditolak risk manager',
+      'engine.tick': 'Tick engine',
+      kill_switch: 'Stop darurat global',
+      'bot.create': 'Bot dibuat',
+      'bot.update': 'Pengaturan bot diubah',
+      'bot.delete': 'Bot dihapus',
+      'bot.toggle': 'Status bot diubah',
+      'bot.pause': 'Bot dijeda',
+      'bot.resume': 'Bot dilanjutkan',
+      'bot.emergency_stop': 'Stop darurat bot',
+      'bot.reactivate': 'Bot diaktifkan lagi',
+      'bot.action_rejected_locked': 'Aksi ditolak (bot terkunci)',
+      testnet_order_failed: 'Order testnet gagal',
+      engine_error: 'Error engine',
+    };
+    const events = rows.map((row) => {
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        const value = JSON.parse(row.detail) as unknown;
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          parsed = value as Record<string, unknown>;
+        }
+      } catch {
+        parsed = null;
+      }
+      const decisionAction =
+        row.action === 'bot.decision' && typeof parsed?.action === 'string'
+          ? parsed.action
+          : row.action;
+      const botId =
+        typeof parsed?.botId === 'number'
+          ? parsed.botId
+          : typeof parsed?.id === 'number'
+            ? parsed.id
+            : null;
+      const pair =
+        typeof parsed?.pair === 'string'
+          ? parsed.pair
+          : botId !== null
+            ? (botById.get(botId)?.pair ?? null)
+            : null;
+      let detail = row.detail;
+      if (parsed) {
+        if (typeof parsed.reason === 'string') detail = parsed.reason;
+        else if (row.action === 'engine.tick') {
+          detail = `Bot dicek ${Number(parsed.botsChecked ?? 0)}, order ${Number(parsed.orders ?? 0)}, tahan ${Number(parsed.holds ?? 0)}, ditolak ${Number(parsed.rejected ?? 0)}`;
+        } else if (typeof parsed.status === 'string') {
+          detail = `Status: ${parsed.status}`;
+        } else if (pair) {
+          detail = pair;
+        }
+      }
+      return {
+        id: row.id,
+        botId,
+        pair,
+        action: decisionAction,
+        label: labels[decisionAction] ?? decisionAction,
+        detail,
+        price: typeof parsed?.price === 'number' ? parsed.price : null,
+        createdAt: row.created_at,
+      };
+    });
+    return sendJson(res, 200, {
+      ts: nowIso(),
+      bots: bots.map((bot) => {
+        const price = prices.get(bot.pair);
+        const last = events.find((e) => e.botId === Number(bot.id));
+        return {
+          id: bot.id,
+          pair: bot.pair,
+          strategy: bot.strategy,
+          status: bot.status,
+          emergencyStopped: bot.emergencyStopped,
+          price: price?.price ?? null,
+          priceSource: price?.source ?? 'unavailable',
+          lastAction: last?.label ?? null,
+          lastActionAt: last?.createdAt ?? null,
+        };
+      }),
+      events,
+    });
+  }
+
   // GET /api/analytics?period=7d|1m|3m
   if (method === 'GET' && path === '/api/analytics') {
     const period = url.searchParams.get('period') ?? '7d';
@@ -1259,7 +1379,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     '/api/exchange-credentials', '/api/exchange-credentials/test',
     '/api/auth/me', '/api/auth/login', '/api/auth/register', '/api/auth/logout',
     '/api/auth/change-password', '/api/cron/tick', '/api/engine/tick',
-    '/api/testnet-balance',
+    '/api/testnet-balance', '/api/bot-activity',
   ];
   if (knownPaths.includes(path) || botMatch || marketMatch) {
     throw new HttpError(405, `Method ${method} tidak diizinkan untuk ${path}`);

@@ -126,12 +126,19 @@ Aturan keamanan:
 - `.env` hanya di server/worker, tidak pernah di frontend, tidak di-commit
   (sudah di `.gitignore`). Jangan tempel secret ke chat/log/screenshot.
 - Pakai key **testnet saja**. Jangan pernah mengisi key akun Binance live.
-- Setiap kartu bot (Dashboard & halaman Bot) punya tombol
-  **Pause/Lanjut** dan **Stop Darurat** per bot. Stop darurat per bot
+- Setiap kartu bot (Dashboard & halaman Bot) punya tepat 3 tombol
+  aksi sejajar horizontal: **Atur & Detail** (satu blok gabungan
+  pengaturan + detail bot), **Pause/Lanjut** (atau **Aktifkan lagi**
+  saat terkunci), dan **Stop Darurat**. Stop darurat per bot
   mengunci bot itu (toggle/pause/resume ditolak) sampai tombol
   **Aktifkan lagi** di kartu yang sama ditekan; posisi tidak dijual
   otomatis. Kill switch global akun di Profil tetap menghentikan
   semua bot akun.
+- Panel **Pantau Aksi Bot** di halaman Bot memperbarui sendiri tiap
+  7 detik (berhenti saat tab tidak terlihat): status + harga pasar
+  realtime Binance Testnet tiap bot dan umpan keputusan/aksi engine
+  terakhir (beli/jual/tahan, harga yang dipakai, alasan, waktu) dari
+  log server akun yang login.
 
 Variabel env lengkap ada di `.env.example`.
 

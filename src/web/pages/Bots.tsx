@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy } from "../types";
 import { num, pct, pctPlain, rp, rpCompactSigned, rpSigned, riskLabel, strategyLabel } from "../format";
 import { BotCard, ErrorBox, Loading, RobotIcon, useLoad } from "../components/ui";
+import { BotMonitor } from "../components/BotMonitor";
 
 const PAIRS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"];
 
@@ -14,8 +15,8 @@ export default function Bots() {
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
-  const [editing, setEditing] = useState<string | number | null>(null);
-  const [detail, setDetail] = useState<string | number | null>(null);
+  // Satu blok gabungan pengaturan + detail per bot.
+  const [openPanel, setOpenPanel] = useState<string | number | null>(null);
 
   // form buat bot
   const [pair, setPair] = useState(PAIRS[0]);
@@ -124,7 +125,7 @@ export default function Bots() {
           strategy: editStrategy,
         });
         if (data) applyBots(data.bots.map((b) => (b.id === updated.id ? updated : b)));
-        setEditing(null);
+        setOpenPanel(null);
         setNotice(`Pengaturan bot ${updated.pair} disimpan.`);
       } finally {
         setBusy(null);
@@ -188,6 +189,8 @@ export default function Bots() {
       {notice && <p className="notice ok" role="status">{notice}</p>}
       {actionError && <p className="notice err" role="alert">{actionError}</p>}
 
+      <BotMonitor />
+
       {showForm && (
         <form
           id="buat-bot"
@@ -243,61 +246,92 @@ export default function Bots() {
       ) : (
         <div className="stack">
           {data.bots.map((bot) => (
-            <BotCard key={bot.id} bot={bot} busy={busy === bot.id} onToggle={(b) => void toggle(b)} onEmergencyStop={(b) => void botAction(b, "emergency-stop")} onReactivate={(b) => void botAction(b, "reactivate")}>
-              <div className="bot-actions bot-actions-2">
-                <button
-                  type="button"
-                  className="btn btn-outline"
-                  onClick={() => {
-                    if (editing === bot.id) {
-                      setEditing(null);
-                    } else {
-                      setEditing(bot.id);
-                      setEditCapital(bot.capitalIdr);
-                      setEditRisk(bot.risk);
-                      setEditStrategy(bot.strategy);
-                    }
-                  }}
-                >
-                  Atur
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-detail"
-                  aria-expanded={detail === bot.id}
-                  onClick={() => setDetail(detail === bot.id ? null : bot.id)}
-                >
-                  Detail
-                </button>
-              </div>
-              {detail === bot.id && (
-                <div className="bot-detail">
-                  <p>
-                    <span className="muted small">Status</span>
-                    <strong>{bot.emergencyStopped ? "Stop Darurat" : bot.status === "aktif" ? "Aktif" : "Jeda"}</strong>
-                  </p>
-                  <p>
-                    <span className="muted small">Strategi</span>
-                    <strong>{strategyLabel[bot.strategy] ?? bot.strategy}</strong>
-                  </p>
-                  <p>
-                    <span className="muted small">Modal</span>
-                    <strong>{rp(bot.capitalIdr)}</strong>
-                  </p>
-                  <p>
-                    <span className="muted small">Risiko</span>
-                    <strong>{riskLabel[bot.risk] ?? bot.risk}</strong>
-                  </p>
-                  <p>
-                    <span className="muted small">P&amp;L</span>
-                    <strong className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
-                      {rpSigned(bot.pnlIdr)} ({pct(bot.pnlPct)})
-                    </strong>
-                  </p>
-                  <p>
-                    <span className="muted small">Win rate</span>
-                    <strong>{pctPlain(bot.winRate)}</strong>
-                  </p>
+            <BotCard
+              key={bot.id}
+              bot={bot}
+              busy={busy === bot.id}
+              panelOpen={openPanel === bot.id}
+              onOpenPanel={(b) => {
+                if (openPanel === b.id) {
+                  setOpenPanel(null);
+                } else {
+                  setOpenPanel(b.id);
+                  setEditCapital(b.capitalIdr);
+                  setEditRisk(b.risk);
+                  setEditStrategy(b.strategy);
+                }
+              }}
+              onToggle={(b) => void toggle(b)}
+              onEmergencyStop={(b) => void botAction(b, "emergency-stop")}
+              onReactivate={(b) => void botAction(b, "reactivate")}
+            >
+              {openPanel === bot.id && (
+                <div className="bot-panel">
+                  <div className="bot-detail">
+                    <p>
+                      <span className="muted small">Status</span>
+                      <strong>{bot.emergencyStopped ? "Stop Darurat" : bot.status === "aktif" ? "Aktif" : "Jeda"}</strong>
+                    </p>
+                    <p>
+                      <span className="muted small">Strategi</span>
+                      <strong>{strategyLabel[bot.strategy] ?? bot.strategy}</strong>
+                    </p>
+                    <p>
+                      <span className="muted small">Modal</span>
+                      <strong>{rp(bot.capitalIdr)}</strong>
+                    </p>
+                    <p>
+                      <span className="muted small">Risiko</span>
+                      <strong>{riskLabel[bot.risk] ?? bot.risk}</strong>
+                    </p>
+                    <p>
+                      <span className="muted small">P&amp;L</span>
+                      <strong className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
+                        {rpSigned(bot.pnlIdr)} ({pct(bot.pnlPct)})
+                      </strong>
+                    </p>
+                    <p>
+                      <span className="muted small">Win rate</span>
+                      <strong>{pctPlain(bot.winRate)}</strong>
+                    </p>
+                  </div>
+                  <form
+                    className="form edit-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void saveEdit(bot);
+                    }}
+                  >
+                    <label className="field">
+                      <span>Modal (Rp)</span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        value={editCapital}
+                        onChange={(e) => setEditCapital(Number(e.target.value))}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Strategi</span>
+                      <select value={editStrategy} onChange={(e) => setEditStrategy(e.target.value as Strategy)}>
+                        <option value="scalping">Scalping</option>
+                        <option value="dca">DCA</option>
+                        <option value="grid">Grid</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>Risiko</span>
+                      <select value={editRisk} onChange={(e) => setEditRisk(e.target.value as Risk)}>
+                        <option value="rendah">Rendah</option>
+                        <option value="sedang">Sedang</option>
+                        <option value="tinggi">Tinggi</option>
+                      </select>
+                    </label>
+                    <button type="submit" className="btn btn-primary btn-block" disabled={busy === bot.id}>
+                      Simpan pengaturan
+                    </button>
+                  </form>
                   <button
                     type="button"
                     className="btn btn-danger-ghost"
@@ -307,45 +341,6 @@ export default function Bots() {
                     Hapus bot
                   </button>
                 </div>
-              )}
-              {editing === bot.id && (
-                <form
-                  className="form edit-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void saveEdit(bot);
-                  }}
-                >
-                  <label className="field">
-                    <span>Modal (Rp)</span>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      min={1}
-                      value={editCapital}
-                      onChange={(e) => setEditCapital(Number(e.target.value))}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>Strategi</span>
-                    <select value={editStrategy} onChange={(e) => setEditStrategy(e.target.value as Strategy)}>
-                      <option value="scalping">Scalping</option>
-                      <option value="dca">DCA</option>
-                      <option value="grid">Grid</option>
-                    </select>
-                  </label>
-                  <label className="field">
-                    <span>Risiko</span>
-                    <select value={editRisk} onChange={(e) => setEditRisk(e.target.value as Risk)}>
-                      <option value="rendah">Rendah</option>
-                      <option value="sedang">Sedang</option>
-                      <option value="tinggi">Tinggi</option>
-                    </select>
-                  </label>
-                  <button type="submit" className="btn btn-primary btn-block" disabled={busy === bot.id}>
-                    Simpan pengaturan
-                  </button>
-                </form>
               )}
             </BotCard>
           ))}

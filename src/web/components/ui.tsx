@@ -164,14 +164,20 @@ export function BotCard({
   onToggle,
   onEmergencyStop,
   onReactivate,
+  onOpenPanel,
+  panelOpen = false,
   busy,
   compact = false,
   children,
 }: {
   bot: Bot;
+  /** Pause/Lanjut (toggle lama disatukan ke tombol ini). */
   onToggle: (bot: Bot) => void;
   onEmergencyStop: (bot: Bot) => void;
   onReactivate: (bot: Bot) => void;
+  /** Membuka satu blok gabungan pengaturan + detail bot. */
+  onOpenPanel?: (bot: Bot) => void;
+  panelOpen?: boolean;
   busy?: boolean;
   /** Varian ringkas Dashboard ala konsep; default detail halaman Bot. */
   compact?: boolean;
@@ -181,8 +187,19 @@ export function BotCard({
   const active = bot.status === "aktif" && !stopped;
   const strategy = strategyLabel[bot.strategy] ?? bot.strategy;
   const statusText = stopped ? "Stop Darurat" : active ? "Aktif" : "Jeda";
+  // Tepat 3 tombol aksi sejajar horizontal:
+  // Atur & Detail | Pause/Lanjut (atau Aktifkan lagi) | Stop Darurat.
   const actions = (
     <div className="bot-card-actions">
+      <button
+        type="button"
+        className="btn btn-detail btn-bot-action"
+        aria-expanded={panelOpen}
+        disabled={busy || !onOpenPanel}
+        onClick={() => onOpenPanel?.(bot)}
+      >
+        Atur &amp; Detail
+      </button>
       {stopped ? (
         <button
           type="button"
@@ -193,25 +210,23 @@ export function BotCard({
           Aktifkan lagi
         </button>
       ) : (
-        <>
-          <button
-            type="button"
-            className="btn btn-outline btn-bot-action"
-            disabled={busy}
-            onClick={() => onToggle(bot)}
-          >
-            {active ? "Pause" : "Lanjut"}
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger btn-bot-action"
-            disabled={busy}
-            onClick={() => onEmergencyStop(bot)}
-          >
-            Stop Darurat
-          </button>
-        </>
+        <button
+          type="button"
+          className="btn btn-outline btn-bot-action"
+          disabled={busy}
+          onClick={() => onToggle(bot)}
+        >
+          {active ? "Pause" : "Lanjut"}
+        </button>
       )}
+      <button
+        type="button"
+        className="btn btn-danger btn-bot-action"
+        disabled={busy || stopped}
+        onClick={() => onEmergencyStop(bot)}
+      >
+        Stop Darurat
+      </button>
     </div>
   );
   if (compact) {
@@ -235,15 +250,10 @@ export function BotCard({
             <span className={stopped ? "neg bot-status" : active ? "pos bot-status" : "muted bot-status"}>
               {statusText}
             </span>
-            <Toggle
-              checked={active}
-              disabled={busy || stopped}
-              label={`${active ? "Jeda" : "Aktifkan"} bot ${bot.pair}`}
-              onChange={() => onToggle(bot)}
-            />
           </div>
         </div>
         {actions}
+        {children}
       </article>
     );
   }
@@ -259,12 +269,6 @@ export function BotCard({
           <span className={stopped ? "neg bot-status" : active ? "pos bot-status" : "muted bot-status"}>
             {statusText}
           </span>
-          <Toggle
-            checked={active}
-            disabled={busy || stopped}
-            label={`${active ? "Jeda" : "Aktifkan"} bot ${bot.pair}`}
-            onChange={() => onToggle(bot)}
-          />
           <strong className={`bot-pnl ${bot.pnlPct >= 0 ? "pos" : "neg"}`}>
             {pct(bot.pnlPct)} {bot.pnlPct >= 0 ? "↗" : "↘"}
           </strong>

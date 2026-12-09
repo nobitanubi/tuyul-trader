@@ -110,6 +110,16 @@ function audit(
   }
 }
 
+/** Log keputusan/aksi bot terstruktur untuk panel pantau realtime. */
+function auditDecision(
+  db: DatabaseSync,
+  bot: BotRow,
+  action: string,
+  detail: Record<string, unknown>,
+): void {
+  audit(db, "bot.decision", JSON.stringify({ botId: bot.id, pair: bot.pair, action, ...detail }), bot.user_id);
+}
+
 function killSwitchOn(db: DatabaseSync, userId: number): boolean {
   const cols = new Set(
     (db.prepare("PRAGMA table_info(settings)").all() as { name: string }[]).map(
@@ -260,6 +270,10 @@ async function processBot(
     // Tanpa harga realtime testnet: jangan trading memakai harga karangan.
     summary.holds += 1;
     audit(db, "price_unavailable", `harga ${bot.pair} tidak tersedia dari Binance Testnet, tick dilewati`, bot.user_id);
+    auditDecision(db, bot, "price_unavailable", {
+      price: null,
+      reason: "Harga realtime Binance Testnet tidak tersedia, tick dilewati",
+    });
     return;
   }
   const priceIdr = price * rate;
@@ -282,6 +296,7 @@ async function processBot(
 
   if (decision.action === "hold") {
     summary.holds += 1;
+    auditDecision(db, bot, "hold", { price, priceIdr: Math.round(priceIdr), reason: decision.reason });
     saveState(db, bot.id, state);
     persistBotPnl(db, bot, state, priceIdr);
     return;
@@ -320,6 +335,12 @@ async function processBot(
   if (!verdict.allowed) {
     summary.rejected += 1;
     audit(db, "risk_rejected", `${side} ${bot.pair}: ${verdict.reason}`, bot.user_id);
+    auditDecision(db, bot, "risk_rejected", {
+      side,
+      price,
+      priceIdr: Math.round(priceIdr),
+      reason: verdict.reason,
+    });
     saveState(db, bot.id, state);
     persistBotPnl(db, bot, state, priceIdr);
     return;
@@ -413,6 +434,14 @@ async function processBot(
       `(${orderSource}, harga ${source}) — ${decision.reason}`,
     bot.user_id,
   );
+  auditDecision(db, bot, decision.action, {
+    side: txSide,
+    qty,
+    price,
+    priceIdr: Math.round(priceIdr),
+    orderSource,
+    reason: decision.reason,
+  });
   summary.orders += 1;
 }
 

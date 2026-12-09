@@ -280,6 +280,12 @@ async function main(): Promise<void> {
       return `totalProfitIdr=${body.totalProfitIdr} winRate=${body.winRate}`;
     });
 
+    await check('GET /api/bot-activity (pantau realtime)', async () => {
+      const { status, body } = await api('/api/bot-activity');
+      expect(status === 200 && Array.isArray(body.bots) && Array.isArray(body.events), `status ${status}`);
+      return `bot=${body.bots.length} event=${body.events.length}`;
+    });
+
     await check('GET /api/profile', async () => {
       const { status, body } = await api('/api/profile');
       expect(status === 200 && typeof body.balanceIdr === 'number', `status ${status}`);

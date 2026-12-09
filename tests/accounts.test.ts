@@ -317,6 +317,38 @@ describe('daftar akun multi-pengguna', () => {
     assert.deepEqual(aliceTxs.body.items, []);
   });
 
+  it('pantau aksi bot realtime: endpoint + isolasi akun', async () => {
+    // Aksi nyata alice tercatat di audit log (bot dibuat + dijeda).
+    const paused = await post(`/api/bots/${aliceBotId}/pause`, {}, aliceCookie);
+    assert.equal(paused.status, 200, JSON.stringify(paused.body));
+
+    const alice = await api('/api/bot-activity', { cookie: aliceCookie });
+    assert.equal(alice.status, 200, JSON.stringify(alice.body));
+    assert.equal(alice.body.bots.length, 1);
+    assert.equal(alice.body.bots[0].id, aliceBotId);
+    assert.equal(alice.body.bots[0].pair, 'BTC/USDT');
+    assert.equal(alice.body.bots[0].status, 'jeda');
+    assert.ok(
+      alice.body.bots[0].price === null || typeof alice.body.bots[0].price === 'number',
+      'harga realtime angka atau null bila tidak tersedia',
+    );
+    assert.ok(['binance-testnet', 'unavailable'].includes(alice.body.bots[0].priceSource));
+    assert.ok(Array.isArray(alice.body.events) && alice.body.events.length > 0);
+    assert.ok(
+      alice.body.events.some((e: any) => e.botId === aliceBotId && e.action === 'bot.pause'),
+      'event pause alice harus tampil di umpan pantau',
+    );
+
+    // Bob tidak melihat bot maupun aksi alice sama sekali.
+    const bob = await api('/api/bot-activity', { cookie: bobCookie });
+    assert.equal(bob.status, 200, JSON.stringify(bob.body));
+    assert.deepEqual(bob.body.bots, []);
+    assert.ok(!bob.body.events.some((e: any) => e.botId === aliceBotId));
+
+    const anon = await api('/api/bot-activity');
+    assert.equal(anon.status, 401);
+  });
+
   it('ganti kata sandi mencabut sesi lain akun yang sama saja', async () => {
     const second = await post('/api/auth/login', {
       username: 'alice_1',

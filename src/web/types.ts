@@ -123,3 +123,30 @@ export interface ProfileData {
     maxDrawdownPct: number;
   };
 }
+
+export interface BotActivityEvent {
+  id: number | string;
+  botId: number | null;
+  pair: string | null;
+  action: string;
+  label: string;
+  detail: string;
+  price: number | null;
+  createdAt: string;
+}
+
+export interface BotActivityData {
+  ts: string;
+  bots: {
+    id: number | string;
+    pair: string;
+    strategy: Strategy;
+    status: BotStatus;
+    emergencyStopped: boolean;
+    price: number | null;
+    priceSource: "binance-testnet" | "unavailable";
+    lastAction: string | null;
+    lastActionAt: string | null;
+  }[];
+  events: BotActivityEvent[];
+}
