@@ -101,34 +101,65 @@ export function ErrorBox({
   );
 }
 
+export interface ToastMessage {
+  id: number;
+  text: string;
+}
+
+let toastSeq = 0;
+
 /**
- * Notifikasi aksi (sukses/error) sebagai overlay melayang:
- * fixed di atas navigasi bawah, tidak menggeser layout halaman,
- * hilang otomatis setelah 3 detik (animasi keluar 0,3 detik).
+ * State toast dengan id unik per kemunculan. Tanpa id, pesan yang sama
+ * persis (mis. "Pengaturan disimpan." dua kali) dianggap state tidak
+ * berubah oleh React sehingga timer hilang-otomatis tidak jalan lagi
+ * dan toast bisa nyangkut / tidak muncul ulang.
+ */
+export function useToast(): [
+  ToastMessage | null,
+  (text: string | null) => void,
+] {
+  const [message, setMessage] = useState<ToastMessage | null>(null);
+  const set = useCallback((text: string | null) => {
+    setMessage(text ? { id: ++toastSeq, text } : null);
+  }, []);
+  return [message, set];
+}
+
+/**
+ * Notifikasi aksi (sukses/error) sebagai overlay melayang di dalam
+ * .toast-stack (fixed di atas navigasi bawah, tidak menggeser layout,
+ * sukses + error bertumpuk rapi tidak saling menimpa).
+ * Hilang otomatis: sukses 3 detik, error 5 detik (+ animasi 0,3 detik),
+ * atau ditutup manual lewat tombol X.
  */
 export function Toast({
   message,
   tone,
   onDismiss,
 }: {
-  message: string | null;
+  message: ToastMessage | null;
   tone: "ok" | "err";
   onDismiss: () => void;
 }) {
   const [leaving, setLeaving] = useState(false);
   const dismissRef = useRef(onDismiss);
   dismissRef.current = onDismiss;
+  const messageId = message?.id ?? null;
 
   useEffect(() => {
-    if (!message) return;
+    if (messageId === null) return;
     setLeaving(false);
-    const hide = window.setTimeout(() => setLeaving(true), 3_000);
-    const done = window.setTimeout(() => dismissRef.current(), 3_300);
+    const visibleMs = tone === "err" ? 5_000 : 3_000;
+    const hide = window.setTimeout(() => setLeaving(true), visibleMs);
+    const done = window.setTimeout(
+      () => dismissRef.current(),
+      visibleMs + 300,
+    );
     return () => {
       window.clearTimeout(hide);
       window.clearTimeout(done);
     };
-  }, [message]);
+  }, [messageId, tone]);
 
   if (!message) return null;
   return (
@@ -142,7 +173,7 @@ export function Toast({
       ) : (
         <WarningIcon className="toast-icon" />
       )}
-      <span className="toast-text">{message}</span>
+      <span className="toast-text">{message.text}</span>
       <button
         type="button"
         className="toast-close"

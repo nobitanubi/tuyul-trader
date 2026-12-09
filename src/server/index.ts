@@ -5,6 +5,7 @@
 // Secret tidak pernah keluar lewat endpoint mana pun.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -49,8 +50,8 @@ import {
 } from './auth.js';
 import {
   hydrateDb,
-  loadSnapshot,
-  saveSnapshot,
+  loadSnapshotVersioned,
+  saveSnapshotConditional,
   serializeDb,
   supabaseConfig,
 } from './store.js';
@@ -1795,6 +1796,44 @@ function ensureLocalDb(): void {
  * memutasi state (bukan GET, kecuali login/logout/cron yang memang
  * menulis sesi/audit). Mode lokal: SQLite file persisten seperti biasa.
  */
+interface CapturedResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+/** Tangkap respons handler agar snapshot tersimpan SEBELUM respons
+ *  dikirim ke klien. Tanpa ini klien bisa request berikutnya (cek sesi)
+ *  sebelum sesi login tersimpan -> terlihat seperti gagal login. */
+function captureResponse(): { res: ServerResponse; captured: CapturedResponse } {
+  const captured: CapturedResponse = { status: 200, headers: {}, body: '' };
+  const fake = {
+    headersSent: false,
+    statusCode: 200,
+    setHeader(name: string, value: string) {
+      captured.headers[name] = value;
+    },
+    writeHead(status: number, headers?: Record<string, string>) {
+      captured.status = status;
+      fake.statusCode = status;
+      fake.headersSent = true;
+      if (headers) Object.assign(captured.headers, headers);
+      return fake;
+    },
+    end(chunk?: string) {
+      if (chunk) captured.body += chunk;
+      fake.headersSent = true;
+    },
+  };
+  return { res: fake as unknown as ServerResponse, captured };
+}
+
+function flushResponse(res: ServerResponse, captured: CapturedResponse): void {
+  if (res.headersSent) return;
+  res.writeHead(captured.status, captured.headers);
+  res.end(captured.body || undefined);
+}
+
 export async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -1802,30 +1841,91 @@ export async function handleRequest(
   try {
     const cfg = supabaseConfig();
     if (cfg) {
-      const snapshot = await loadSnapshot(cfg);
-      const memoryDb = new DatabaseSync(':memory:');
-      try {
-        initDb(memoryDb, snapshot);
-        const method = req.method ?? 'GET';
-        const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
-        // Cron tick via GET tetap memutasi state; login gagal menulis
-        // attempt/audit sebelum throw — keduanya harus ikut tersimpan.
-        const mutates =
-          method !== 'GET' || pathname === '/api/cron/tick' || snapshot === null;
+      const method = req.method ?? 'GET';
+      const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+      // Baca body sekali agar handler bisa diulang saat konflik versi
+      // snapshot (request bersamaan menyimpan duluan).
+      const rawBody =
+        method === 'GET' || method === 'OPTIONS'
+          ? Buffer.alloc(0)
+          : await (async () => {
+              const chunks: Buffer[] = [];
+              for await (const chunk of req) chunks.push(chunk as Buffer);
+              return Buffer.concat(chunks);
+            })();
+      const isAuthPath = pathname.startsWith('/api/auth/');
+      const isTickPath =
+        pathname === '/api/engine/tick' || pathname === '/api/cron/tick';
+      // Ulang hanya endpoint auth (aman diulang: sesi/akun belum
+      // tersimpan saat konflik). Tick tidak diulang & tidak menimpa:
+      // siklus berikutnya 2 detik lagi.
+      const maxAttempts = isAuthPath ? 6 : 1;
+
+      for (let attempt = 1; ; attempt++) {
+        const { data: snapshot, version } = await loadSnapshotVersioned(cfg);
+        const memoryDb = new DatabaseSync(':memory:');
         try {
-          await handle(req, res);
-        } catch (err) {
-          if (mutates) await saveSnapshot(cfg, serializeDb(memoryDb));
-          throw err;
+          initDb(memoryDb, snapshot);
+          const mutates =
+            method !== 'GET' || pathname === '/api/cron/tick' || snapshot === null;
+          const replay = Readable.from(
+            rawBody.length ? [rawBody] : [],
+          ) as unknown as IncomingMessage;
+          replay.method = req.method;
+          replay.url = req.url;
+          replay.headers = req.headers;
+          const { res: capturedRes, captured } = captureResponse();
+          let handlerError: unknown = null;
+          try {
+            await handle(replay, capturedRes);
+          } catch (err) {
+            handlerError = err;
+          }
+          // Simpan hanya mutasi sukses, plus percobaan login/daftar
+          // gagal (attempt/audit). Error lain (mis. tick 401 setelah
+          // logout) tidak boleh menyimpan snapshot basi menimpa sesi baru.
+          const shouldSave =
+            mutates &&
+            (handlerError === null ||
+              pathname === '/api/auth/login' ||
+              pathname === '/api/auth/register');
+          if (shouldSave) {
+            const saved = await saveSnapshotConditional(
+              cfg,
+              serializeDb(memoryDb),
+              version,
+            );
+            if (!saved) {
+              if (attempt < maxAttempts) {
+                await new Promise((r) =>
+                  setTimeout(r, 40 * attempt + Math.random() * 60),
+                );
+                continue;
+              }
+              if (isTickPath) {
+                // Konflik tick: lewati siklus ini, jangan timpa state baru.
+                flushResponse(res, {
+                  status: 200,
+                  headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                  body: JSON.stringify({ ok: true, skipped: true, reason: 'conflict' }),
+                });
+                return;
+              }
+              throw new HttpError(
+                409,
+                'Data berubah bersamaan. Coba lagi sebentar.',
+              );
+            }
+          }
+          if (handlerError) throw handlerError;
+          flushResponse(res, captured);
+          return;
+        } finally {
+          memoryDb.close();
         }
-        if (mutates) await saveSnapshot(cfg, serializeDb(memoryDb));
-      } finally {
-        memoryDb.close();
       }
     } else {
       if (isDeployMode()) {
-        // Di Vercel tanpa Supabase tidak ada penyimpanan persisten:
-        // gagal tertutup dengan pesan jelas, bukan diam-diam kehilangan data.
         throw new Error(
           'SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY wajib diisi di mode deploy.',
         );

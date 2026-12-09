@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { DashboardData, TestnetBalance } from "../types";
 import { assetAmount, balanceToneClass, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
-import { BotCard, ErrorBox, Loading, Performance24Chart, Toast, useLivePolling, useLoad } from "../components/ui";
+import { BotCard, ErrorBox, Loading, Performance24Chart, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { CloseIcon, EyeIcon, PieIcon, PlusIcon, RefreshIcon, RobotIcon, SwapIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { BotActionChart } from "../components/BotActionChart";
 import { useTradeMode } from "../components/trade-mode";
@@ -331,8 +331,8 @@ export default function Dashboard({
   // Daftar Saldo Testnet default terlipat; polling tidak mereset keadaan ini.
   const [testnetOpen, setTestnetOpen] = useState(false);
   const [amount, setAmount] = useState(250_000);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useToast();
+  const [actionError, setActionError] = useToast();
   const [topping, setTopping] = useState(false);
   const { isLive, label } = useTradeMode();
 
@@ -439,8 +439,16 @@ export default function Dashboard({
         {isLive ? <LiveBalanceLocked /> : <TestnetBalanceSection open={testnetOpen} accountKey={displayName} />}
       </section>
 
-      <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
-      <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
+      <div className="toast-stack">
+
+
+        <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
+
+
+        <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
+
+
+      </div>
 
       <section className="kpi-grid" aria-label="Ringkasan performa">
         <article className="card kpi-card">

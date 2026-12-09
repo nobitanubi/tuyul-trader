@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
 import { balanceToneClass, rp } from "../format";
-import { ErrorBox, Loading, Toast, Toggle, useLivePolling, useLoad } from "../components/ui";
+import { ErrorBox, Loading, Toast, Toggle, useLivePolling, useToast, useLoad } from "../components/ui";
 import { useTradeMode } from "../components/trade-mode";
 import { BellIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, KeyIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
 
@@ -25,8 +25,8 @@ export default function Profile({
   const [killSwitch, setKillSwitch] = useState<boolean | null>(null);
   const [maxRisk, setMaxRisk] = useState("");
   const [maxDrawdown, setMaxDrawdown] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useToast();
+  const [actionError, setActionError] = useToast();
   const [busy, setBusy] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -257,8 +257,16 @@ export default function Profile({
         </div>
       </section>
 
-      <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
-      <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
+      <div className="toast-stack">
+
+
+        <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
+
+
+        <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
+
+
+      </div>
 
       <p className="settings-label">Pengaturan</p>
       <div className="menu-stack">

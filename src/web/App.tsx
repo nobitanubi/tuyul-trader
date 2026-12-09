@@ -43,6 +43,7 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [username, setUsername] = useState<string>("akun");
   const tickedRef = useRef(false);
+  const tickIntervalRef = useRef<number | null>(null);
 
   // Picu satu siklus bot saat dashboard dibuka; server yang men-throttle,
   // error (termasuk throttle) sengaja diabaikan.
@@ -60,11 +61,18 @@ export default function App() {
       // Tick engine 2 detik (server juga men-throttle 2 detik,
       // guard inFlight anti tumpang-tindih). Lebih rapat dari ini
       // mulai spam Binance/Vercel/Supabase tanpa data baru berarti.
-      window.setInterval(tick, 2_000);
+      tickIntervalRef.current = window.setInterval(tick, 2_000);
     }
   }, []);
 
   const goLogin = useCallback(() => {
+    // Hentikan tick engine saat keluar: interval lama yang terus
+    // menembak /api/engine/tick tanpa sesi ikut memicu race snapshot
+    // dan bisa menimpa sesi login berikutnya.
+    if (tickIntervalRef.current !== null) {
+      window.clearInterval(tickIntervalRef.current);
+      tickIntervalRef.current = null;
+    }
     tickedRef.current = false;
     setHealth(null);
     setTab("dashboard");
@@ -91,6 +99,15 @@ export default function App() {
   useEffect(() => {
     void checkAuth();
   }, [checkAuth]);
+
+  useEffect(
+    () => () => {
+      if (tickIntervalRef.current !== null) {
+        window.clearInterval(tickIntervalRef.current);
+      }
+    },
+    [],
+  );
 
   // Sesi habis di tengah jalan (401 dari api.ts) -> kembali ke layar login.
   useEffect(() => {

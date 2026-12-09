@@ -140,6 +140,77 @@ export async function loadSnapshot(cfg: SupabaseConfig): Promise<Snapshot | null
   return data;
 }
 
+export interface VersionedSnapshot {
+  data: Snapshot | null;
+  /** Nilai updated_at baris saat dimuat; null bila baris belum ada. */
+  version: string | null;
+}
+
+/** Muat snapshot + versi (updated_at) untuk simpan bersyarat. */
+export async function loadSnapshotVersioned(
+  cfg: SupabaseConfig,
+): Promise<VersionedSnapshot> {
+  const res = await fetch(
+    `${cfg.url}/rest/v1/tuyul_state?id=eq.1&select=data,updated_at`,
+    { headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(10_000) },
+  );
+  if (!res.ok) {
+    throw new Error(
+      `Gagal membaca state Supabase (HTTP ${res.status}). Pastikan migrasi supabase/migrations/0001_tuyul.sql sudah dijalankan.`,
+    );
+  }
+  const rows = (await res.json()) as {
+    data?: Snapshot;
+    updated_at?: string;
+  }[];
+  const row = rows[0];
+  const data = row?.data;
+  if (!row || !data || typeof data !== "object" || Object.keys(data).length === 0) {
+    return { data: null, version: row?.updated_at ?? null };
+  }
+  return { data, version: row.updated_at ?? null };
+}
+
+/**
+ * Simpan snapshot hanya bila versi baris masih sama seperti saat dimuat
+ * (optimistic concurrency). Mengembalikan false bila request lain sudah
+ * menyimpan duluan — snapshot basi TIDAK menimpa yang lebih baru
+ * (penyebab sesi login baru hilang tertimpa tick bersamaan).
+ */
+export async function saveSnapshotConditional(
+  cfg: SupabaseConfig,
+  snapshot: Snapshot,
+  expectedVersion: string | null,
+): Promise<boolean> {
+  if (!expectedVersion) {
+    await saveSnapshot(cfg, snapshot);
+    return true;
+  }
+  let next = Date.now();
+  const prev = new Date(expectedVersion).getTime();
+  if (Number.isFinite(prev) && next <= prev) next = prev + 1;
+  const res = await fetch(
+    `${cfg.url}/rest/v1/tuyul_state?id=eq.1&updated_at=eq.${encodeURIComponent(expectedVersion)}`,
+    {
+      method: "PATCH",
+      headers: {
+        ...supabaseHeaders(cfg),
+        Prefer: "return=representation",
+      },
+      body: JSON.stringify({
+        data: snapshot,
+        updated_at: new Date(next).toISOString(),
+      }),
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`Gagal menyimpan state Supabase (HTTP ${res.status}).`);
+  }
+  const rows = (await res.json().catch(() => [])) as unknown[];
+  return Array.isArray(rows) && rows.length > 0;
+}
+
 /** Simpan snapshot state (upsert baris id=1). */
 export async function saveSnapshot(
   cfg: SupabaseConfig,

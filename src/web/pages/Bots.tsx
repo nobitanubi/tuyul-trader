@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy, StrategyRecommendationData } from "../types";
 import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
-import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useLoad } from "../components/ui";
+import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
 import { CloseIcon, PlusIcon, RobotIcon, TargetIcon } from "../components/icons";
 
@@ -22,8 +22,8 @@ export default function Bots({
   // Angka bot (P&L, status, ringkasan) mengikuti pergerakan realtime.
   useLivePolling(reload, 1_000);
   const [busy, setBusy] = useState<string | number | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useToast();
+  const [actionError, setActionError] = useToast();
   const [showForm, setShowForm] = useState(false);
   // Satu blok gabungan pengaturan + detail per bot.
   const [openPanel, setOpenPanel] = useState<string | number | null>(null);
@@ -296,8 +296,16 @@ export default function Bots({
         </dl>
       </section>
 
-      <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
-      <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
+      <div className="toast-stack">
+
+
+        <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
+
+
+        <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
+
+
+      </div>
 
       {showForm && (
         <div className="asset-modal-backdrop" role="presentation" onClick={() => setShowForm(false)}>

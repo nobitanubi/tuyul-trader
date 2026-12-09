@@ -344,14 +344,20 @@ section > .section-head { margin-bottom: 12px; }
 .notice.ok { background: rgba(34,197,94,.15); border: 1px solid rgba(74,222,128,.45); }
 .notice.err { background: rgba(251,113,133,.14); border: 1px solid rgba(251,113,133,.5); }
 
-/* Notifikasi aksi: overlay melayang di atas nav bawah, hilang otomatis */
-.toast {
+/* Notifikasi aksi: overlay melayang di atas nav bawah, hilang otomatis.
+   Stack fixed agar toast sukses + error bertumpuk, tidak saling menimpa. */
+.toast-stack {
   position: fixed;
   left: 50%;
   bottom: calc(104px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: 70;
   width: min(528px, calc(100% - 32px));
+  display: flex; flex-direction: column; gap: 8px;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
   display: flex; align-items: center; gap: 10px;
   padding: 12px 14px;
   border-radius: 14px;
@@ -375,12 +381,12 @@ section > .section-head { margin-bottom: 12px; }
 .toast-close svg { width: 16px; height: 16px; }
 .toast-close:hover { opacity: 1; }
 @keyframes toast-in {
-  from { opacity: 0; transform: translate(-50%, 12px); }
-  to { opacity: 1; transform: translate(-50%, 0); }
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 @keyframes toast-out {
-  from { opacity: 1; transform: translate(-50%, 0); }
-  to { opacity: 0; transform: translate(-50%, 8px); }
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(8px); }
 }
 @media (prefers-reduced-motion: reduce) {
   .toast, .toast-leaving { animation: none; }
@@ -1449,3 +1455,20 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
 .recommendation-apply { align-self: flex-start; }
 .recommendation-note { font-size: .8rem; }
 .bot-profile { margin-top: 4px; }
+
+/* Audit iPhone SE 375x667: cegah overflow/tabrakan elemen padat */
+@media (max-width: 420px) {
+  .bot-card-simple .bot-pair { font-size: 1rem; }
+  .bot-card-simple .badge { font-size: .68rem; padding: 2px 7px; }
+  .bot-chart-head { flex-wrap: wrap; }
+  .bot-chart-price { min-width: 0; }
+  .bot-chart-now { overflow-wrap: anywhere; }
+  .status-pill { font-size: .72rem; padding: 3px 8px; }
+  .tx-amount { font-size: 1rem; }
+  .tx-pair { font-size: 1.1rem; overflow-wrap: anywhere; }
+  .pair-bars li { grid-template-columns: 44px 1fr auto; gap: 9px; }
+  .pair-bars strong { font-size: .92rem; }
+  .kpi-label { overflow-wrap: anywhere; }
+  .bot-indicators { gap: 4px 9px; font-size: .78rem; }
+  .chart-indicator-row, .bot-chart-foot { flex-wrap: wrap; }
+}
