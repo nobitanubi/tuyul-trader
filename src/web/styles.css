@@ -399,9 +399,11 @@ section > .section-head { margin-bottom: 12px; }
 .perf24-pct { margin-left: 7px; font-size: .82rem; font-weight: 400; }
 .perf24-now-label { margin: 0; text-align: right; font-size: .78rem; color: var(--muted, #9aa3c7); }
 .perf24-now-label span { display: block; color: var(--text); font-size: .92rem; font-variant-numeric: tabular-nums; }
-.perf24-legend { list-style: none; margin: 0; padding: 2px 6px 2px; display: flex; flex-wrap: wrap; gap: 3px 16px; font-size: .82rem; font-variant-numeric: tabular-nums; }
-.perf24-legend li { display: inline-flex; align-items: center; gap: 6px; }
-.perf24-swatch { width: 14px; height: 3px; border-radius: 2px; flex: 0 0 auto; }
+.perf24-legend { list-style: none; margin: 0; padding: 2px 6px 2px; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: .82rem; font-variant-numeric: tabular-nums; }
+.perf24-legend li { display: inline-flex; align-items: flex-start; gap: 6px; }
+.perf24-swatch { width: 14px; height: 3px; border-radius: 2px; flex: 0 0 auto; margin-top: 7px; }
+.perf24-legend-text { display: flex; flex-direction: column; line-height: 1.25; }
+.perf24-legend-strategy { font-size: .74rem; }
 .perf24-legend strong { font-weight: 400; }
 .perf24-indicators { display: flex; flex-wrap: wrap; gap: 3px 16px; padding: 2px 6px 4px; font-size: .82rem; font-variant-numeric: tabular-nums; }
 .perf24-indicators strong { font-weight: 400; }
@@ -944,6 +946,13 @@ section > .section-head { margin-bottom: 12px; }
 .bot-chart-mini .bot-chart-svg {
   grid-column: 2; grid-row: 1 / 5; align-self: stretch;
   width: 100%; height: 100%; max-height: 100%; min-height: 0; margin-top: 0;
+  /* Desktop: kolom grafik lebih lebar, rasio intrinsik SVG
+     (220x168) ikut menentukan tinggi baris grid sehingga jarak
+     vertikal objek kiri renggang. Size containment + height:0
+     membuat SVG tidak menyumbang tinggi intrinsik; tingginya
+     murni mengikuti blok kiri (simetris, terbatas). */
+  contain: size;
+  height: 0; min-height: 100%;
 }
 .bot-chart-mini > .notice,
 .bot-chart-mini > .muted {
@@ -1463,11 +1472,11 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
    padding 8px = 163px; tinggi plot grafik disamakan (simetris). */
 :root { --chart-controls-h: 163px; }
 .bot-chart-plot { position: relative; }
-@media (max-width: 640px) {
-  .bot-chart:not(.bot-chart-mini) .bot-chart-plot { height: var(--chart-controls-h); }
-  .bot-chart:not(.bot-chart-mini) .bot-chart-svg { height: 100%; margin-top: 0; }
-  .bot-chart:not(.bot-chart-mini) .chart-zoom-controls { top: 0; transform: none; height: var(--chart-controls-h); justify-content: space-between; }
-}
+/* Semua lebar (desktop juga): plot dibatasi setinggi kolom
+   kontrol, tidak membesar mengikuti lebar kartu. */
+.bot-chart:not(.bot-chart-mini) .bot-chart-plot { height: var(--chart-controls-h); }
+.bot-chart:not(.bot-chart-mini) .bot-chart-svg { height: 100%; margin-top: 0; }
+.bot-chart:not(.bot-chart-mini) .chart-zoom-controls { top: 0; transform: none; height: var(--chart-controls-h); justify-content: space-between; }
 .bot-chart-plot .bot-chart-svg { touch-action: none; cursor: grab; }
 .bot-chart-mini .bot-chart-svg { touch-action: auto; cursor: default; }
 .chart-zoom-controls {
@@ -1671,4 +1680,19 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
   .hero-actions { gap: 9px; }
   .hero-actions .btn-topup { padding: 7px 12px; font-size: .9rem; }
   .hero-actions .testnet-toggle-text { font-size: .85rem; }
+}
+
+/* Proporsional desktop/tablet: grafik performa/analitik tidak
+   membesar mengikuti lebar (340x138 di kartu ~500px jadi ~200px
+   tinggi). Batasi tinggi; preserveAspectRatio="none" di ui.tsx
+   membuat garis mengisi lebar tanpa letterbox. Kartu mini bot
+   dirapatkan padding/gap-nya di layar lebar. */
+@media (min-width: 481px) {
+  .chart svg { height: 150px; }
+}
+@media (min-width: 641px) {
+  .bot-card-simple { padding: 12px; column-gap: 10px; grid-template-columns: minmax(170px, 38%) minmax(0, 1fr); }
+  .bot-simple-pnl { margin-top: 3px; }
+  .bot-chart-mini .bot-chart-price { margin-top: 2px; }
+  .bot-chart-mini .bot-last-action { margin-top: 4px; padding-top: 4px; }
 }

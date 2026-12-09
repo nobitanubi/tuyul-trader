@@ -238,7 +238,7 @@ export function LineChart({
   const positive = last.valueIdr >= 0;
   return (
     <figure className="chart" aria-label={`Grafik performa, titik terakhir ${rp(last.valueIdr)}`}>
-      <svg viewBox={`0 0 ${w} ${h}`} role="img">
+      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img">
         <defs>
           <linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#2ee6a8" stopOpacity="0.35" />
@@ -371,7 +371,7 @@ export function Performance24Chart({
         className="chart"
         aria-label={`Grafik performa 24 jam per bot, total ${rpSigned(summary.totalIdr)}. ${lines.map((l) => `${l.pair} ${rpSigned(l.totalIdr)}`).join(", ")}`}
       >
-        <svg viewBox={`0 0 ${w} ${h}`} role="img">
+        <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img">
           {[0.25, 0.75].map((f) => (
             <line key={f} x1={padL} x2={w - padR} y1={top + (bottom - top) * f} y2={top + (bottom - top) * f} className="chart-grid" />
           ))}
@@ -417,13 +417,17 @@ export function Performance24Chart({
         {lines.map((line) => (
           <li key={line.key}>
             <span className="perf24-swatch" style={{ background: line.color }} aria-hidden />
-            <span className="perf24-legend-pair">
-              {line.pair}
-              {line.strategy ? <span className="muted"> · {strategyLabel[line.strategy] ?? line.strategy}</span> : null}
+            <span className="perf24-legend-text">
+              <span className="perf24-legend-pair">
+                {line.pair}{" "}
+                <strong className={line.totalIdr > 0 ? "pos" : line.totalIdr < 0 ? "neg" : "balance-zero"}>
+                  {rpSigned(line.totalIdr)}
+                </strong>
+              </span>
+              {line.strategy ? (
+                <span className="perf24-legend-strategy muted">{strategyLabel[line.strategy] ?? line.strategy}</span>
+              ) : null}
             </span>
-            <strong className={line.totalIdr > 0 ? "pos" : line.totalIdr < 0 ? "neg" : "balance-zero"}>
-              {rpSigned(line.totalIdr)}
-            </strong>
           </li>
         ))}
       </ul>

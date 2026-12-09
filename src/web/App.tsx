@@ -43,6 +43,8 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [username, setUsername] = useState<string>("akun");
   const tickedRef = useRef(false);
+  // Klik kartu bot beranda menuju kartu terpilih: lewati scroll-to-top sekali.
+  const skipScrollTopRef = useRef(false);
   const tickIntervalRef = useRef<number | null>(null);
 
   // Picu satu siklus bot saat dashboard dibuka; server yang men-throttle,
@@ -99,6 +101,15 @@ export default function App() {
   useEffect(() => {
     void checkAuth();
   }, [checkAuth]);
+
+  // Pindah halaman selalu mulai dari atas.
+  useEffect(() => {
+    if (skipScrollTopRef.current) {
+      skipScrollTopRef.current = false;
+      return;
+    }
+    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  }, [tab]);
 
   useEffect(
     () => () => {
@@ -179,6 +190,7 @@ export default function App() {
         {tab === "dashboard" && (
           <Dashboard
             goBots={(botId) => {
+              if (botId != null) skipScrollTopRef.current = true;
               setFocusBotId(botId ?? null);
               setTab("bot");
             }}

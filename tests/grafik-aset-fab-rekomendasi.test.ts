@@ -104,9 +104,9 @@ describe("FAB plus saja + tinggi grafik simetris", () => {
     assert.match(css, /\.fab-create-bot \{[^}]*width: 64px;[^}]*height: 64px;[^}]*aspect-ratio: 1 \/ 1;[^}]*border-radius: 50%;/);
   });
 
-  it("mobile: tinggi plot = tinggi kolom kontrol zoom/mode", () => {
+  it("semua lebar: tinggi plot = tinggi kolom kontrol zoom/mode", () => {
     assert.match(css, /--chart-controls-h: 163px;/);
-    assert.match(css, /@media \(max-width: 640px\) \{[^}]*\.bot-chart:not\(\.bot-chart-mini\) \.bot-chart-plot \{ height: var\(--chart-controls-h\); \}/);
+    assert.match(css, /\.bot-chart:not\(\.bot-chart-mini\) \.bot-chart-plot \{ height: var\(--chart-controls-h\); \}/);
     assert.match(css, /\.bot-chart:not\(\.bot-chart-mini\) \.chart-zoom-controls \{ top: 0; transform: none; height: var\(--chart-controls-h\);/);
     assert.match(chart, /preserveAspectRatio="none"/);
   });
