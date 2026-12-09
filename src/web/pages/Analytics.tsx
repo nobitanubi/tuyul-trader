@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { AnalyticsData, Period } from "../types";
 import { num, pct, pctPlain, rpSigned } from "../format";
-import { ErrorBox, LineChart, Loading, useLoad } from "../components/ui";
+import { ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
 
 const PERIODS: { key: Period; label: string }[] = [
   { key: "7d", label: "7 Hari" },
@@ -48,6 +48,7 @@ export default function Analytics() {
     [period],
   );
 
+  useLivePolling(reload, 10_000);
   const maxPair = data
     ? Math.max(...data.profitByPair.map((p) => Math.abs(p.profitIdr)), 1)
     : 1;
@@ -162,7 +163,7 @@ export default function Analytics() {
             {data.allocation.length === 0 ? (
               <p className="muted">Belum ada alokasi modal.</p>
             ) : (
-              <>
+              <div className="alloc-wrap">
                 <Donut allocation={data.allocation} />
                 <ul className="alloc-legend">
                   {data.allocation.map((a, i) => (
@@ -176,7 +177,7 @@ export default function Analytics() {
                     </li>
                   ))}
                 </ul>
-              </>
+              </div>
             )}
           </section>
         </>

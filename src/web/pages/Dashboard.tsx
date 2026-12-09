@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { Bot, DashboardData, Health, TestnetBalance } from "../types";
 import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
-import { BotCard, ErrorBox, LineChart, Loading, RobotIcon, useLoad } from "../components/ui";
+import { BotCard, ErrorBox, LineChart, Loading, RobotIcon, useLivePolling, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
 
 const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
@@ -17,6 +17,8 @@ function TestnetBalanceCard() {
   const { data, error, loading, reload } = useLoad<TestnetBalance>(() =>
     api.get("/api/testnet-balance"),
   );
+  // Saldo testnet asli diperbarui berkala tanpa refresh manual.
+  useLivePolling(reload, 15_000);
   const [showAll, setShowAll] = useState(false);
   const balances = data?.balances ?? [];
   const shownBalances = showAll ? balances : balances.slice(0, 8);
@@ -38,8 +40,7 @@ function TestnetBalanceCard() {
         </button>
       </div>
       <p className="muted small testnet-note">
-        Saldo akun Binance Testnet, terpisah dari saldo paper di atas. Dana
-        uji, bukan uang asli.
+        Dana uji Binance Testnet, terpisah dari ekuitas paper di atas.
       </p>
 
       {loading && !data && <p className="muted small">Memuat saldo testnet…</p>}
@@ -70,19 +71,14 @@ function TestnetBalanceCard() {
               Tidak ada saldo aset di akun testnet.
             </p>
           ) : (
-            <ul className="activity-list">
+            <ul className="balance-grid">
               {shownBalances.map((b) => (
-                <li key={b.asset}>
-                  <div>
-                    <strong>{b.asset}</strong>
-                    <p className="muted small">
-                      Bebas {assetAmount(b.free)} · Terkunci{" "}
-                      {assetAmount(b.locked)}
-                    </p>
-                  </div>
-                  <strong>
-                    {assetAmount(b.total)} {b.asset}
-                  </strong>
+                <li key={b.asset} className="balance-row">
+                  <span className="balance-asset">{b.asset}</span>
+                  <span className="balance-amount">{assetAmount(b.total)}</span>
+                  <span className="muted small balance-detail">
+                    Bebas {assetAmount(b.free)} · Terkunci {assetAmount(b.locked)}
+                  </span>
                 </li>
               ))}
             </ul>
@@ -110,6 +106,8 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
   const { data, setData, error, loading, reload } = useLoad<DashboardData>(() =>
     api.get("/api/dashboard"),
   );
+  // Ekuitas, profit, P&L bot mengikuti pergerakan realtime.
+  useLivePolling(reload, 5_000);
   const [busyBot, setBusyBot] = useState<string | number | null>(null);
   const [showTopup, setShowTopup] = useState(false);
   const [amount, setAmount] = useState(250_000);
@@ -246,24 +244,23 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
       {notice && <p className="notice ok" role="status">{notice}</p>}
       {actionError && <p className="notice err" role="alert">{actionError}</p>}
 
-      <section className="stat-grid stat-grid-3" aria-label="Ringkasan performa">
-        <div className="card stat stat-center">
-          <span className="stat-icon pos" aria-hidden>↗</span>
-          <span className="muted">Total Profit</span>
-          <strong className={data.totalProfitIdr >= 0 ? "pos" : "neg"}>
-            {rpSigned(data.totalProfitIdr)}
-          </strong>
-        </div>
-        <div className="card stat stat-center">
-          <span className="stat-icon pie-icon" aria-hidden />
-          <span className="muted">Win Rate</span>
-          <strong>{pctPlain(data.winRate, 0)}</strong>
-        </div>
-        <div className="card stat stat-center">
-          <RobotIcon className="stat-robot" />
-          <span className="muted">Bot Aktif</span>
-          <strong>{data.activeBots} Bot</strong>
-        </div>
+      <section className="card" aria-label="Ringkasan performa">
+        <dl className="kv-grid kv-grid-3">
+          <div className="kv">
+            <dt>Total Profit</dt>
+            <dd className={data.totalProfitIdr >= 0 ? "pos" : "neg"}>
+              {rpSigned(data.totalProfitIdr)}
+            </dd>
+          </div>
+          <div className="kv">
+            <dt>Win Rate</dt>
+            <dd>{pctPlain(data.winRate, 0)}</dd>
+          </div>
+          <div className="kv">
+            <dt>Bot Aktif</dt>
+            <dd>{data.activeBots}</dd>
+          </div>
+        </dl>
       </section>
 
       <section>
@@ -275,7 +272,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
 
       <section>
         <div className="section-head">
-          <h2 className="section-title">Bot Aktif</h2>
+          <h2 className="section-title">Bot Saya</h2>
           <button type="button" className="link-btn" onClick={goBots}>
             Lihat semua
           </button>
@@ -285,9 +282,9 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
             Belum ada bot. Buka halaman Bot untuk membuat bot baru.
           </p>
         ) : (
-          <div className="card bot-list-card">
+          <div className="stack">
             {activeBots.map((bot) => (
-              <BotCard key={bot.id} bot={bot} compact busy={busyBot === bot.id} onOpenPanel={goBots} onToggle={toggleBot} onEmergencyStop={(b) => void botAction(b, "emergency-stop")} onReactivate={(b) => void botAction(b, "reactivate")}>
+              <BotCard key={bot.id} bot={bot} busy={busyBot === bot.id} onOpenPanel={goBots} onToggle={toggleBot} onEmergencyStop={(b) => void botAction(b, "emergency-stop")} onReactivate={(b) => void botAction(b, "reactivate")}>
                 <BotActionChart botId={bot.id} pair={bot.pair} />
               </BotCard>
             ))}
@@ -301,7 +298,7 @@ export default function Dashboard({ goBots, health }: { goBots: () => void; heal
           {data.activity.length === 0 ? (
             <p className="muted">Belum ada aktivitas.</p>
           ) : (
-            <ul className="activity-list">
+            <ul className="balance-grid">
               {data.activity.map((a) => (
                 <li key={a.id}>
                   <span className={`activity-icon ${a.amountIdr !== null && a.amountIdr >= 0 ? "icon-green" : "icon-purple"}`} aria-hidden>

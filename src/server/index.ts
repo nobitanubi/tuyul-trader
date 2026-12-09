@@ -18,6 +18,7 @@ import {
   validateCredentialValue,
 } from '../shared/credentials.js';
 import {
+  getKlines,
   getPrice,
   getTestnetAccountBalances,
   getUsdIdrRate,
@@ -1206,10 +1207,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
   }
 
-  // GET /api/bots/:id/activity-chart — grafik aksi bot ini saja:
-  // deret harga dari audit keputusan bot itu (harga testnet nyata saat
-  // tick) + harga kini, penanda beli/jual/tahan/pause/stop darurat,
-  // dan daftar aksi terakhir bot itu. Bot akun lain = 404.
+  // GET /api/bots/:id/activity-chart — grafik pergerakan bot ini saja:
+  // riwayat klines 1m Binance Testnet (60 candle) + harga kini yang
+  // dipolling frontend tiap 4 detik (?live=1 ringan), penanda
+  // beli/jual/tahan/pause/stop darurat dari audit bot itu, dan aksi
+  // terakhir bot itu. Bot akun lain = 404.
   const chartMatch = path.match(/^\/api\/bots\/(\d+)\/activity-chart$/);
   if (method === 'GET' && chartMatch) {
     const botId = Number(chartMatch[1]);
@@ -1227,12 +1229,30 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       .slice(0, 100)
       .reverse()
       .map((e) => ({ ts: e.createdAt, price: e.price as number, action: e.action, label: e.label }));
-    const current = await getPrice(bot.pair);
+    // ?live=1 = polling ringan tiap beberapa detik: harga kini +
+    // aksi terakhir saja, tanpa memuat ulang klines.
+    const liveOnly = url.searchParams.get('live') === '1';
+    const [current, klines] = await Promise.all([
+      getPrice(bot.pair),
+      liveOnly ? Promise.resolve(null) : getKlines(bot.pair, '1m', 60),
+    ]);
+    const candles = klines?.candles ?? [];
+    const firstClose = candles[0]?.close ?? null;
+    const lastPrice = current.price ?? candles[candles.length - 1]?.close ?? null;
+    const changePct =
+      firstClose !== null && lastPrice !== null && firstClose > 0
+        ? ((lastPrice - firstClose) / firstClose) * 100
+        : null;
     return sendJson(res, 200, {
       ts: nowIso(),
       bot,
       currentPrice: current.price,
       priceSource: current.source,
+      candles,
+      candlesSource: klines?.source ?? null,
+      interval: '1m',
+      windowMinutes: 60,
+      changePct,
       points,
       events: events.slice(0, 20),
     });

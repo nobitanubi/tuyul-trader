@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot } from "../types";
-import { pct, rp, riskLabel, strategyLabel } from "../format";
+import { pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 
 export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
@@ -9,8 +9,10 @@ export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
 
-  const reload = useCallback(async () => {
-    setLoading(true);
+  const reload = useCallback(async (options?: { silent?: boolean }) => {
+    // Polling realtime memakai silent: angka berubah di tempatnya
+    // tanpa flicker loading/layout bergeser.
+    if (!options?.silent) setLoading(true);
     setError(null);
     try {
       setData(await loaderRef.current());
@@ -27,6 +29,34 @@ export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   }, [reload]);
 
   return { data, setData, error, loading, reload };
+}
+
+/**
+ * Polling data berkala supaya angka mengikuti pergerakan bot
+ * realtime tanpa refresh manual. Berhenti saat tab tersembunyi,
+ * langsung muat ulang saat tab terlihat lagi. Endpoint yang
+ * di-poll semuanya GET baca-saja (tidak memutasi snapshot).
+ */
+export function useLivePolling(
+  reload: (options?: { silent?: boolean }) => Promise<void>,
+  intervalMs: number,
+) {
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  useEffect(() => {
+    const tick = () => {
+      if (!document.hidden) void reloadRef.current({ silent: true });
+    };
+    const timer = window.setInterval(tick, intervalMs);
+    const onVisibility = () => {
+      if (!document.hidden) void reloadRef.current({ silent: true });
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [intervalMs]);
 }
 
 export function Loading({ label = "Memuat data…" }: { label?: string }) {
@@ -167,8 +197,8 @@ export function BotCard({
   onOpenPanel,
   panelOpen = false,
   busy,
-  compact = false,
   children,
+  panel,
 }: {
   bot: Bot;
   /** Pause/Lanjut (toggle lama disatukan ke tombol ini). */
@@ -179,129 +209,93 @@ export function BotCard({
   onOpenPanel?: (bot: Bot) => void;
   panelOpen?: boolean;
   busy?: boolean;
-  /** Varian ringkas Dashboard ala konsep; default detail halaman Bot. */
+  /** @deprecated varian lama; layout kartu kini satu untuk semua halaman. */
   compact?: boolean;
+  /** Grafik pergerakan realtime bot ini. */
   children?: React.ReactNode;
+  /** Satu blok Atur & Detail, tampil di bawah tombol aksi. */
+  panel?: React.ReactNode;
 }) {
   const stopped = Boolean(bot.emergencyStopped);
   const active = bot.status === "aktif" && !stopped;
   const strategy = strategyLabel[bot.strategy] ?? bot.strategy;
   const statusText = stopped ? "Stop Darurat" : active ? "Aktif" : "Jeda";
-  // Tepat 3 tombol aksi sejajar horizontal:
-  // Atur & Detail | Pause/Lanjut (atau Aktifkan lagi) | Stop Darurat.
-  const actions = (
-    <div className="bot-card-actions">
-      <button
-        type="button"
-        className="btn btn-detail btn-bot-action"
-        aria-expanded={panelOpen}
-        disabled={busy || !onOpenPanel}
-        onClick={() => onOpenPanel?.(bot)}
-      >
-        Atur &amp; Detail
-      </button>
-      {stopped ? (
-        <button
-          type="button"
-          className="btn btn-primary btn-bot-action"
-          disabled={busy}
-          onClick={() => onReactivate(bot)}
-        >
-          Aktifkan lagi
-        </button>
-      ) : (
-        <button
-          type="button"
-          className="btn btn-outline btn-bot-action"
-          disabled={busy}
-          onClick={() => onToggle(bot)}
-        >
-          {active ? "Pause" : "Lanjut"}
-        </button>
-      )}
-      <button
-        type="button"
-        className="btn btn-danger btn-bot-action"
-        disabled={busy || stopped}
-        onClick={() => onEmergencyStop(bot)}
-      >
-        Stop Darurat
-      </button>
-    </div>
-  );
-  if (compact) {
-    return (
-      <article className="bot-row">
-        <div className="bot-row-main">
-          <div className="bot-info">
-            <div className="bot-title">
-              <strong>{bot.pair}</strong>
-              <span className="badge badge-strategy">{strategy}</span>
-              {stopped && <span className="badge badge-red">Stop Darurat</span>}
-            </div>
-            <p className="bot-meta">
-              Strategi: <strong>{strategy}</strong>
-            </p>
-            <p className="bot-meta">
-              Modal: <strong>{rp(bot.capitalIdr)}</strong>
-            </p>
-          </div>
-          <div className="bot-side">
-            <span className={stopped ? "neg bot-status" : active ? "pos bot-status" : "muted bot-status"}>
-              {statusText}
-            </span>
-          </div>
-        </div>
-        {actions}
-        {children}
-      </article>
-    );
-  }
+  const stale = bot.pnlRealtime === false;
+  // Urutan baca kartu: identitas -> status -> angka kunci ->
+  // grafik pergerakan -> aksi terakhir -> tepat 3 tombol sejajar.
   return (
     <article className={`bot-card ${active ? "active" : ""} ${stopped ? "emergency-stopped" : ""}`}>
       <div className="bot-head">
         <div className="bot-title">
-          <strong>{bot.pair}</strong>
+          <span className="bot-pair">{bot.pair}</span>
           <span className="badge badge-strategy">{strategy}</span>
-          {stopped && <span className="badge badge-red">Stop Darurat</span>}
         </div>
-        <div className="bot-head-right">
-          <span className={stopped ? "neg bot-status" : active ? "pos bot-status" : "muted bot-status"}>
-            {statusText}
-          </span>
-          <strong className={`bot-pnl ${bot.pnlPct >= 0 ? "pos" : "neg"}`}>
-            {pct(bot.pnlPct)} {bot.pnlPct >= 0 ? "↗" : "↘"}
-          </strong>
-        </div>
+        <span className={`status-pill ${stopped ? "status-stop" : active ? "status-on" : "status-pause"}`}>
+          <span className="status-dot" aria-hidden />
+          {statusText}
+        </span>
       </div>
-      <div className="bot-cols">
-        <div>
-          <span className="muted small">Strategi:</span>
-          <strong>{strategy}</strong>
+      <dl className="kv-grid kv-grid-4">
+        <div className="kv">
+          <dt>Modal</dt>
+          <dd>{rp(bot.capitalIdr)}</dd>
         </div>
-        <div>
-          <span className="muted small">Modal:</span>
-          <strong>{rp(bot.capitalIdr)}</strong>
+        <div className="kv">
+          <dt>P&amp;L{stale ? " (basi)" : ""}</dt>
+          <dd className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
+            {rpSigned(bot.pnlIdr)}
+            <span className="kv-sub">{pct(bot.pnlPct)}</span>
+          </dd>
         </div>
-        <div>
-          <span className="muted small">Risiko:</span>
-          <strong className={`risk-${bot.risk}`}>{riskLabel[bot.risk] ?? bot.risk}</strong>
+        <div className="kv">
+          <dt>Win Rate</dt>
+          <dd>{bot.winRate.toLocaleString("id-ID")}%</dd>
         </div>
-      </div>
-      <div className="bot-winrate">
-        <span className="muted small">ⓘ Win Rate:</span>
-        <div className="bot-winrate-bar">
-          <strong>{bot.winRate.toLocaleString("id-ID")}%</strong>
-          <div className="bar-track">
-            <div
-              className="bar-fill"
-              style={{ width: `${Math.min(100, Math.max(0, bot.winRate))}%` }}
-            />
-          </div>
+        <div className="kv">
+          <dt>Risiko</dt>
+          <dd className={`risk-${bot.risk}`}>{riskLabel[bot.risk] ?? bot.risk}</dd>
         </div>
-      </div>
-      {actions}
+      </dl>
       {children}
+      <div className="bot-card-actions">
+        <button
+          type="button"
+          className="btn btn-detail btn-bot-action"
+          aria-expanded={panelOpen}
+          disabled={busy || !onOpenPanel}
+          onClick={() => onOpenPanel?.(bot)}
+        >
+          Atur &amp; Detail
+        </button>
+        {stopped ? (
+          <button
+            type="button"
+            className="btn btn-primary btn-bot-action"
+            disabled={busy}
+            onClick={() => onReactivate(bot)}
+          >
+            Aktifkan lagi
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-outline btn-bot-action"
+            disabled={busy}
+            onClick={() => onToggle(bot)}
+          >
+            {active ? "Pause" : "Lanjut"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn btn-danger btn-bot-action"
+          disabled={busy || stopped}
+          onClick={() => onEmergencyStop(bot)}
+        >
+          Stop Darurat
+        </button>
+      </div>
+      {panel}
     </article>
   );
 }

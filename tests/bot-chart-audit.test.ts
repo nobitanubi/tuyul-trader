@@ -111,6 +111,12 @@ describe('grafik aksi per bot + sinkron modal + audit angka', () => {
     assert.equal(chartA.status, 200, JSON.stringify(chartA.body));
     assert.equal(chartA.body.bot.id, botA);
     assert.ok(Array.isArray(chartA.body.points));
+    assert.ok(Array.isArray(chartA.body.candles), 'riwayat klines untuk grafik');
+    assert.ok('changePct' in chartA.body && 'windowMinutes' in chartA.body);
+    const liveA = await api(`/api/bots/${botA}/activity-chart?live=1`, { cookie: alice });
+    assert.equal(liveA.status, 200);
+    assert.deepEqual(liveA.body.candles, [], 'polling live ringan tanpa klines ulang');
+    assert.ok(liveA.body.events.every((e: any) => e.botId === botA));
     assert.ok(chartA.body.events.length > 0);
     assert.ok(chartA.body.events.every((e: any) => e.botId === botA), 'grafik A hanya aksi bot A');
     assert.ok(chartA.body.events.some((e: any) => e.action === 'bot.pause'));

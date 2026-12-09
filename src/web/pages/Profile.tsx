@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
 import { rp } from "../format";
-import { ErrorBox, Loading, Toggle, useLoad } from "../components/ui";
+import { ErrorBox, Loading, Toggle, useLivePolling, useLoad } from "../components/ui";
 
 export default function Profile({
   onKillSwitchChange,
@@ -16,6 +16,8 @@ export default function Profile({
   const { data, setData, error, loading, reload } = useLoad<ProfileData>(() =>
     api.get("/api/profile"),
   );
+  // Ekuitas profil mengikuti pergerakan realtime.
+  useLivePolling(reload, 15_000);
   const health = useLoad<Health>(() => api.get("/api/health"));
   const [killSwitch, setKillSwitch] = useState<boolean | null>(null);
   const [maxRisk, setMaxRisk] = useState("");

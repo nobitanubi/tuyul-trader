@@ -123,6 +123,66 @@ export async function getPrice(
   }
 }
 
+// --- Klines testnet (riwayat awal grafik pergerakan bot) --------------------
+export interface Kline { ts: string; open: number; high: number; low: number; close: number }
+export interface KlinesResult {
+  symbol: string;
+  source: PriceSource;
+  ts: string;
+  interval: string;
+  candles: Kline[];
+}
+const klinesCache = new Map<string, { value: KlinesResult; expiresAt: number }>();
+
+/**
+ * Riwayat candle Binance Spot Testnet (GET /api/v3/klines) untuk
+ * mengisi grafik pergerakan bot sejak awal, lalu titik harga live
+ * menyambung. Cache server 15 detik per simbol+interval supaya
+ * polling grafik tidak membanjiri Binance. Gagal = candles kosong +
+ * source "unavailable" (tanpa garis karangan).
+ */
+export async function getKlines(
+  symbol: string,
+  interval: string = "1m",
+  limit: number = 60,
+  now: number = Date.now(),
+): Promise<KlinesResult> {
+  const ticker = normalizeSymbol(symbol);
+  const safeInterval = ["1m", "3m", "5m", "15m"].includes(interval) ? interval : "1m";
+  const safeLimit = Math.min(200, Math.max(1, Math.floor(limit) || 60));
+  const key = `${ticker}:${safeInterval}:${safeLimit}`;
+  const cached = klinesCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.value;
+  try {
+    const url = `${testnetBaseUrl()}/api/v3/klines?symbol=${ticker}&interval=${safeInterval}&limit=${safeLimit}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(3_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = (await res.json()) as unknown;
+    if (!Array.isArray(raw)) throw new Error("klines tidak valid");
+    const candles: Kline[] = [];
+    for (const row of raw) {
+      if (!Array.isArray(row)) continue;
+      const openTime = Number(row[0]);
+      const open = Number(row[1]); const high = Number(row[2]);
+      const low = Number(row[3]); const close = Number(row[4]);
+      if (![openTime, open, high, low, close].every((v) => Number.isFinite(v) && v > 0)) continue;
+      candles.push({ ts: new Date(openTime).toISOString(), open, high, low, close });
+    }
+    if (candles.length === 0) throw new Error("klines kosong");
+    const value: KlinesResult = {
+      symbol, source: "binance-testnet", ts: new Date(now).toISOString(),
+      interval: safeInterval, candles,
+    };
+    klinesCache.set(key, { value, expiresAt: now + 15_000 });
+    return value;
+  } catch {
+    return {
+      symbol, source: "unavailable", ts: new Date(now).toISOString(),
+      interval: safeInterval, candles: [],
+    };
+  }
+}
+
 // --- Kurs USD/IDR -----------------------------------------------------------
 // Angka IDR aplikasi berasal dari harga USDT testnet x kurs USD/IDR.
 // Kurs diambil dari Frankfurter (data referensi ECB, diperbarui harian)

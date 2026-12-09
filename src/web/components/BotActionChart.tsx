@@ -1,164 +1,266 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { BotActionChartData } from "../types";
-import { dateTime, relativeDateTime } from "../format";
+import { relativeDateTime } from "../format";
 
-const POLL_MS = 7_000;
+const POLL_MS = 4_000;
 
 const MARKERS: Record<string, { symbol: string; className: string; label: string }> = {
   buy: { symbol: "▲", className: "marker-buy", label: "Beli" },
   sell: { symbol: "▼", className: "marker-sell", label: "Jual" },
-  hold: { symbol: "●", className: "marker-hold", label: "Tahan/Analisa" },
+  hold: { symbol: "●", className: "marker-hold", label: "Tahan" },
   "bot.pause": { symbol: "❚❚", className: "marker-pause", label: "Pause" },
-  "bot.emergency_stop": { symbol: "■", className: "marker-stop", label: "Stop Darurat" },
+  "bot.emergency_stop": { symbol: "■", className: "marker-stop", label: "Stop" },
 };
 
+interface LivePoint { ts: string; price: number }
+
+const fmtPrice = (v: number) =>
+  v.toLocaleString("id-ID", { maximumFractionDigits: v >= 100 ? 2 : 6 });
+const fmtTime = (iso: string) =>
+  new Date(iso).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+const fmtClock = (iso: string) =>
+  new Date(iso).toLocaleTimeString("id-ID", {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+
 /**
- * Grafik aksi satu bot, di dalam kartu bot itu sendiri: deret harga
- * Binance Testnet nyata yang dicatat server pada tiap keputusan bot
- * ini + harga kini, dengan penanda beli/jual/tahan/pause/stop
- * darurat, dan daftar aksi terakhir bot ini saja. Polling 7 detik,
- * berhenti saat tab tersembunyi. Kosong tampil kosong.
+ * Grafik pergerakan satu bot, di dalam kartu bot itu sendiri.
+ * Riwayat awal: klines 1m Binance Testnet (60 candle) dari server.
+ * Live: polling harga kini tiap 4 detik (?live=1) dan titiknya
+ * disambungkan ke garis, jadi garis benar-benar bergerak. Polling
+ * hanya saat tab terlihat DAN kartu masuk viewport. Penanda aksi
+ * bot ini (beli/jual/tahan/pause/stop) di titik waktunya. Harga
+ * gagal diambil = status tidak tersedia, tanpa garis karangan.
  */
 export function BotActionChart({ botId, pair }: { botId: number | string; pair: string }) {
   const [data, setData] = useState<BotActionChartData | null>(null);
+  const [livePoints, setLivePoints] = useState<LivePoint[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const timer = useRef<number | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const visibleRef = useRef(true);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (liveOnly: boolean) => {
     try {
-      setData(await api.get<BotActionChartData>(`/api/bots/${botId}/activity-chart`));
+      const next = await api.get<BotActionChartData>(
+        `/api/bots/${botId}/activity-chart${liveOnly ? "?live=1" : ""}`,
+      );
+      setData((prev) =>
+        liveOnly && prev
+          ? { ...next, candles: prev.candles, candlesSource: prev.candlesSource }
+          : next,
+      );
+      if (next.currentPrice !== null) {
+        setLivePoints((prev) => {
+          const point = { ts: next.ts, price: next.currentPrice as number };
+          const last = prev[prev.length - 1];
+          if (last && last.ts === point.ts) return prev;
+          // Jendela geser 60 menit mengikuti klines.
+          const cutoff = Date.now() - 60 * 60_000;
+          return [...prev.filter((p) => new Date(p.ts).getTime() >= cutoff), point].slice(-240);
+        });
+      }
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Gagal memuat grafik aksi bot.");
+      setError(e instanceof Error ? e.message : "Gagal memuat grafik bot.");
     }
   }, [botId]);
 
   useEffect(() => {
-    void load();
-    const start = () => {
-      if (timer.current !== null) return;
-      timer.current = window.setInterval(() => void load(), POLL_MS);
+    void load(false);
+    const tick = () => {
+      if (!document.hidden && visibleRef.current) void load(true);
     };
-    const stop = () => {
-      if (timer.current !== null) {
-        window.clearInterval(timer.current);
-        timer.current = null;
-      }
-    };
+    const timer = window.setInterval(tick, POLL_MS);
     const onVisibility = () => {
-      if (document.hidden) stop();
-      else {
-        void load();
-        start();
-      }
+      if (!document.hidden && visibleRef.current) void load(true);
     };
-    if (!document.hidden) start();
     document.addEventListener("visibilitychange", onVisibility);
+    let observer: IntersectionObserver | null = null;
+    if (rootRef.current && "IntersectionObserver" in window) {
+      observer = new IntersectionObserver(
+        (entries) => {
+          visibleRef.current = entries.some((e) => e.isIntersecting);
+          if (visibleRef.current && !document.hidden) void load(true);
+        },
+        { threshold: 0.05 },
+      );
+      observer.observe(rootRef.current);
+    }
     return () => {
-      stop();
+      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
+      observer?.disconnect();
     };
   }, [load]);
 
-  const points = data
-    ? [
-        ...data.points,
-        ...(data.currentPrice !== null
-          ? [{ ts: data.ts, price: data.currentPrice, action: "now", label: "Harga kini" }]
-          : []),
-      ]
-    : [];
+  const candles = data?.candles ?? [];
+  const series: LivePoint[] = [
+    ...candles.map((c) => ({ ts: c.ts, price: c.close })),
+    ...livePoints.filter(
+      (p) => candles.length === 0 || new Date(p.ts).getTime() > new Date(candles[candles.length - 1].ts).getTime(),
+    ),
+  ];
+  const currentPrice = data?.currentPrice ?? null;
+  const firstPrice = series[0]?.price ?? null;
+  const lastPrice = currentPrice ?? series[series.length - 1]?.price ?? null;
+  const changePct =
+    firstPrice !== null && lastPrice !== null && firstPrice > 0
+      ? ((lastPrice - firstPrice) / firstPrice) * 100
+      : data?.changePct ?? null;
+  const up = (changePct ?? 0) >= 0;
+
   const w = 340;
-  const h = 130;
-  const pad = 12;
-  const prices = points.map((p) => p.price);
-  const min = prices.length ? Math.min(...prices) : 0;
-  const max = prices.length ? Math.max(...prices) : 1;
-  const range = max - min || Math.max(1, max * 0.01);
-  const x = (i: number) =>
-    points.length === 1 ? w / 2 : pad + (i * (w - pad * 2)) / (points.length - 1);
-  const y = (v: number) => h - 18 - ((v - min) / range) * (h - 38);
-  const line = points.map((p, i) => `${x(i)},${y(p.price)}`).join(" ");
-  const fmtPrice = (v: number) =>
-    v.toLocaleString("id-ID", { maximumFractionDigits: 8 });
+  const h = 118;
+  const padL = 6;
+  const padR = 46;
+  const padT = 10;
+  const padB = 18;
+  const times = series.map((p) => new Date(p.ts).getTime());
+  const prices = series.map((p) => p.price);
+  const tMin = times.length ? Math.min(...times) : 0;
+  const tMax = times.length ? Math.max(...times) : 1;
+  const pMin = prices.length ? Math.min(...prices) : 0;
+  const pMax = prices.length ? Math.max(...prices) : 1;
+  const pRange = pMax - pMin || Math.max(pMax * 0.002, 1e-9);
+  const x = (t: number) =>
+    tMax === tMin ? (padL + w - padR) / 2 : padL + ((t - tMin) / (tMax - tMin)) * (w - padL - padR);
+  const y = (v: number) => padT + (1 - (v - pMin) / pRange) * (h - padT - padB);
+  const line = series.map((p) => `${x(new Date(p.ts).getTime())},${y(p.price)}`).join(" ");
+  const area = series.length
+    ? `${x(times[0])},${h - padB} ${line} ${x(times[times.length - 1])},${h - padB}`
+    : "";
+  const priceAt = (t: number): number | null => {
+    if (!series.length) return null;
+    let best = series[0];
+    for (const p of series) {
+      if (Math.abs(new Date(p.ts).getTime() - t) < Math.abs(new Date(best.ts).getTime() - t)) best = p;
+    }
+    return best.price;
+  };
+  const markers = (data?.events ?? [])
+    .filter((e) => MARKERS[e.action])
+    .map((e) => {
+      const t = new Date(e.createdAt).getTime();
+      const price = e.price ?? priceAt(t);
+      return price === null || t < tMin || t > Math.max(tMax, Date.now())
+        ? null
+        : { event: e, t, price };
+    })
+    .filter((m): m is NonNullable<typeof m> => m !== null)
+    .slice(0, 24);
+  const lastEvent = data?.events[0] ?? null;
+  const unavailable = data !== null && series.length === 0 && currentPrice === null;
 
   return (
-    <div className="bot-action-chart" aria-label={`Grafik aksi bot ${pair}`}>
-      <div className="monitor-head">
-        <span>Aksi Bot {pair}</span>
+    <div className="bot-chart" ref={rootRef} aria-label={`Grafik pergerakan bot ${pair}`}>
+      <div className="bot-chart-head">
+        <div className="bot-chart-price">
+          <span className="kv-label">Harga {pair} · 1m</span>
+          <span className="bot-chart-now">
+            {currentPrice !== null ? `${fmtPrice(currentPrice)} USDT` : "Tidak tersedia"}
+            {changePct !== null && (
+              <span className={up ? "pos" : "neg"}>
+                {" "}{up ? "↗" : "↘"} {changePct >= 0 ? "+" : ""}
+                {changePct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%
+                <span className="muted"> /60 mnt</span>
+              </span>
+            )}
+          </span>
+        </div>
         <span className="monitor-live">
-          <span className="online-dot" aria-hidden />
-          Realtime
+          <span className={`online-dot ${currentPrice === null ? "dot-off" : ""}`} aria-hidden />
+          {currentPrice === null ? "Offline" : "Live 4 dtk"}
         </span>
       </div>
-      <p className="muted small">
-        {data?.currentPrice !== null && data?.currentPrice !== undefined
-          ? `Harga kini ${fmtPrice(data.currentPrice)} USDT · Binance Testnet · ${dateTime(data.ts)}`
-          : "Harga kini tidak tersedia dari Binance Testnet."}
-      </p>
+
       {error && !data && <p className="notice err" role="alert">{error}</p>}
-      {!data && !error && <p className="muted small">Memuat grafik aksi bot…</p>}
-      {data && points.length === 0 && (
-        <p className="muted small">
-          Belum ada titik harga/aksi tercatat untuk bot ini. Grafik terisi
-          dari keputusan engine bot ini pada tick berikutnya.
+      {!data && !error && <p className="muted small">Memuat grafik pergerakan…</p>}
+      {unavailable && (
+        <p className="notice err" role="alert">
+          Harga Binance Testnet tidak tersedia saat ini, grafik tidak
+          ditampilkan daripada mengarang garis.
         </p>
       )}
-      {data && points.length > 0 && (
-        <svg viewBox={`0 0 ${w} ${h}`} role="img" className="bot-chart-svg"
-          aria-label={`Grafik harga ${pair}, ${points.length} titik, terakhir ${fmtPrice(points[points.length - 1].price)} USDT`}>
-          {[0.3, 0.65].map((f) => (
-            <line key={f} x1={pad} x2={w - pad} y1={h * f} y2={h * f} className="chart-grid" />
+      {data && series.length > 0 && (
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          role="img"
+          className="bot-chart-svg"
+          aria-label={`Grafik harga ${pair} 60 menit, terakhir ${lastPrice !== null ? fmtPrice(lastPrice) : "-"} USDT`}
+        >
+          <defs>
+            <linearGradient id={`botFill-${botId}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={up ? "#2ee6a8" : "#fb7185"} stopOpacity="0.32" />
+              <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0.03" />
+            </linearGradient>
+          </defs>
+          {[pMax, (pMax + pMin) / 2, pMin].map((v, i) => (
+            <g key={i}>
+              <line x1={padL} x2={w - padR} y1={y(v)} y2={y(v)} className="chart-grid" />
+              <text x={w - padR + 5} y={y(v) + 3.5} className="chart-label">{fmtPrice(v)}</text>
+            </g>
           ))}
-          {points.length > 1 && (
-            <polyline points={line} fill="none" stroke="#4ade80" strokeWidth="2.5"
-              strokeLinecap="round" strokeLinejoin="round" />
+          {series.length > 1 && <polygon points={area} fill={`url(#botFill-${botId})`} />}
+          {series.length > 1 && (
+            <polyline
+              points={line} fill="none"
+              stroke={up ? "#4ade80" : "#fb7185"} strokeWidth="2.2"
+              strokeLinecap="round" strokeLinejoin="round"
+            />
           )}
-          {points.map((p, i) => {
-            const marker = MARKERS[p.action];
+          {markers.map(({ event, t, price }) => {
+            const marker = MARKERS[event.action];
             return (
-              <g key={`${p.ts}-${i}`}>
-                <circle cx={x(i)} cy={y(p.price)} r={p.action === "now" ? 4.5 : 3}
-                  className={marker ? `chart-marker ${marker.className}` : "chart-dot"} />
-                {marker && (
-                  <text x={x(i)} y={Math.max(10, y(p.price) - 8)} textAnchor="middle"
-                    className={`chart-marker-text ${marker.className}`}>
-                    {marker.symbol}
-                  </text>
-                )}
+              <g key={event.id}>
+                <circle cx={x(t)} cy={y(price)} r="3" className={`chart-marker ${marker.className}`} />
+                <text
+                  x={x(t)} y={Math.max(9, y(price) - 7)}
+                  textAnchor="middle"
+                  className={`chart-marker-text ${marker.className}`}
+                >
+                  {marker.symbol}
+                </text>
               </g>
             );
           })}
-          <text x={pad} y={h - 4} className="chart-label">{fmtPrice(min)}</text>
-          <text x={w - pad} y={h - 4} textAnchor="end" className="chart-label">{fmtPrice(max)}</text>
+          {lastPrice !== null && series.length > 0 && (
+            <circle
+              cx={x(times[times.length - 1])} cy={y(lastPrice)} r="4"
+              className={`chart-live-dot ${up ? "marker-buy" : "marker-sell"}`}
+            />
+          )}
+          <text x={padL} y={h - 4} className="chart-label">{fmtTime(series[0].ts)}</text>
+          <text x={w - padR} y={h - 4} textAnchor="end" className="chart-label">
+            {fmtTime(series[series.length - 1].ts)}
+          </text>
         </svg>
       )}
-      <p className="chart-legend muted small">
-        <span className="marker-buy">▲ Beli</span>{" "}
-        <span className="marker-sell">▼ Jual</span>{" "}
-        <span className="marker-hold">● Tahan/Analisa</span>{" "}
-        <span className="marker-pause">❚❚ Pause</span>{" "}
-        <span className="marker-stop">■ Stop Darurat</span>
+
+      <div className="bot-chart-foot">
+        <span className="chart-legend">
+          <span className="marker-buy">▲ Beli</span>
+          <span className="marker-sell">▼ Jual</span>
+          <span className="marker-hold">● Tahan</span>
+          <span className="marker-pause">❚❚ Pause</span>
+          <span className="marker-stop">■ Stop</span>
+        </span>
+        <span className="muted">
+          Binance Testnet{data ? ` · ${fmtClock(data.ts)}` : ""}
+        </span>
+      </div>
+      <p className="bot-last-action">
+        <span className="kv-label">Aksi terakhir</span>
+        {lastEvent ? (
+          <span>
+            {lastEvent.label}
+            {lastEvent.price !== null ? ` · ${fmtPrice(lastEvent.price)} USDT` : ""}
+            <span className="muted"> · {relativeDateTime(lastEvent.createdAt)} · {lastEvent.detail}</span>
+          </span>
+        ) : (
+          <span className="muted">Belum ada aksi tercatat untuk bot ini.</span>
+        )}
       </p>
-      {data && data.events.length > 0 && (
-        <ul className="monitor-feed bot-action-feed">
-          {data.events.slice(0, 5).map((event) => (
-            <li key={event.id}>
-              <p>
-                {event.label}
-                {event.price !== null ? ` · ${fmtPrice(event.price)} USDT` : ""}
-              </p>
-              <p className="muted small">
-                {relativeDateTime(event.createdAt)} · {event.detail}
-              </p>
-            </li>
-          ))}
-        </ul>
-      )}
-      {data && data.events.length === 0 && (
-        <p className="muted small">Belum ada aksi tercatat untuk bot ini.</p>
-      )}
     </div>
   );
 }

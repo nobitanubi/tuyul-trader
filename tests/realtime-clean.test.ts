@@ -12,7 +12,7 @@ import { runEngineTick } from '../src/server/engine.js';
 import { serializeDb } from '../src/server/store.js';
 import { sessionAccount, verifyLogin } from '../src/server/auth.js';
 import { testnetCredentialStatus } from '../src/shared/credentials.js';
-import { getPrice } from '../src/shared/binance.js';
+import { getKlines, getPrice } from '../src/shared/binance.js';
 
 const realFetch = globalThis.fetch;
 after(() => {
@@ -53,6 +53,27 @@ describe('engine + harga realtime', () => {
       .get() as { c: number };
     assert.equal(auditRow.c, 1);
     db.close();
+  });
+
+  it('klines testnet terparse; fetch gagal -> candles kosong unavailable', async () => {
+    globalThis.fetch = (async (url: string) => {
+      assert.match(String(url), /\/api\/v3\/klines\?symbol=BTCUSDT&interval=1m&limit=60/);
+      return new Response(JSON.stringify([
+        [1700000000000, '100', '110', '90', '105', '1'],
+        [1700000060000, '105', '115', '95', '112', '1'],
+        ['rusak'],
+      ]), { status: 200 });
+    }) as typeof fetch;
+    const ok = await getKlines('BTC/USDT', '1m', 60, 1700000120000);
+    assert.equal(ok.source, 'binance-testnet');
+    assert.equal(ok.candles.length, 2);
+    assert.equal(ok.candles[1].close, 112);
+    assert.equal(ok.candles[0].ts, new Date(1700000000000).toISOString());
+
+    globalThis.fetch = (async () => { throw new Error('putus'); }) as typeof fetch;
+    const gagal = await getKlines('ETH/USDT', '1m', 60, 1700000120000);
+    assert.equal(gagal.source, 'unavailable');
+    assert.deepEqual(gagal.candles, []);
   });
 
   it('engine melewati bot stop darurat walau status aktif di DB', async () => {

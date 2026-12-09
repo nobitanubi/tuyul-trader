@@ -157,6 +157,11 @@ export interface BotActionChartData {
   bot: Bot;
   currentPrice: number | null;
   priceSource: "binance-testnet" | "unavailable";
+  candles: { ts: string; open: number; high: number; low: number; close: number }[];
+  candlesSource: "binance-testnet" | "unavailable" | null;
+  interval: string;
+  windowMinutes: number;
+  changePct: number | null;
   points: { ts: string; price: number; action: string; label: string }[];
   events: BotActivityEvent[];
 }

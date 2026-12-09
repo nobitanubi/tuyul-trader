@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { TransactionsData, TxFilter } from "../types";
 import { num, relativeDateTime, rp, rpSigned } from "../format";
-import { ErrorBox, Loading, useLoad } from "../components/ui";
+import { ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
 
 const FILTERS: { key: TxFilter; label: string }[] = [
   { key: "all", label: "Semua" },
@@ -28,6 +28,7 @@ export default function Transactions() {
     [filter],
   );
 
+  useLivePolling(reload, 10_000);
   const items = data
     ? data.items
         .filter((tx) => tx.pair.toLowerCase().includes(query.trim().toLowerCase()))
@@ -82,20 +83,27 @@ export default function Transactions() {
         <ErrorBox message={error} onRetry={reload} />
       ) : data ? (
         <>
-          <section className="card profit-hero" aria-label="Ringkasan transaksi">
-            <p className="profit-hero-label">
-              <span aria-hidden>↗</span> Profit Hari Ini
-            </p>
-            <p className={`profit-hero-amount ${data.summary.profitTodayIdr >= 0 ? "pos" : "neg"}`}>
-              {rpSigned(data.summary.profitTodayIdr)}
-            </p>
-            <div className="profit-hero-row">
-              <span>
-                <span className="pos" aria-hidden>▥</span> {num(data.summary.count)} transaksi
-              </span>
-              <span className="pos">◎ {num(data.summary.profitCount)} profit</span>
-              <span className="neg">↓ {num(data.summary.lossCount)} loss</span>
-            </div>
+          <section className="card" aria-label="Ringkasan transaksi">
+            <dl className="kv-grid kv-grid-4">
+              <div className="kv">
+                <dt>Profit Hari Ini</dt>
+                <dd className={data.summary.profitTodayIdr >= 0 ? "pos" : "neg"}>
+                  {rpSigned(data.summary.profitTodayIdr)}
+                </dd>
+              </div>
+              <div className="kv">
+                <dt>Transaksi</dt>
+                <dd>{num(data.summary.count)}</dd>
+              </div>
+              <div className="kv">
+                <dt>Profit</dt>
+                <dd className="pos">{num(data.summary.profitCount)}</dd>
+              </div>
+              <div className="kv">
+                <dt>Loss</dt>
+                <dd className="neg">{num(data.summary.lossCount)}</dd>
+              </div>
+            </dl>
           </section>
 
           <div className="chip-row scroll-x" role="tablist" aria-label="Filter transaksi">

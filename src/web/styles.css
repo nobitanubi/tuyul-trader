@@ -673,3 +673,155 @@ section > .section-head { margin-bottom: 12px; }
 .chart-marker-text { font-size: 10px; font-weight: 400; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 2px; }
 .bot-action-feed li { padding: 7px 0; }
+
+/* ===== Rombak layout padat informasi (audit kartu) =====
+   Hierarki sekali lihat: identitas -> status -> angka kunci
+   (label kecil di atas nilai, grid sejajar) -> grafik -> aksi.
+   Spasi konsisten 8/12, tanpa blok kosong besar/teks berulang. */
+:root { --radius: 16px; }
+.main { padding: calc(10px + env(safe-area-inset-top)) 12px 124px; }
+.page { gap: 12px; }
+.card, .bot-card { padding: 14px; }
+.app-title, .page-title-big { font-size: 1.55rem; }
+.greeting { font-size: 1.05rem; color: var(--muted); margin-top: -6px; }
+.section-title { font-size: 1.08rem; margin-bottom: 8px; }
+.card-title { font-size: 1.05rem; }
+.section-head { margin-bottom: 8px; }
+.stack { gap: 12px; }
+
+/* Label kecil di atas nilai, nilai sejajar dalam grid */
+.kv-label, .kv dt {
+  display: block; color: var(--muted); font-size: .72rem;
+  letter-spacing: .04em; text-transform: uppercase;
+}
+.kv-grid { display: grid; gap: 10px 12px; margin: 0; }
+.kv-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.kv-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.kv { min-width: 0; }
+.kv dd {
+  margin: 2px 0 0; font-size: 1rem; line-height: 1.25;
+  overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.kv-sub { display: block; font-size: .8rem; }
+@media (max-width: 420px) {
+  .kv-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kv-grid-3 .kv dd { font-size: .92rem; }
+}
+
+/* Kartu bot utuh */
+.bot-head { align-items: center; }
+.bot-pair { font-size: 1.18rem; }
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  font-size: .8rem; padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--border);
+}
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.status-on { color: var(--mint); border-color: rgba(74,222,128,.55); }
+.status-pause { color: #fbbf24; border-color: rgba(251,191,36,.5); }
+.status-stop { color: #fda4af; border-color: rgba(251,113,133,.6); }
+.bot-card .kv-grid { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(124,108,240,.25); }
+.bot-card-actions { margin-top: 12px; }
+
+/* Grafik pergerakan realtime per bot */
+.bot-chart { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(124,108,240,.25); }
+.bot-chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.bot-chart-now { display: block; font-size: 1.12rem; font-variant-numeric: tabular-nums; margin-top: 1px; }
+.bot-chart-svg { width: 100%; height: auto; display: block; margin-top: 4px; }
+.chart-live-dot { stroke: #0b1030; stroke-width: 1.5; animation: live-pulse 1.6s ease-in-out infinite; }
+@keyframes live-pulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
+.dot-off { background: var(--red); box-shadow: 0 0 10px var(--red); }
+.bot-chart-foot {
+  display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  font-size: .76rem; margin-top: 2px;
+}
+.chart-legend { display: inline-flex; flex-wrap: wrap; gap: 2px 9px; }
+.bot-last-action {
+  margin-top: 8px; padding-top: 8px; font-size: .88rem;
+  border-top: 1px solid rgba(124,108,240,.22);
+  display: flex; flex-direction: column; gap: 1px;
+}
+
+/* Hero + ringkasan padat */
+.hero { padding: 14px; }
+.hero-balance { font-size: clamp(1.3rem, 5.4vw, 1.8rem); font-variant-numeric: tabular-nums; }
+.btn-topup { padding: 8px 13px; }
+.chart-card { padding: 8px 6px 2px; }
+.activity-list li { padding: 9px 0; gap: 10px; }
+.activity-icon { width: 34px; height: 34px; font-size: 1.1rem; }
+.activity-icon svg { width: 21px; height: 21px; }
+
+/* Saldo testnet: baris grid padat */
+.balance-grid { list-style: none; margin: 0; padding: 0; }
+.balance-row {
+  display: grid; grid-template-columns: 64px 1fr auto; gap: 4px 10px;
+  align-items: baseline; padding: 7px 0;
+  border-top: 1px solid rgba(124,108,240,.22);
+  font-variant-numeric: tabular-nums;
+}
+.balance-row:first-child { border-top: none; padding-top: 2px; }
+.balance-amount { text-align: right; }
+.balance-detail { grid-column: 2 / -1; text-align: right; }
+.testnet-note { margin-bottom: 6px; }
+
+/* Panel pantau global: tabel ringkas */
+.monitor-note { margin: 2px 0 6px; }
+.monitor-bots { gap: 0; margin: 4px 0; }
+.monitor-bot {
+  display: grid; grid-template-columns: 1fr auto; gap: 1px 10px;
+  padding: 8px 0; border-top: 1px solid rgba(124,108,240,.22);
+  align-items: baseline; font-variant-numeric: tabular-nums;
+}
+.monitor-bot:first-child { border-top: none; }
+.monitor-bot-price { text-align: right; }
+.monitor-bot-last { grid-column: 1 / -1; }
+.monitor-feed { margin-top: 4px; }
+.monitor-event {
+  display: grid; grid-template-columns: 76px 1fr auto; gap: 10px;
+  padding: 7px 0; align-items: baseline; font-variant-numeric: tabular-nums;
+}
+.monitor-event-main { min-width: 0; overflow-wrap: anywhere; }
+
+/* Transaksi padat */
+.tx-cards { gap: 9px; }
+.tx-card { padding: 16px 14px 11px; border-radius: 14px; }
+.tx-pair { font-size: 1.08rem; }
+.tx-amount { font-size: 1.02rem; font-variant-numeric: tabular-nums; }
+.chip-lg { padding: 9px 16px; font-size: .95rem; }
+
+/* Analitik padat */
+.profit-big { font-size: 1.7rem; margin: 1px 0 4px; font-variant-numeric: tabular-nums; }
+.metric-grid { gap: 9px; margin-top: 9px; }
+.metric-card { padding: 11px 12px; gap: 9px; border-radius: 13px; }
+.metric-card strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.metric-icon { font-size: 1.3rem; }
+.pair-bars { gap: 10px; }
+.pair-track { height: 12px; }
+.alloc-title { margin-top: 16px; }
+.alloc-wrap { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; align-items: center; }
+.donut { width: 118px; height: 118px; margin: 0; }
+.alloc-legend { justify-content: flex-start; flex-direction: column; gap: 5px; }
+
+/* Profil padat */
+.profile-head { padding: 14px; gap: 14px; }
+.avatar { width: 72px; height: 72px; }
+.avatar svg { width: 40px; height: 40px; }
+.profile-name { font-size: 1.4rem; }
+.profile-balance { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.profile-balance-label { margin-top: 8px; font-size: .8rem; }
+.tier-pill { margin-top: 5px; padding: 3px 11px; font-size: .8rem; }
+.menu-stack { gap: 8px; }
+.menu-row { padding: 11px 14px; border-radius: 14px; gap: 11px; }
+.menu-icon { width: 30px; height: 30px; font-size: 1.2rem; }
+.menu-label { font-size: 1rem; }
+.btn-logout, .btn-create-bot { padding: 14px 18px; font-size: 1.08rem; }
+
+/* Form dalam blok bot: 2 kolom padat */
+.bot-panel .edit-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.bot-panel .edit-form .field:first-child { grid-column: 1 / -1; }
+.bot-panel .edit-form .btn { grid-column: 1 / -1; }
+.bot-panel > .btn { margin-top: 10px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .chart-live-dot { animation: none; }
+}

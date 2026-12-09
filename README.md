@@ -134,15 +134,25 @@ Aturan keamanan:
   **Aktifkan lagi** di kartu yang sama ditekan; posisi tidak dijual
   otomatis. Kill switch global akun di Profil tetap menghentikan
   semua bot akun.
-- Panel **Pantau Aksi Bot** di halaman Bot memperbarui sendiri tiap
-  7 detik (berhenti saat tab tidak terlihat): status + harga pasar
-  realtime Binance Testnet tiap bot dan umpan keputusan/aksi engine
-  terakhir (beli/jual/tahan, harga yang dipakai, alasan, waktu) dari
-  log server akun yang login. Selain itu tiap kartu bot (halaman Bot
-  dan Dashboard) punya grafik aksi bot itu sendiri: deret harga
-  testnet nyata dari audit keputusan bot tersebut + harga kini,
-  penanda beli/jual/tahan-analisa/pause/stop darurat, dan daftar aksi
-  terakhir bot itu saja, polling 7 detik.
+- Tidak ada panel pantau terpisah: fungsi pantau hidup di dalam
+  kartu tiap bot (halaman
+  Bot dan Dashboard) punya grafik pergerakan bot itu sendiri:
+  riwayat klines 1m Binance Testnet 60 candle, lalu harga kini
+  dipolling tiap 4 detik (hanya saat tab terlihat dan kartu masuk
+  layar) dan disambungkan ke garis, lengkap harga terakhir,
+  perubahan % 60 menit, sumbu harga/waktu, penanda
+  beli/jual/tahan/pause/stop darurat, dan aksi terakhir bot itu.
+- Semua angka terkait pergerakan bot ikut berubah realtime tanpa
+  refresh manual: Dashboard (ekuitas, profit, P&L bot) dan halaman
+  Bot polling 5 detik, Transaksi dan Analitik 10 detik, Profil dan
+  saldo Testnet 15 detik. Polling hanya GET baca-saja (snapshot
+  tidak dimutasi), berhenti saat tab tersembunyi, dan angka berubah
+  di tempatnya tanpa flicker loading. Harga tidak tersedia =
+  angka P&L ditandai basi, grafik menampilkan status tidak
+  tersedia, bukan garis karangan.
+- Layout kartu padat informasi: identitas -> status -> angka kunci
+  (label kecil di atas nilai dalam grid sejajar) -> grafik -> aksi
+  terakhir -> 3 tombol aksi. Tanpa font bold.
 
 Variabel env lengkap ada di `.env.example`.
 

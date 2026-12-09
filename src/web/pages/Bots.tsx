@@ -2,8 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy } from "../types";
 import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
-import { BotCard, ErrorBox, Loading, RobotIcon, useLoad } from "../components/ui";
-import { BotMonitor } from "../components/BotMonitor";
+import { BotCard, ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
 
 const PAIRS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"];
@@ -12,6 +11,8 @@ export default function Bots() {
   const { data, setData, error, loading, reload } = useLoad<BotsData>(() =>
     api.get("/api/bots"),
   );
+  // Angka bot (P&L, status, ringkasan) mengikuti pergerakan realtime.
+  useLivePolling(reload, 5_000);
   const [busy, setBusy] = useState<string | number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -177,30 +178,27 @@ export default function Bots() {
         </button>
       </div>
 
-      <section className="card bot-summary" aria-label="Ringkasan bot">
-        <div>
-          <RobotIcon className="summary-robot robot-purple" />
-          <span className="muted">{num(data.summary.total)} Bot</span>
-          <strong>{num(data.summary.total)} Bot</strong>
-        </div>
-        <div>
-          <RobotIcon className="summary-robot robot-green" />
-          <span className="muted">{num(data.summary.active)} Aktif</span>
-          <strong className="pos">{num(data.summary.active)} Aktif</strong>
-        </div>
-        <div>
-          <span className="stat-icon pos" aria-hidden>↗</span>
-          <span className="muted">Total P&amp;L</span>
-          <strong className={data.summary.totalPnlIdr >= 0 ? "pos" : "neg"}>
-            {rpSigned(data.summary.totalPnlIdr)} {data.summary.totalPnlIdr >= 0 ? "↗" : "↘"}
-          </strong>
-        </div>
+      <section className="card" aria-label="Ringkasan bot">
+        <dl className="kv-grid kv-grid-3">
+          <div className="kv">
+            <dt>Total Bot</dt>
+            <dd>{num(data.summary.total)}</dd>
+          </div>
+          <div className="kv">
+            <dt>Aktif</dt>
+            <dd className="pos">{num(data.summary.active)}</dd>
+          </div>
+          <div className="kv">
+            <dt>Total P&amp;L</dt>
+            <dd className={data.summary.totalPnlIdr >= 0 ? "pos" : "neg"}>
+              {rpSigned(data.summary.totalPnlIdr)}
+            </dd>
+          </div>
+        </dl>
       </section>
 
       {notice && <p className="notice ok" role="status">{notice}</p>}
       {actionError && <p className="notice err" role="alert">{actionError}</p>}
-
-      <BotMonitor />
 
       {showForm && (
         <form
@@ -275,38 +273,8 @@ export default function Bots() {
               onToggle={(b) => void toggle(b)}
               onEmergencyStop={(b) => void botAction(b, "emergency-stop")}
               onReactivate={(b) => void botAction(b, "reactivate")}
-            >
-              <BotActionChart botId={bot.id} pair={bot.pair} />
-              {openPanel === bot.id && (
+              panel={openPanel === bot.id ? (
                 <div className="bot-panel">
-                  <div className="bot-detail">
-                    <p>
-                      <span className="muted small">Status</span>
-                      <strong>{bot.emergencyStopped ? "Stop Darurat" : bot.status === "aktif" ? "Aktif" : "Jeda"}</strong>
-                    </p>
-                    <p>
-                      <span className="muted small">Strategi</span>
-                      <strong>{strategyLabel[bot.strategy] ?? bot.strategy}</strong>
-                    </p>
-                    <p>
-                      <span className="muted small">Modal</span>
-                      <strong>{rp(bot.capitalIdr)}</strong>
-                    </p>
-                    <p>
-                      <span className="muted small">Risiko</span>
-                      <strong>{riskLabel[bot.risk] ?? bot.risk}</strong>
-                    </p>
-                    <p>
-                      <span className="muted small">P&amp;L</span>
-                      <strong className={bot.pnlIdr >= 0 ? "pos" : "neg"}>
-                        {rpSigned(bot.pnlIdr)} ({pct(bot.pnlPct)})
-                      </strong>
-                    </p>
-                    <p>
-                      <span className="muted small">Win rate</span>
-                      <strong>{pctPlain(bot.winRate)}</strong>
-                    </p>
-                  </div>
                   <form
                     className="form edit-form"
                     onSubmit={(e) => {
@@ -353,7 +321,9 @@ export default function Bots() {
                     Hapus bot
                   </button>
                 </div>
-              )}
+              ) : undefined}
+            >
+              <BotActionChart botId={bot.id} pair={bot.pair} />
             </BotCard>
           ))}
         </div>
