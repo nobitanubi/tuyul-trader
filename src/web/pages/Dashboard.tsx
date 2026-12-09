@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { DashboardData, TestnetBalance } from "../types";
 import { assetAmount, dateTime, pct, pctPlain, relativeDateTime, rp, rpSigned } from "../format";
-import { BotCard, ErrorBox, LineChart, Loading, RobotIcon, useLivePolling, useLoad } from "../components/ui";
+import { BotCard, ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
+import { CloseIcon, EyeIcon, PieIcon, PlusIcon, RefreshIcon, RobotIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { BotActionChart } from "../components/BotActionChart";
+import { ModeStrip, useTradeMode } from "../components/trade-mode";
 
 const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
 
@@ -120,10 +122,7 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
             title="Pilih aset yang ditampilkan"
             onClick={openPicker}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-              <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
+<EyeIcon />
           </button>
           <button
             type="button"
@@ -133,10 +132,7 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
             disabled={loading}
             onClick={() => void reload()}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-              <path d="M20 12a8 8 0 1 1-2.34-5.66" />
-              <path d="M20 3v5h-5" />
-            </svg>
+<RefreshIcon />
           </button>
         </div>
         )}
@@ -163,9 +159,7 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
                 title="Tutup"
                 onClick={() => setPickerOpen(false)}
               >
-                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                  <path d="M5 5l14 14M19 5L5 19" />
-                </svg>
+<CloseIcon />
               </button>
             </div>
             <p className="muted small">
@@ -315,6 +309,17 @@ function TestnetBalanceSection({ open, accountKey }: { open: boolean; accountKey
   );
 }
 
+function LiveBalanceLocked() {
+  return (
+    <div className="hero-testnet hero-live-locked" aria-label="Saldo Live">
+      <div className="section-head">
+        <h2 className="hero-testnet-title">Saldo Live <span className="badge badge-live">Binance Live</span></h2>
+      </div>
+      <p className="muted small testnet-note">Saldo uang asli belum terhubung. Eksekusi dan pembacaan saldo Live masih terkunci sampai API key Live diisi di Profil dan aktivasi final dilakukan.</p>
+    </div>
+  );
+}
+
 export default function Dashboard({
   goBots,
 }: {
@@ -333,6 +338,7 @@ export default function Dashboard({
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [topping, setTopping] = useState(false);
+  const { isLive, label } = useTradeMode();
 
 
   async function topup() {
@@ -377,21 +383,22 @@ export default function Dashboard({
 
   return (
     <div className="page">
-      <p className="greeting">Halo {displayName}</p>
+      <ModeStrip />
 
-      <section className="hero card">
-        <p className="hero-label">Ekuitas Simulasi (Paper) — bukan uang asli</p>
+      <section className={`hero card ${isLive ? "hero-live" : ""}`}>
+        <p className="greeting hero-greeting">Halo {displayName}</p>
+        <p className="hero-label">{label.equity}</p>
         <div className="hero-main">
           <p className="hero-balance">{rp(data.user.balanceIdr)}</p>
           <div className={`hero-profit ${data.profitTodayIdr >= 0 ? "pos" : "neg"}`}>
             <strong>
-              {data.profitTodayIdr >= 0 ? "↗" : "↘"} {rpSigned(data.profitTodayIdr)} ({pct(data.profitTodayPct)})
+              {data.profitTodayIdr >= 0 ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />} {rpSigned(data.profitTodayIdr)} ({pct(data.profitTodayPct)})
             </strong>
             <span>Hari Ini</span>
           </div>
           <div className="hero-actions">
             <button type="button" className="btn btn-topup" onClick={() => setShowTopup((v) => !v)}>
-              <span className="plus-circle" aria-hidden>+</span> Top Up
+              <span className="plus-circle" aria-hidden><PlusIcon /></span> Top Up
             </button>
             <button
               type="button"
@@ -432,7 +439,7 @@ export default function Dashboard({
             </button>
           </div>
         )}
-        <TestnetBalanceSection open={testnetOpen} accountKey={displayName} />
+        {isLive ? <LiveBalanceLocked /> : <TestnetBalanceSection open={testnetOpen} accountKey={displayName} />}
       </section>
 
       {notice && <p className="notice ok" role="status">{notice}</p>}
@@ -440,17 +447,14 @@ export default function Dashboard({
 
       <section className="kpi-grid" aria-label="Ringkasan performa">
         <article className="card kpi-card">
-          <svg className="kpi-icon kpi-icon-profit" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
-            <path d="M7 36 19 24l7 6L39 15" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M29 14h11v11" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+<TrendUpIcon className="kpi-icon kpi-icon-profit" />
           <p className="kpi-label">Total Profit</p>
           <p className={`kpi-value ${data.totalProfitIdr > 0 ? "pos" : data.totalProfitIdr < 0 ? "neg" : "balance-zero"}`}>
             {rpSigned(data.totalProfitIdr)}
           </p>
         </article>
         <article className="card kpi-card">
-          <span className="kpi-icon pie-icon" aria-hidden="true" />
+          <PieIcon className="kpi-icon pie-icon" />
           <p className="kpi-label">Win Rate</p>
           <p className="kpi-value">{pctPlain(data.winRate, 0)}</p>
         </article>

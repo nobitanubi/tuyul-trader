@@ -3,7 +3,9 @@ import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy } from "../types";
 import { num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { BotCard, ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
+import { ModeStrip } from "../components/trade-mode";
 import { BotActionChart } from "../components/BotActionChart";
+import { PlusIcon } from "../components/icons";
 
 const PAIRS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"];
 
@@ -202,6 +204,7 @@ export default function Bots({
     <div className="page">
       <div className="page-head">
         <h1 className="page-title-big">Bot Saya</h1>
+      <ModeStrip />
         <button
           type="button"
           className="btn btn-outline-pill"
@@ -210,7 +213,7 @@ export default function Bots({
             document.getElementById("buat-bot")?.scrollIntoView({ behavior: "smooth" });
           }}
         >
-          <span className="plus-circle plus-purple" aria-hidden>+</span> Tambah Bot
+          <span className="plus-circle plus-purple" aria-hidden><PlusIcon /></span> Tambah Bot
         </button>
       </div>
 
@@ -218,15 +221,15 @@ export default function Bots({
         <dl className="kv-grid kv-grid-3">
           <div className="kv">
             <dt>Total Bot</dt>
-            <dd>{num(data.summary.total)}</dd>
+            <dd className="kpi-value">{num(data.summary.total)}</dd>
           </div>
           <div className="kv">
             <dt>Aktif</dt>
-            <dd className="pos">{num(data.summary.active)}</dd>
+            <dd className="kpi-value pos">{num(data.summary.active)}</dd>
           </div>
           <div className="kv">
             <dt>Total P&amp;L</dt>
-            <dd className={data.summary.totalPnlIdr >= 0 ? "pos" : "neg"}>
+            <dd className={`kpi-value ${data.summary.totalPnlIdr >= 0 ? "pos" : "neg"}`}>
               {rpSigned(data.summary.totalPnlIdr)}
             </dd>
           </div>
@@ -375,7 +378,7 @@ export default function Bots({
           );
         }}
       >
-        <span className="plus-circle plus-white" aria-hidden>+</span> Buat Bot Baru
+        <span className="plus-circle plus-white" aria-hidden><PlusIcon /></span> Buat Bot Baru
       </button>
     </div>
   );

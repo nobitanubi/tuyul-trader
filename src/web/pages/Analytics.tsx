@@ -3,6 +3,8 @@ import { api } from "../api";
 import type { AnalyticsData, Period } from "../types";
 import { num, pct, pctPlain, rpSigned } from "../format";
 import { ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
+import { ModeStrip } from "../components/trade-mode";
+import { DrawdownIcon, ListIcon, ScaleIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 
 const PERIODS: { key: Period; label: string }[] = [
   { key: "7d", label: "7 Hari" },
@@ -56,6 +58,7 @@ export default function Analytics() {
   return (
     <div className="page">
       <h1 className="page-title-big">Analitik</h1>
+      <ModeStrip />
 
       <div className="chip-row" role="tablist" aria-label="Periode analitik">
         {PERIODS.map((p) => (
@@ -85,11 +88,11 @@ export default function Analytics() {
             <div className="section-head">
               <h2 className="card-title">Performa Portfolio</h2>
               <span className={`pct-pill ${data.totalProfitPct >= 0 ? "" : "pct-pill-neg"}`}>
-                {pct(data.totalProfitPct)} {data.totalProfitPct >= 0 ? "↗" : "↘"}
+                {pct(data.totalProfitPct)} {data.totalProfitPct >= 0 ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />}
               </span>
             </div>
             <p className="muted">Total Profit</p>
-            <p className={`profit-big ${data.totalProfitIdr >= 0 ? "pos" : "neg"}`}>
+            <p className={`profit-big kpi-value ${data.totalProfitIdr >= 0 ? "pos" : "neg"}`}>
               {rpSigned(data.totalProfitIdr)}
             </p>
             <LineChart series={data.series} height={170} />
@@ -99,31 +102,31 @@ export default function Analytics() {
             <h2 className="card-title">Ringkasan Performa</h2>
             <div className="metric-grid">
               <div className="metric-card">
-                <span className="metric-icon icon-target" aria-hidden>◎</span>
+                <span className="metric-icon icon-target" aria-hidden><TargetIcon /></span>
                 <div>
                   <span className="muted small">Win Rate</span>
-                  <strong>{pctPlain(data.winRate, 0)}</strong>
+                  <strong className="kpi-value">{pctPlain(data.winRate, 0)}</strong>
                 </div>
               </div>
               <div className="metric-card">
-                <span className="metric-icon pos" aria-hidden>☰</span>
+                <span className="metric-icon pos" aria-hidden><ListIcon /></span>
                 <div>
                   <span className="muted small">Total Trade</span>
-                  <strong>{num(data.totalTrades)}</strong>
+                  <strong className="kpi-value">{num(data.totalTrades)}</strong>
                 </div>
               </div>
               <div className="metric-card">
-                <span className="metric-icon neg" aria-hidden>↓</span>
+                <span className="metric-icon neg" aria-hidden><DrawdownIcon /></span>
                 <div>
                   <span className="muted small">Drawdown Maks</span>
-                  <strong className="neg">-{pctPlain(Math.abs(data.maxDrawdownPct))}</strong>
+                  <strong className="kpi-value neg">-{pctPlain(Math.abs(data.maxDrawdownPct))}</strong>
                 </div>
               </div>
               <div className="metric-card">
-                <span className="metric-icon icon-scale" aria-hidden>⚖</span>
+                <span className="metric-icon icon-scale" aria-hidden><ScaleIcon /></span>
                 <div>
                   <span className="muted small">Profit Factor</span>
-                  <strong>
+                  <strong className="kpi-value">
                     {data.profitFactor === null
                       ? "—"
                       : data.profitFactor.toLocaleString("id-ID", {

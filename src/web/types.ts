@@ -64,7 +64,7 @@ export interface DashboardData {
   activity: Activity[];
 }
 
-export type TxFilter = "all" | "buy" | "sell" | "profit" | "loss";
+export type TxFilter = "all" | "buy" | "sell" | "stop_loss" | "profit" | "loss";
 
 export interface TransactionsData {
   summary: {
@@ -72,6 +72,10 @@ export interface TransactionsData {
     count: number;
     profitCount: number;
     lossCount: number;
+    buyCount: number;
+    sellCount: number;
+    stopLossCount: number;
+    openCount: number;
   };
   items: Tx[];
 }

@@ -2,12 +2,15 @@ import { useState } from "react";
 import { api } from "../api";
 import type { TransactionsData, TxFilter } from "../types";
 import { num, relativeDateTime, rp, rpSigned } from "../format";
-import { ErrorBox, Loading, RobotIcon, useLivePolling, useLoad } from "../components/ui";
+import { ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
+import { ModeStrip } from "../components/trade-mode";
+import { ChartIcon, DrawdownIcon, RobotIcon, SearchIcon, SlidersIcon, StopIcon, SwapIcon, ChevronLeftIcon, ChevronRightIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 
 const FILTERS: { key: TxFilter; label: string }[] = [
   { key: "all", label: "Semua" },
   { key: "buy", label: "Buy" },
   { key: "sell", label: "Sell" },
+  { key: "stop_loss", label: "Stop Loss" },
   { key: "profit", label: "Profit" },
   { key: "loss", label: "Loss" },
 ];
@@ -22,7 +25,10 @@ export default function Transactions() {
   const [filter, setFilter] = useState<TxFilter>("all");
   const [query, setQuery] = useState("");
   const [showSearch, setShowSearch] = useState(false);
+  const [showFilter, setShowFilter] = useState(false);
   const [sortByAmount, setSortByAmount] = useState(false);
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(10);
   const { data, error, loading, reload } = useLoad<TransactionsData>(
     () => api.get(`/api/transactions?filter=${filter}`),
     [filter],
@@ -37,45 +43,17 @@ export default function Transactions() {
           sortByAmount ? Math.abs(b.amountIdr) - Math.abs(a.amountIdr) : 0,
         )
     : [];
+  const totalPages = Math.max(1, Math.ceil(items.length / perPage));
+  const safePage = Math.min(page, totalPages);
+  const pageStart = (safePage - 1) * perPage;
+  const pageItems = items.slice(pageStart, pageStart + perPage);
 
   return (
     <div className="page">
       <div className="page-head">
         <h1 className="page-title-big">Transaksi</h1>
-        <div className="head-actions">
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Cari transaksi"
-            aria-expanded={showSearch}
-            onClick={() => setShowSearch((v) => !v)}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" strokeWidth="2.4" /><path d="M15.5 15.5 21 21" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" /></svg>
-          </button>
-          <button
-            type="button"
-            className={`icon-btn ${sortByAmount ? "icon-btn-on" : ""}`}
-            aria-label={sortByAmount ? "Urutkan terbaru" : "Urutkan nominal terbesar"}
-            aria-pressed={sortByAmount}
-            onClick={() => setSortByAmount((v) => !v)}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /><circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" strokeWidth="2" /><circle cx="10" cy="12" r="2.2" fill="none" stroke="currentColor" strokeWidth="2" /><circle cx="18" cy="17" r="2.2" fill="none" stroke="currentColor" strokeWidth="2" /></svg>
-          </button>
-        </div>
+      <ModeStrip />
       </div>
-
-      {showSearch && (
-        <label className="field search-field">
-          <span className="sr-only">Cari pair</span>
-          <input
-            type="search"
-            autoFocus
-            placeholder="Cari pair, mis. BTC"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
-      )}
 
       {loading && !data ? (
         <Loading label="Memuat transaksi…" />
@@ -83,45 +61,89 @@ export default function Transactions() {
         <ErrorBox message={error} onRetry={reload} />
       ) : data ? (
         <>
-          <section className="card" aria-label="Ringkasan transaksi">
-            <dl className="kv-grid kv-grid-4">
-              <div className="kv">
-                <dt>Profit Hari Ini</dt>
-                <dd className={data.summary.profitTodayIdr >= 0 ? "pos" : "neg"}>
-                  {rpSigned(data.summary.profitTodayIdr)}
-                </dd>
-              </div>
-              <div className="kv">
-                <dt>Transaksi</dt>
-                <dd>{num(data.summary.count)}</dd>
-              </div>
-              <div className="kv">
-                <dt>Profit</dt>
-                <dd className="pos">{num(data.summary.profitCount)}</dd>
-              </div>
-              <div className="kv">
-                <dt>Loss</dt>
-                <dd className="neg">{num(data.summary.lossCount)}</dd>
-              </div>
+          <section className="card profit-hero" aria-label="Ringkasan transaksi">
+            <p className={`profit-hero-label ${data.summary.profitTodayIdr > 0 ? "pos" : data.summary.profitTodayIdr < 0 ? "neg" : "balance-zero"}`}>
+              {data.summary.profitTodayIdr < 0 ? <TrendDownIcon className="inline-icon" /> : <TrendUpIcon className="inline-icon" />}
+              Profit/Loss Hari Ini
+            </p>
+            <p className={`kpi-value profit-hero-amount ${data.summary.profitTodayIdr > 0 ? "pos" : data.summary.profitTodayIdr < 0 ? "neg" : "balance-zero"}`}>
+              {rpSigned(data.summary.profitTodayIdr)}
+            </p>
+            <div className="profit-hero-row">
+              <span><ChartIcon className="inline-icon pos" /> <strong className="kpi-value">{num(data.summary.count)}</strong> transaksi</span>
+              <span className="pos"><TargetIcon className="inline-icon" /> <strong className="kpi-value">{num(data.summary.profitCount)}</strong> profit</span>
+              <span className="neg"><DrawdownIcon className="inline-icon" /> <strong className="kpi-value">{num(data.summary.lossCount)}</strong> loss</span>
+            </div>
+            <dl className="tx-status-grid" aria-label="Status transaksi">
+              <div className="tx-status"><dt><SwapIcon className="inline-icon" /> Buy</dt><dd className="kpi-value">{num(data.summary.buyCount)}</dd></div>
+              <div className="tx-status"><dt><SwapIcon className="inline-icon" /> Sell</dt><dd className="kpi-value">{num(data.summary.sellCount)}</dd></div>
+              <div className="tx-status"><dt><StopIcon className="inline-icon neg" /> Stop Loss</dt><dd className="kpi-value neg">{num(data.summary.stopLossCount)}</dd></div>
+              <div className="tx-status"><dt><TargetIcon className="inline-icon pos" /> Terbuka</dt><dd className="kpi-value pos">{num(data.summary.openCount)}</dd></div>
             </dl>
           </section>
 
-          <div className="chip-row scroll-x" role="tablist" aria-label="Filter transaksi">
-            {FILTERS.map((f) => (
-              <button
-                key={f.key}
-                type="button"
-                role="tab"
-                aria-selected={filter === f.key}
-                className={`chip chip-lg ${filter === f.key ? "chip-on" : ""}`}
-                onClick={() => setFilter(f.key)}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
 
-          <h2 className="section-title">Riwayat Transaksi</h2>
+          <div className="section-head-row">
+            <h2 className="section-title">Riwayat Transaksi</h2>
+          <div className="head-actions section-head-actions">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Cari transaksi"
+              aria-expanded={showSearch}
+              onClick={() => setShowSearch((v) => !v)}
+            >
+              <SearchIcon />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${showFilter ? "icon-btn-on" : ""}`}
+              aria-label="Filter transaksi"
+              aria-expanded={showFilter}
+              aria-controls="tx-filter-accordion"
+              onClick={() => setShowFilter((v) => !v)}
+            >
+              <SlidersIcon />
+            </button>
+          </div>
+          </div>
+        {showSearch && (
+          <label className="field search-field">
+            <span className="sr-only">Cari pair</span>
+            <input
+              type="search"
+              autoFocus
+              placeholder="Cari pair, mis. BTC"
+              value={query}
+              onChange={(e) => { setQuery(e.target.value); setPage(1); }}
+            />
+          </label>
+        )}
+
+        {showFilter && (
+          <section id="tx-filter-accordion" className="tx-filter-accordion" aria-label="Filter dan urutan transaksi">
+            <p className="tx-filter-label">Filter</p>
+            <div className="chip-row" role="tablist" aria-label="Filter transaksi">
+              {FILTERS.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === f.key}
+                  className={`chip chip-lg ${filter === f.key ? "chip-on" : ""}`}
+                  onClick={() => { setFilter(f.key); setPage(1); }}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <p className="tx-filter-label">Urutan</p>
+            <div className="chip-row" role="group" aria-label="Urutan transaksi">
+              <button type="button" aria-pressed={!sortByAmount} className={`chip chip-lg ${!sortByAmount ? "chip-on" : ""}`} onClick={() => { setSortByAmount(false); setPage(1); }}>Terbaru</button>
+              <button type="button" aria-pressed={sortByAmount} className={`chip chip-lg ${sortByAmount ? "chip-on" : ""}`} onClick={() => { setSortByAmount(true); setPage(1); }}>Nominal terbesar</button>
+            </div>
+          </section>
+        )}
           {loading && <p className="muted small center">Memperbarui…</p>}
           {error && <p className="notice err" role="alert">{error}</p>}
 
@@ -131,7 +153,7 @@ export default function Transactions() {
             </p>
           ) : (
             <ul className="tx-cards">
-              {items.map((tx) => (
+              {pageItems.map((tx) => (
                 <li key={tx.id} className="tx-card">
                   <span
                     className={`activity-icon ${
@@ -165,6 +187,45 @@ export default function Transactions() {
               ))}
             </ul>
           )}
+
+          <nav className="tx-pagination" aria-label="Paginasi riwayat transaksi">
+            <label className="tx-per-page">
+              <span>Per halaman</span>
+              <select
+                value={perPage}
+                onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}
+                aria-label="Jumlah transaksi per halaman"
+              >
+                {[5, 10, 20, 50].map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </label>
+            <span className="tx-page-info" aria-live="polite">
+              Halaman {num(safePage)} dari {num(totalPages)}
+              {items.length > 0 && <> • {num(pageStart + 1)}–{num(pageStart + pageItems.length)} dari {num(items.length)}</>}
+            </span>
+            <span className="tx-page-btns">
+              <button
+                type="button"
+                className="tx-page-btn"
+                disabled={safePage <= 1}
+                onClick={() => setPage(safePage - 1)}
+                aria-label="Halaman sebelumnya"
+              >
+                <ChevronLeftIcon className="inline-icon" /> Sebelumnya
+              </button>
+              <button
+                type="button"
+                className="tx-page-btn"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage(safePage + 1)}
+                aria-label="Halaman berikutnya"
+              >
+                Berikutnya <ChevronRightIcon className="inline-icon" />
+              </button>
+            </span>
+          </nav>
         </>
       ) : null}
     </div>

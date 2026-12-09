@@ -1048,11 +1048,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
   }
 
-  // GET /api/transactions?filter=all|buy|sell|profit|loss
+  // GET /api/transactions?filter=all|buy|sell|stop_loss|profit|loss
   if (method === 'GET' && path === '/api/transactions') {
     const filter = url.searchParams.get('filter') ?? 'all';
-    if (!['all', 'buy', 'sell', 'profit', 'loss'].includes(filter)) {
-      throw bad('filter harus salah satu dari: all, buy, sell, profit, loss');
+    if (!['all', 'buy', 'sell', 'stop_loss', 'profit', 'loss'].includes(filter)) {
+      throw bad('filter harus salah satu dari: all, buy, sell, stop_loss, profit, loss');
     }
     const user = getUser(account.id);
     const txs = allTransactions(account.id);
@@ -1061,6 +1061,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       switch (filter) {
         case 'buy': return t.side === 'BUY';
         case 'sell': return t.side === 'SELL';
+        case 'stop_loss': return t.side === 'STOP_LOSS';
         case 'profit': return isClosed(t.side) && t.amount_idr > 0;
         case 'loss': return isClosed(t.side) && t.amount_idr < 0;
         default: return true;
@@ -1072,6 +1073,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         count: txs.length,
         profitCount: s.profitCount,
         lossCount: s.lossCount,
+        buyCount: txs.filter((t) => t.side === 'BUY').length,
+        sellCount: txs.filter((t) => t.side === 'SELL').length,
+        stopLossCount: txs.filter((t) => t.side === 'STOP_LOSS').length,
+        openCount: (db.prepare(
+          `SELECT COUNT(*) AS c FROM positions p JOIN bots b ON b.id = p.bot_id
+           WHERE b.user_id = ? AND p.status = 'open' AND p.quantity > 0`,
+        ).get(account.id) as { c: number }).c,
       },
       items: items.map(toTx),
     });

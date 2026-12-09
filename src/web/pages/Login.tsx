@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
+import { RobotIcon } from "../components/icons";
 
 type Mode = "login" | "register";
 
@@ -58,7 +59,7 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
     <div className="login-wrap">
       <div className="login-brand">
         <span className="brand-mark login-mark" aria-hidden>
-          <svg viewBox="0 0 64 64"><path d="M14 44 L26 30 L34 37 L50 18" fill="none" stroke="currentColor" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" /><circle cx="50" cy="18" r="6" fill="#2ee6a8" /></svg>
+          <RobotIcon />
         </span>
         <h1 className="login-title">Tuyul Trader</h1>
         <p className="muted small">

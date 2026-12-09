@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot } from "../types";
 import { pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
+import { RobotIcon, WarningIcon } from "./icons";
+import { useTradeMode } from "./trade-mode";
+
+export { RobotIcon };
 
 export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
@@ -166,7 +170,7 @@ export function LineChart({
           <line key={`v-${i}`} x1={x(i)} x2={x(i)} y1={8} y2={h - 22} className="chart-grid" />
         ))}
         <polygon points={area} fill="url(#chartFill)" />
-        <polyline points={points} fill="none" stroke="url(#chartLine)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        <polyline points={points} fill="none" stroke="url(#chartLine)" strokeWidth="1.4" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />
         {series.map((s, i) => (
           <g key={`${s.label}-${i}`}>
             <circle cx={x(i)} cy={y(s.valueIdr)} r={i === series.length - 1 ? 3.2 : 2} className={positive ? "chart-dot" : "chart-dot neg"} />
@@ -184,43 +188,18 @@ export function coinOf(pair: string): string {
   return pair.split("/")[0]?.slice(0, 4) ?? "?";
 }
 
-/** Ikon wajah robot ala konsep (antena + mata menyala). */
-export function RobotIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 48 48" className={className} aria-hidden>
-      <path d="M24 6v6M16 8l3 5M32 8l-3 5" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-      <circle cx="24" cy="6" r="2.6" fill="currentColor" />
-      <rect x="8" y="14" width="32" height="24" rx="11" fill="currentColor" />
-      <circle cx="18" cy="26" r="3.4" fill="#123524" />
-      <circle cx="30" cy="26" r="3.4" fill="#123524" />
-      <circle cx="18" cy="26" r="1.5" fill="#2ee6a8" />
-      <circle cx="30" cy="26" r="1.5" fill="#2ee6a8" />
-      <path d="M19 33c1.6 1.4 8.4 1.4 10 0" fill="none" stroke="#123524" strokeWidth="2.4" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 /**
  * Header branding + switch Testnet/Live, sticky di semua halaman.
  * Mode hanya status UI tersimpan per akun; eksekusi order uang asli
  * tetap terkunci (tidak ada host/key live yang diaktifkan di sini).
  */
-export function AppHeader({ accountName }: { accountName: string }) {
-  const [tradeMode, setTradeMode] = useState<"testnet" | "live">("testnet");
+export function AppHeader() {
+  const { mode: tradeMode, isLive, setMode: applyTradeMode, label } = useTradeMode();
   const [liveModalOpen, setLiveModalOpen] = useState(false);
   const [liveAgree, setLiveAgree] = useState(false);
   const [liveConfirmText, setLiveConfirmText] = useState("");
-  useEffect(() => {
-    try {
-      setTradeMode(window.localStorage.getItem(`tuyul:trade-mode:${accountName}`) === "live" ? "live" : "testnet");
-    } catch { setTradeMode("testnet"); }
-  }, [accountName]);
-  function applyTradeMode(mode: "testnet" | "live") {
-    setTradeMode(mode);
-    try { window.localStorage.setItem(`tuyul:trade-mode:${accountName}`, mode); } catch { /* abaikan */ }
-  }
   return (
-    <header className="app-header">
+    <header className={`app-header ${isLive ? "app-header-live" : "app-header-testnet"}`}>
       <div className="page-head">
         <div className="brand">
           <span className="brand-mark" aria-hidden><RobotIcon /></span>
@@ -235,11 +214,10 @@ export function AppHeader({ accountName }: { accountName: string }) {
           </button>
         </div>
       </div>
-      {tradeMode === "live" && (
-        <p className="notice live-locked-note" role="status">
-          Mode Live dipilih, tetapi trading live masih terkunci sampai API key live diisi di Profil dan aktivasi final dilakukan. Order uang asli belum berjalan.
-        </p>
-      )}
+      <p className={`mode-strip header-mode-strip ${isLive ? "mode-strip-live" : "mode-strip-testnet"}`} role="status">
+        {isLive && <WarningIcon className="inline-icon" />} {label.strip}
+        {isLive ? " Order uang asli belum berjalan." : ""}
+      </p>
       {liveModalOpen && (
         <div className="asset-modal-backdrop" role="presentation" onClick={() => setLiveModalOpen(false)}>
           <div className="asset-modal live-modal" role="dialog" aria-modal="true" aria-labelledby="live-modal-title" onClick={(e) => e.stopPropagation()}>

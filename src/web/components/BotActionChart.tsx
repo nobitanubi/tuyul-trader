@@ -2,15 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { BotActionChartData } from "../types";
 import { relativeDateTime } from "../format";
+import { ChartMarkerIcon, ChartMarkerShape, TrendDownIcon, TrendUpIcon, type ChartAction } from "./icons";
+import { useTradeMode } from "./trade-mode";
 
 const POLL_MS = 4_000;
 
-const MARKERS: Record<string, { symbol: string; className: string; label: string }> = {
-  buy: { symbol: "▲", className: "marker-buy", label: "Beli" },
-  sell: { symbol: "▼", className: "marker-sell", label: "Jual" },
-  hold: { symbol: "●", className: "marker-hold", label: "Tahan" },
-  "bot.pause": { symbol: "❚❚", className: "marker-pause", label: "Pause" },
-  "bot.emergency_stop": { symbol: "■", className: "marker-stop", label: "Stop" },
+const MARKERS: Record<string, { action: ChartAction; className: string; label: string }> = {
+  buy: { action: "buy", className: "marker-buy", label: "Beli" },
+  sell: { action: "sell", className: "marker-sell", label: "Jual" },
+  hold: { action: "hold", className: "marker-hold", label: "Tahan" },
+  "bot.pause": { action: "pause", className: "marker-pause", label: "Pause" },
+  "bot.emergency_stop": { action: "stop", className: "marker-stop", label: "Stop" },
 };
 
 interface LivePoint { ts: string; price: number }
@@ -50,6 +52,7 @@ export function BotActionChart({
   const [data, setData] = useState<BotActionChartData | null>(null);
   const [livePoints, setLivePoints] = useState<LivePoint[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const { isLive, label } = useTradeMode();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const visibleRef = useRef(true);
 
@@ -178,7 +181,7 @@ export function BotActionChart({
             {currentPrice !== null ? `${fmtPrice(currentPrice)} USDT` : "Tidak tersedia"}
             {changePct !== null && (
               <span className={up ? "pos" : "neg"}>
-                {" "}{up ? "↗" : "↘"} {changePct >= 0 ? "+" : ""}
+                {" "}{up ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />} {changePct >= 0 ? "+" : ""}
                 {changePct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%
                 {!mini && <span className="muted"> /60 mnt</span>}
               </span>
@@ -195,7 +198,7 @@ export function BotActionChart({
       {!data && !error && <p className="muted small">Memuat grafik pergerakan…</p>}
       {unavailable && (
         <p className="notice err" role="alert">
-          Harga Binance Testnet tidak tersedia saat ini, grafik tidak
+          Harga {label.exchange} tidak tersedia saat ini{isLive ? " (eksekusi Live terkunci)" : ""}, grafik tidak
           ditampilkan daripada mengarang garis.
         </p>
       )}
@@ -224,23 +227,14 @@ export function BotActionChart({
           {series.length > 1 && (
             <polyline
               points={line} fill="none"
-              stroke={up ? "#4ade80" : "#fb7185"} strokeWidth="2.2"
+              stroke={up ? "#4ade80" : "#fb7185"} strokeWidth="1.4" vectorEffect="non-scaling-stroke"
               strokeLinecap="round" strokeLinejoin="round"
             />
           )}
           {markers.map(({ event, t, price }) => {
             const marker = MARKERS[event.action];
             return (
-              <g key={event.id}>
-                <circle cx={x(t)} cy={y(price)} r="3" className={`chart-marker ${marker.className}`} />
-                <text
-                  x={x(t)} y={Math.max(9, y(price) - 7)}
-                  textAnchor="middle"
-                  className={`chart-marker-text ${marker.className}`}
-                >
-                  {marker.symbol}
-                </text>
-              </g>
+              <ChartMarkerShape key={event.id} action={marker.action} x={x(t)} y={y(price)} className={marker.className} />
             );
           })}
           {lastPrice !== null && series.length > 0 && (
@@ -263,14 +257,14 @@ export function BotActionChart({
       {!mini && (
         <div className="bot-chart-foot">
           <span className="chart-legend">
-            <span className="marker-buy">▲ Beli</span>
-            <span className="marker-sell">▼ Jual</span>
-            <span className="marker-hold">● Tahan</span>
-            <span className="marker-pause">❚❚ Pause</span>
-            <span className="marker-stop">■ Stop</span>
+            <span className="marker-buy"><ChartMarkerIcon action="buy" /> Beli</span>
+            <span className="marker-sell"><ChartMarkerIcon action="sell" /> Jual</span>
+            <span className="marker-hold"><ChartMarkerIcon action="hold" /> Tahan</span>
+            <span className="marker-pause"><ChartMarkerIcon action="pause" /> Pause</span>
+            <span className="marker-stop"><ChartMarkerIcon action="stop" /> Stop</span>
           </span>
           <span className="muted">
-            Binance Testnet{data ? ` · ${fmtClock(data.ts)}` : ""}
+            {label.exchange}{isLive ? " terkunci" : ""}{data ? ` · ${fmtClock(data.ts)}` : ""}
           </span>
         </div>
       )}

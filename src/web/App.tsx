@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from "rea
 import { api, AUTH_EXPIRED_EVENT } from "./api";
 import type { AuthMe, Health } from "./types";
 import Login from "./pages/Login";
-import { AppHeader, RobotIcon } from "./components/ui";
+import { AppHeader } from "./components/ui";
+import { ChartIcon, HomeIcon, ProfileIcon, RobotIcon, StopIcon, SwapIcon } from "./components/icons";
+import { TradeModeProvider } from "./components/trade-mode";
 import Dashboard from "./pages/Dashboard";
 import Transactions from "./pages/Transactions";
 import Bots from "./pages/Bots";
@@ -12,19 +14,11 @@ import Profile from "./pages/Profile";
 type Tab = "dashboard" | "transaksi" | "bot" | "analitik" | "profil";
 
 const icons: Record<Tab, ReactElement> = {
-  dashboard: (
-    <svg viewBox="0 0 24 24" aria-hidden><path d="M12 3l9 8h-3v9a1 1 0 0 1-1 1h-4v-6H11v6H7a1 1 0 0 1-1-1v-9H3z" /></svg>
-  ),
-  transaksi: (
-    <svg viewBox="0 0 24 24" aria-hidden><path d="M4 7h13l-3.5-3.5M20 17H7l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-  ),
+  dashboard: <HomeIcon />,
+  transaksi: <SwapIcon />,
   bot: <RobotIcon />,
-  analitik: (
-    <svg viewBox="0 0 24 24" aria-hidden><rect x="4" y="12" width="4" height="8" rx="1" /><rect x="10" y="7" width="4" height="13" rx="1" /><rect x="16" y="4" width="4" height="16" rx="1" /></svg>
-  ),
-  profil: (
-    <svg viewBox="0 0 24 24" aria-hidden><circle cx="12" cy="8" r="4.2" /><path d="M4 21c1.4-4.2 4.4-6.2 8-6.2s6.6 2 8 6.2z" /></svg>
-  ),
+  analitik: <ChartIcon />,
+  profil: <ProfileIcon />,
 };
 
 const TABS: { key: Tab; label: string }[] = [
@@ -143,11 +137,12 @@ export default function App() {
   }
 
   return (
+    <TradeModeProvider accountName={username}>
     <div className="app">
-      <AppHeader accountName={username} />
+      <AppHeader />
       {health?.killSwitch && (
         <p className="kill-banner" role="alert">
-          ⛔ Stop darurat aktif — semua bot berhenti trading. Matikan di halaman Profil.
+          <StopIcon className="inline-icon" /> Stop darurat aktif — semua bot berhenti trading. Matikan di halaman Profil.
         </p>
       )}
 
@@ -204,5 +199,6 @@ export default function App() {
         )}
       </nav>
     </div>
+    </TradeModeProvider>
   );
 }

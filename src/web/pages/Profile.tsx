@@ -3,6 +3,8 @@ import { api } from "../api";
 import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
 import { rp } from "../format";
 import { ErrorBox, Loading, Toggle, useLivePolling, useLoad } from "../components/ui";
+import { ModeStrip, useTradeMode } from "../components/trade-mode";
+import { BellIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, KeyIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
 
 export default function Profile({
   onKillSwitchChange,
@@ -19,6 +21,7 @@ export default function Profile({
   // Ekuitas profil mengikuti pergerakan realtime.
   useLivePolling(reload, 15_000);
   const health = useLoad<Health>(() => api.get("/api/health"));
+  const { isLive, label } = useTradeMode();
   const [killSwitch, setKillSwitch] = useState<boolean | null>(null);
   const [maxRisk, setMaxRisk] = useState("");
   const [maxDrawdown, setMaxDrawdown] = useState("");
@@ -215,7 +218,7 @@ export default function Profile({
 
   const menuRow = (
     key: string,
-    icon: string,
+    icon: React.ReactNode,
     label: string,
     panel: React.ReactNode,
   ) => (
@@ -228,7 +231,7 @@ export default function Profile({
       >
         <span className="menu-icon" aria-hidden>{icon}</span>
         <span className="menu-label">{label}</span>
-        <span className="menu-chevron" aria-hidden>›</span>
+        <span className="menu-chevron" aria-hidden><ChevronRightIcon /></span>
       </button>
       {openPanel === key && <div className="menu-panel card">{panel}</div>}
     </div>
@@ -237,19 +240,20 @@ export default function Profile({
   return (
     <div className="page">
       <h1 className="page-title-big center">Profil</h1>
+      <ModeStrip />
 
       <section className="card profile-head">
         <div className="avatar" aria-hidden>
-          <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4.2" /><path d="M4 21c1.4-4.2 4.4-6.2 8-6.2s6.6 2 8 6.2z" /></svg>
+          <ProfileIcon />
         </div>
         <div className="profile-info">
           <strong className="profile-name">{data.username ?? data.name}</strong>
-          <span className="tier-pill">♛ {data.tier}</span>
-          <p className="profile-balance-label">Ekuitas Simulasi (Paper)</p>
+          <span className="tier-pill"><CrownIcon className="inline-icon" /> {data.tier}</span>
+          <p className="profile-balance-label">{label.equity}</p>
           <p className="profile-balance">{rp(data.balanceIdr)}</p>
           <p className={data.exchangeConnected ? "pos small" : "muted small"}>
-            ● {data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"}
-            {" · "}Mode {mode === "paper" ? "Paper" : "Testnet"}
+            <StatusDotIcon className="inline-icon status-dot-icon" /> {data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"}
+            {" · "}Mode {label.modeName}{isLive ? " (terkunci)" : ""}
           </p>
         </div>
       </section>
@@ -261,17 +265,19 @@ export default function Profile({
       <div className="menu-stack">
         {menuRow(
           "exchange",
-          "◉",
+          <ExchangeIcon />,
           "Akun Exchange",
           <>
             <p className="muted small">
-              {data.exchangeConnected
-                ? "Terhubung ke Binance Testnet."
-                : "Belum terhubung — trading paper/simulasi."}
+              {isLive
+                ? "Binance Live belum terhubung. Eksekusi uang asli masih terkunci."
+                : data.exchangeConnected
+                  ? "Terhubung ke Binance Testnet."
+                  : "Belum terhubung — trading paper/simulasi."}
             </p>
             <p className="muted small">
-              Mode saat ini: <strong>{mode === "paper" ? "Paper" : "Testnet"}</strong>.
-              Saldo testnet asli tampil di kartu saldo Dashboard.
+              Mode saat ini: <strong>{label.modeName}</strong>.{" "}
+              {isLive ? "Saldo Live tampil setelah aktivasi final." : "Saldo testnet asli tampil di kartu saldo Dashboard."}
             </p>
             <div className="btn-row">
               <button
@@ -287,21 +293,23 @@ export default function Profile({
         )}
         {menuRow(
           "apikey",
-          "⚿",
+          <KeyIcon />,
           "API Key",
           <>
-            <h2 className="card-title">API key Binance Testnet</h2>
+            <h2 className="card-title">{label.apiKey}</h2>
             <p className="muted small">
-              {credStatus?.configured
+              {isLive
+                ? "Belum ada API key Live yang aktif. Eksekusi uang asli terkunci."
+                : credStatus?.configured
                 ? `Tersimpan (${credStatus.source === "settings" ? "dari pengaturan" : "dari env server"})${
                     credStatus.apiKeyLast4 ? ` • key berakhiran …${credStatus.apiKeyLast4}` : ""
                   }. Secret tidak pernah ditampilkan lagi.`
                 : "Belum ada key testnet — bot jalan mode paper."}
             </p>
             <p className="muted small">
-              Hanya key <strong>testnet</strong> (testnet.binance.vision), jangan key
-              akun live. Key dikirim ke server dan disimpan terenkripsi;
-              tidak disimpan di browser.
+              {isLive
+                ? "Pengisian API key Live masih terkunci. Nanti hanya key trade-only tanpa withdrawal yang boleh dipakai."
+                : "Hanya key testnet (testnet.binance.vision), jangan key akun live. Key dikirim ke server dan disimpan terenkripsi; tidak disimpan di browser."}
             </p>
             <form
               className="form"
@@ -312,27 +320,27 @@ export default function Profile({
               }}
             >
               <label className="field">
-                <span>API Key (testnet)</span>
+                <span>API Key ({label.modeName})</span>
                 <input
                   type="password"
                   autoComplete="off"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
-                  placeholder="Tempel API Key testnet"
+                  placeholder={`Tempel API Key ${label.modeName}`} disabled={isLive}
                   value={apiKeyInput}
                   onChange={(e) => setApiKeyInput(e.target.value)}
                 />
               </label>
               <label className="field">
-                <span>Secret Key (testnet)</span>
+                <span>Secret Key ({label.modeName})</span>
                 <input
                   type="password"
                   autoComplete="off"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
-                  placeholder="Tempel Secret Key testnet"
+                  placeholder={`Tempel Secret Key ${label.modeName}`} disabled={isLive}
                   value={secretInput}
                   onChange={(e) => setSecretInput(e.target.value)}
                 />
@@ -340,9 +348,9 @@ export default function Profile({
               <button
                 type="submit"
                 className="btn btn-primary btn-block"
-                disabled={credBusy || !apiKeyInput.trim() || !secretInput.trim()}
+                disabled={isLive || credBusy || !apiKeyInput.trim() || !secretInput.trim()}
               >
-                Simpan key testnet
+                {isLive ? "Key Live terkunci" : "Simpan key testnet"}
               </button>
             </form>
             <div className="btn-row">
@@ -367,7 +375,7 @@ export default function Profile({
         )}
         {menuRow(
           "security",
-          "⛨",
+          <ShieldIcon />,
           "Keamanan dan PIN",
           authRequired ? (
             <>
@@ -428,7 +436,7 @@ export default function Profile({
           ),
         )}
         <div className="menu-row menu-row-static">
-          <span className="menu-icon" aria-hidden>🔔</span>
+          <span className="menu-icon" aria-hidden><BellIcon /></span>
           <span className="menu-label">Notifikasi</span>
           <span className="notif-toggle">
             <Toggle
@@ -444,7 +452,7 @@ export default function Profile({
         </div>
         {menuRow(
           "risk",
-          "⚠",
+          <WarningIcon />,
           "Batas Risiko",
           <>
             <form
@@ -519,7 +527,7 @@ export default function Profile({
         )}
         {menuRow(
           "language",
-          "◎",
+          <GlobeIcon />,
           "Bahasa",
           <p className="muted small">
             Bahasa aplikasi saat ini: <strong>Indonesia</strong>. Pilihan bahasa
@@ -528,24 +536,24 @@ export default function Profile({
         )}
         {menuRow(
           "help",
-          "?",
+          <HelpIcon />,
           "Bantuan",
-          <div className="help-text muted small">
-            <p>• Modal &amp; profit dashboard adalah simulasi/paper (bukan uang asli), terpisah dari saldo Binance Testnet asli.</p>
-            <p>• Isi API key testnet di menu API Key, lalu Tes koneksi untuk melihat saldo testnet asli.</p>
-            <p>• Tiap kartu bot punya Pause/Lanjut dan Stop Darurat per bot; bot yang kena stop darurat terkunci sampai tombol Aktifkan lagi ditekan.</p>
-            <p>• Stop darurat global di menu Batas Risiko menghentikan semua bot akun kamu.</p>
-            <p>• Mode live belum diaktifkan — hanya paper dan Binance Testnet.</p>
-          </div>,
+          <ul className="help-text help-list muted small">
+            {isLive ? <li>Mode Live memakai uang asli dan berisiko rugi. Eksekusi trading Live masih terkunci.</li> : <li>Modal &amp; profit dashboard adalah simulasi/paper (bukan uang asli), terpisah dari saldo Binance Testnet asli.</li>}
+            {isLive ? <li>API key Live belum bisa diisi sampai aktivasi final. Nanti wajib trade-only tanpa withdrawal.</li> : <li>Isi API key testnet di menu API Key, lalu Tes koneksi untuk melihat saldo testnet asli.</li>}
+            <li>Tiap kartu bot punya Pause/Lanjut dan Stop Darurat per bot; bot yang kena stop darurat terkunci sampai tombol Aktifkan lagi ditekan.</li>
+            <li>Stop darurat global di menu Batas Risiko menghentikan semua bot akun kamu.</li>
+            {isLive ? <li>Mode Live dipilih, tetapi order uang asli belum berjalan.</li> : <li>Mode Testnet aktif: dana uji, bukan uang asli.</li>}
+          </ul>,
         )}
         {menuRow(
           "about",
-          "ⓘ",
+          <InfoIcon />,
           "Tentang Aplikasi",
           <div className="help-text muted small">
-            <p><strong>Tuyul Trader</strong> — dashboard bot trading paper/testnet.</p>
-            <p>Mode: {mode === "paper" ? "Paper" : "Binance Testnet"} · Akun: {data.username ?? data.name}</p>
-            <p>Tidak ada trading live dan tidak ada fitur withdrawal.</p>
+            <p><strong>Tuyul Trader</strong> — dashboard bot trading {isLive ? "Live (uang asli, eksekusi terkunci)" : "paper/testnet"}.</p>
+            <p>Mode: {label.exchange}{isLive ? " terkunci" : ""} · Akun: {data.username ?? data.name}</p>
+            <p>{isLive ? "Trading Live masih terkunci dan tidak ada fitur withdrawal." : "Tidak ada trading live dan tidak ada fitur withdrawal."}</p>
           </div>,
         )}
       </div>
@@ -557,7 +565,7 @@ export default function Profile({
           disabled={authBusy}
           onClick={() => void logout()}
         >
-          <span aria-hidden>⎋</span> Keluar
+          <LogoutIcon className="inline-icon" /> Keluar
         </button>
       )}
     </div>

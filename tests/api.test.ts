@@ -206,13 +206,22 @@ describe('API Tuyul Trader', () => {
     }
   });
 
-  it('GET /api/transactions filter all|buy|sell|profit|loss', async () => {
+  it('GET /api/transactions filter all|buy|sell|stop_loss|profit|loss', async () => {
     const all = await api('/api/transactions?filter=all');
     assert.equal(all.status, 200);
     assertNumber(all.body.summary?.profitTodayIdr, 'summary.profitTodayIdr');
     assertNumber(all.body.summary?.count, 'summary.count');
     assertNumber(all.body.summary?.profitCount, 'summary.profitCount');
     assertNumber(all.body.summary?.lossCount, 'summary.lossCount');
+    assertNumber(all.body.summary?.buyCount, 'summary.buyCount');
+    assertNumber(all.body.summary?.sellCount, 'summary.sellCount');
+    assertNumber(all.body.summary?.stopLossCount, 'summary.stopLossCount');
+    assertNumber(all.body.summary?.openCount, 'summary.openCount');
+    assert.equal(
+      all.body.summary.buyCount + all.body.summary.sellCount + all.body.summary.stopLossCount,
+      all.body.summary.count,
+      'buy+sell+stopLoss harus sama dengan total transaksi',
+    );
     assert.ok(Array.isArray(all.body.items));
     assert.equal(all.body.summary.count, all.body.items.length);
     for (const tx of all.body.items) {
@@ -233,6 +242,10 @@ describe('API Tuyul Trader', () => {
       sell.body.items.every((tx: any) => tx.side === 'SELL' || tx.side === 'STOP_LOSS'),
       'filter sell hanya boleh berisi SELL/STOP_LOSS',
     );
+
+    const stopLoss = await api('/api/transactions?filter=stop_loss');
+    assert.equal(stopLoss.status, 200);
+    assert.ok(stopLoss.body.items.every((tx: any) => tx.side === 'STOP_LOSS'), 'filter stop_loss hanya boleh berisi STOP_LOSS');
 
     const profit = await api('/api/transactions?filter=profit');
     assert.equal(profit.status, 200);
