@@ -1,0 +1,13 @@
+{
+  "name": "Tuyul Trader",
+  "short_name": "Tuyul Trader",
+  "description": "Dashboard bot trading paper/testnet",
+  "lang": "id",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#070b1e",
+  "theme_color": "#070b1e",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

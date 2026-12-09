@@ -1,0 +1,25 @@
+# Dependensi & hasil build
+node_modules/
+dist/
+dist-server/
+
+# Rahasia / konfigurasi lokal — jangan pernah di-commit.
+# (.env.example tetap di-commit sebagai contoh tanpa nilai rahasia.)
+.env
+.env.*
+!.env.example
+
+# Database lokal (berisi kredensial exchange terenkripsi)
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+
+# Master key lokal untuk enkripsi kredensial — jangan pernah di-commit.
+data/.tuyul-master-key
+.tuyul-master-key
+*.master-key
+
+# Log
+*.log
+.vercel/

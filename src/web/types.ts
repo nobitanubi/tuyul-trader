@@ -1,0 +1,122 @@
+export type Strategy = "scalping" | "dca" | "grid";
+export type Risk = "rendah" | "sedang" | "tinggi";
+export type BotStatus = "aktif" | "jeda";
+export type Mode = "paper" | "testnet";
+
+export interface Bot {
+  id: number | string;
+  pair: string;
+  strategy: Strategy;
+  capitalIdr: number;
+  risk: Risk;
+  status: BotStatus;
+  pnlPct: number;
+  pnlIdr: number;
+  winRate: number;
+}
+
+export interface Activity {
+  id: number | string;
+  text: string;
+  detail: string;
+  amountIdr: number | null;
+  createdAt: string;
+}
+
+export interface Tx {
+  id: number | string;
+  pair: string;
+  side: "BUY" | "SELL" | "STOP_LOSS";
+  amountIdr: number;
+  priceIdr: number;
+  createdAt: string;
+}
+
+export interface AuthMe {
+  authenticated: boolean;
+  authRequired: boolean;
+}
+
+export interface Health {
+  ok: boolean;
+  app: string;
+  mode: Mode;
+  killSwitch: boolean;
+}
+
+export interface DashboardData {
+  user: { name: string; balanceIdr: number };
+  profitTodayIdr: number;
+  profitTodayPct: number;
+  totalProfitIdr: number;
+  totalProfitPct: number;
+  winRate: number;
+  totalTrades: number;
+  activeBots: number;
+  performance: { label: string; valueIdr: number }[];
+  bots: Bot[];
+  activity: Activity[];
+}
+
+export type TxFilter = "all" | "buy" | "sell" | "profit" | "loss";
+
+export interface TransactionsData {
+  summary: {
+    profitTodayIdr: number;
+    count: number;
+    profitCount: number;
+    lossCount: number;
+  };
+  items: Tx[];
+}
+
+export interface BotsData {
+  bots: Bot[];
+  summary: { total: number; active: number; totalPnlIdr: number };
+}
+
+export type Period = "7d" | "1m" | "3m";
+
+export interface AnalyticsData {
+  period: Period;
+  totalProfitIdr: number;
+  totalProfitPct: number;
+  series: { label: string; valueIdr: number }[];
+  winRate: number;
+  totalTrades: number;
+  maxDrawdownPct: number;
+  profitFactor: number;
+  profitByPair: { pair: string; profitIdr: number }[];
+  allocation: { pair: string; pct: number }[];
+}
+
+export interface ExchangeCredentialStatus {
+  configured: boolean;
+  source: "settings" | "env" | null;
+  environment: "testnet";
+  apiKeyLast4: string | null;
+  mode?: Mode;
+}
+
+export interface TestnetBalance {
+  configured: boolean;
+  ok: boolean;
+  source: "settings" | "env" | null;
+  balances: { asset: string; free: number; locked: number; total: number }[];
+  message: string;
+  ts: string;
+}
+
+export interface ProfileData {
+  name: string;
+  tier: string;
+  balanceIdr: number;
+  exchangeConnected: boolean;
+  exchangeCredentials?: ExchangeCredentialStatus;
+  mode: Mode;
+  settings: {
+    notifications: boolean;
+    maxRiskPct: number;
+    maxDrawdownPct: number;
+  };
+}

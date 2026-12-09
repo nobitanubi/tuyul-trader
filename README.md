@@ -1,0 +1,197 @@
+# Tuyul Trader
+
+Dashboard bot trading mobile-first (5 halaman: Dashboard, Transaksi, Bot,
+Analitik, Profil) dengan API lokal, database SQLite, dan bot worker terpisah.
+Mode bawaan **paper** (simulasi, uang contoh). Integrasi exchange hanya
+**Binance Spot Testnet** — tidak ada jalur trading live dan tidak ada
+fitur withdrawal.
+
+## Stack
+
+- Web/PWA: Vite + React + TypeScript (`src/web`)
+- API: Node.js + TypeScript via tsx, `node:http` tanpa framework (`src/server`);
+  di deploy menjadi fungsi serverless Vercel (`api/[...path].js`)
+- Bot worker: proses Node terpisah (`src/worker`) untuk lokal; di deploy
+  diganti endpoint tick cron/dashboard. Strategi & risk manager murni di
+  `src/shared`, siklus engine bersama di `src/server/engine.ts`
+- Database lokal: SQLite bawaan Node (`node:sqlite`), file `data/tuyul.db`.
+  Database deploy: snapshot state JSONB satu baris di Supabase
+  (`tuyul_state`, RLS tanpa policy publik) — lihat bagian Deploy
+
+Catatan arsitektur: rencana awal Next.js diganti Vite SPA karena dashboard ini
+aplikasi mobile satu halaman yang bicara ke API lokal, sedangkan bot engine
+memang harus proses 24 jam terpisah — SSR Next tidak dibutuhkan dan hanya
+menambah beban build. Bentuk modular monolith-nya tetap sama; nanti API/worker
+bisa dipindah ke VPS dan web di-deploy statis tanpa mengubah kontrak API
+(lihat `CONTRACT.md`).
+
+## Cara menjalankan
+
+Prasyarat: Node.js 22+ (dikembangkan di Node 24).
+
+```bash
+npm install
+npm run api        # terminal 1: API di http://localhost:8787
+npm run worker     # terminal 2: bot worker (paper/testnet)
+npm run dev        # terminal 3: web di http://localhost:5173
+```
+
+Buka `http://localhost:5173` di browser HP/desktop. Web mem-proxy `/api`
+ke API lokal. Database dibuat dan di-seed otomatis saat API pertama jalan
+(user demo `nobi`, saldo contoh Rp25.420.000, 3 bot contoh, transaksi contoh —
+semua paper/demo, bukan uang asli).
+
+Login: isi `TUYUL_LOGIN_PASSWORD` di `.env` untuk mengaktifkan layar
+login satu pengguna (kata sandi awal di-hash scrypt di server, sesi
+cookie httpOnly; ganti kata sandi dari halaman Profil). Tanpa env itu
+mode lokal jalan tanpa login; di mode deploy login wajib dan server
+menolak jalan tanpa kata sandi awal.
+
+Build produksi web:
+
+```bash
+npm run build      # typecheck + vite build ke dist/
+npx vite preview   # sajikan hasil build (proxy /api tetap ke :8787)
+```
+
+## Mode paper vs testnet
+
+- **Paper (bawaan):** tanpa API key, worker mensimulasikan order dari harga
+  publik testnet; bila jaringan testnet tidak terjangkau (mis. geo-block),
+  harga mock deterministik dipakai dan selalu berlabel `source: "mock"` di
+  API/log. Semua order tercatat `source: "paper"`.
+- **Testnet:** isi kredensial Binance **testnet** — cara paling gampang
+  dari halaman **Profil → API key Binance Testnet** di aplikasi (tempel
+  API Key + Secret Key testnet, Simpan, lalu Tes Koneksi). Key dikirim
+  hanya ke API lokal, disimpan **terenkripsi at-rest** (AES-256-GCM) di
+  database server, tidak disimpan di browser, dan secret tidak pernah
+  ditampilkan lagi (status hanya menampilkan 4 karakter terakhir API
+  key). Tombol **Hapus key** menghapusnya dari server. Alternatif lama
+  lewat `.env` tetap jalan sebagai fallback; key dari Pengaturan
+  diprioritaskan worker di atas env. Worker mengirim signed order ke
+  `https://testnet.binance.vision` (base URL dikunci guard; host live
+  ditolak). Bila order testnet gagal, worker mencatat log dan tetap
+  mencatat order paper — tidak crash.
+
+```bash
+cp .env.example .env
+# opsional: isi BINANCE_TESTNET_API_KEY dan BINANCE_TESTNET_API_SECRET di .env
+# (atau input dari halaman Profil di aplikasi)
+```
+
+Soal angka realtime vs mockup, apa adanya:
+
+- Saldo/portofolio, statistik, dan transaksi di dashboard adalah
+  **paper/simulasi** (seed demo + pembukuan bot paper), bukan saldo
+  exchange asli — label mode Paper/Testnet selalu tampil.
+- Setelah key testnet tersimpan, kartu **Saldo Testnet** membaca saldo
+  akun Binance Testnet asli lewat signed `GET /api/v3/account`,
+  terpisah dari statistik paper. Bila jaringan/geo-block gagal, kartu
+  menampilkan status gagal — tidak ada angka palsu yang ditampilkan
+  sebagai realtime.
+- Harga pasar dari publik testnet bila terjangkau; bila tidak, fallback
+  mock deterministik berlabel `source: "mock"` di API/log.
+
+Master key enkripsi: env `TUYUL_MASTER_KEY` (hex 64 char / base64 32
+byte) bila diisi; bila kosong, server membuat file master key lokal
+berizin `600` di samping file DB (`data/.tuyul-master-key`, sudah masuk
+`.gitignore`; bisa diarahkan lewat `TUYUL_MASTER_KEY_FILE`). File itu +
+DB jangan dibagikan/di-commit. Bila master key hilang/berubah, key
+tersimpan tidak bisa didekripsi — hapus lalu simpan ulang dari
+Pengaturan.
+
+**Soal key live (beneran):** penyimpanan kredensial sudah dirancang
+siap diperluas (tabel punya kolom `environment` testnet/live), TAPI
+saat ini UI dan engine **testnet saja** — key live tidak diterima untuk
+trading dan tidak ada jalur order live. Mengaktifkan live butuh
+keputusan eksplisit nobi dulu, plus pengaman tambahan sebelum jalan:
+konfirmasi mode live yang jelas, key trade-only **tanpa withdrawal**
+(+ IP whitelist bila bisa), batas risiko/modal yang ketat, dan kill
+switch yang teruji. Tanpa itu semua, live tetap mati.
+
+Aturan keamanan:
+
+- `.env` hanya di server/worker, tidak pernah di frontend, tidak di-commit
+  (sudah di `.gitignore`). Jangan tempel secret ke chat/log/screenshot.
+- Pakai key **testnet saja**. Jangan pernah mengisi key akun Binance live.
+- Tombol **Stop Darurat** (kill switch) di halaman Profil menghentikan
+  worker mengambil keputusan trading sampai dimatikan lagi.
+
+Variabel env lengkap ada di `.env.example`.
+
+## Deploy (Vercel + Supabase)
+
+Target: frontend Vite + API serverless di Vercel (HTTPS), state
+persisten di Supabase proyek yang sudah ada. Vercel serverless tidak
+punya disk/SQLite persisten dan worker 24 jam tidak jalan di sana,
+jadi state disimpan sebagai snapshot JSONB satu baris di tabel
+`tuyul_state` dan bot bergerak lewat tick cron + tick saat dashboard
+dibuka.
+
+Urutan langkah:
+
+1. **Migrasi Supabase** — buka Supabase dashboard proyek
+   `bfwtjoznirrnkkpzunzo` → SQL Editor → jalankan
+   `supabase/migrations/0001_tuyul.sql` (idempoten). Tabel
+   `tuyul_state` RLS aktif tanpa policy publik; hanya service-role
+   dari server yang bisa akses.
+2. **Import repo ke Vercel** — framework Vite terdeteksi dari
+   `vercel.json` (`buildCommand: npm run build:deploy`,
+   `outputDirectory: dist`, fungsi `api/[...path].js`, cron harian
+   `/api/cron/tick`, rewrite SPA). Node 24.x dari `engines`.
+3. **Isi Environment Variables** di Vercel (Production; Preview juga
+   bila mau), semua server-only, jangan ada yang berawalan `VITE_`:
+   - `SUPABASE_URL=https://bfwtjoznirrnkkpzunzo.supabase.co`
+   - `SUPABASE_SERVICE_ROLE_KEY` — dari Supabase Settings → API
+     (service-role, bukan anon key)
+   - `TUYUL_LOGIN_PASSWORD` — kata sandi awal login (min. 8 karakter);
+     setelah login pertama ganti dari Profil, env ini lalu diabaikan
+   - `TUYUL_MASTER_KEY` — hex 64 karakter (`openssl rand -hex 32`);
+     wajib, tidak ada file master key di serverless. Jangan diganti
+     setelah key testnet tersimpan, atau key tidak bisa didekripsi
+   - `TUYUL_CRON_SECRET` dan `CRON_SECRET` — nilai acak panjang yang
+     **sama** (Vercel Cron mengirim `Authorization: Bearer CRON_SECRET`)
+   - Opsional: `BINANCE_TESTNET_API_KEY`/`BINANCE_TESTNET_API_SECRET`
+     (atau input dari Profil), `USD_IDR_RATE`,
+     `TUYUL_TICK_MIN_INTERVAL_MS`
+4. **Deploy**, buka URL-nya dari HP, login dengan kata sandi awal,
+   ganti kata sandi di Profil, lalu input API key testnet di Profil →
+   API key Binance Testnet → Tes koneksi.
+
+Batasan deploy yang jujur:
+
+- Cron Vercel Hobby terbatas (jadwal di `vercel.json` harian
+  `0 0 * * *` UTC). Di luar itu bot paper bergerak saat dashboard
+  dibuka (tick ter-throttle default 60 detik) — bukan bot 24 jam
+  realtime. Untuk 24 jam sungguhan perlu VPS/worker terpisah.
+- Binance testnet bisa ter-geo-block dari region server Vercel
+  tertentu; harga lalu fallback mock berlabel dan saldo/tes koneksi
+  testnet melaporkan gagal apa adanya. Region fungsi bisa diganti di
+  pengaturan Vercel bila itu terjadi.
+- State satu baris JSONB, tulis-menang-terakhir: cukup untuk satu
+  pengguna; request bersamaan persis di detik yang sama bisa saling
+  menimpa. Bukan arsitektur multi-user.
+- Login satu pengguna (kata sandi bersama), belum ada akun/role.
+
+## Tes
+
+```bash
+npm test           # tes strategi, risk, guard testnet, dan API (node:test)
+npm run smoke      # smoke test endpoint utama dengan DB sementara
+```
+
+## Batasan saat ini
+
+- Satu pengguna dengan login kata sandi; belum ada multi-user/role.
+  Seed demo/paper tetap jadi data awal (saldo contoh, 3 bot contoh).
+- Harga publik testnet bisa ter-geo-block dari sebagian jaringan; fallback
+  mock berlabel dipakai apa adanya. Signed order + tes koneksi testnet
+  belum teruji live sampai key testnet diisi (Pengaturan/`.env`) dan
+  jaringan mengizinkan — dari VM pengembangan, testnet.binance.vision
+  ter-geo-block sehingga tes koneksi melaporkan gagal apa adanya.
+- Konversi USD→IDR memakai kurs asumsi `USD_IDR_RATE`, bukan kurs live.
+- Strategi scalping/DCA/grid versi sederhana untuk paper/testnet; bukan
+  saran keuangan dan belum tentu profit.
+- Lokal: worker dan API berbagi file SQLite yang sama. Deploy: snapshot
+  JSONB Supabase satu baris. Keduanya cocok untuk satu pengguna/MVP;
+  skala banyak user perlu PostgreSQL relasional + queue (Redis/BullMQ).
