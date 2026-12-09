@@ -13,16 +13,16 @@ const TOPUP_CHOICES = [100_000, 250_000, 500_000, 1_000_000];
  * testnet tidak memblokir dashboard; saat gagal hanya pesan yang
  * ditampilkan, tidak ada angka.
  */
-function TestnetBalanceSection() {
+function TestnetBalanceSection({ open }: { open: boolean }) {
   const { data, error, loading, reload } = useLoad<TestnetBalance>(() =>
     api.get("/api/testnet-balance"),
   );
   // Saldo testnet asli diperbarui berkala tanpa refresh manual.
   useLivePolling(reload, 15_000);
-  // Default terlipat: daftar aset hanya tampil bila pengguna membuka.
-  // Keadaan ini state lokal komponen, jadi polling tidak meresetnya.
-  const [open, setOpen] = useState(false);
+  // Default terlipat dikendalikan Dashboard (tombol teks di bawah Top Up).
+  // Keadaan mata state lokal komponen, jadi polling tidak meresetnya.
   const [showAll, setShowAll] = useState(false);
+  const [showAssets, setShowAssets] = useState(true);
   const balances = data?.balances ?? [];
   const shownBalances = showAll ? balances : balances.slice(0, 8);
   const summary =
@@ -46,30 +46,41 @@ function TestnetBalanceSection() {
           <span className="badge badge-purple">Binance Testnet</span>{" "}
           <span className="muted small">{summary}</span>
         </h2>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-        >
-          {open ? "Sembunyikan" : "Tampilkan"}
-        </button>
+        <div className="testnet-icon-actions">
+          <button
+            type="button"
+            className="icon-action"
+            aria-label={showAssets ? "Sembunyikan saldo aset" : "Tampilkan saldo aset"}
+            aria-pressed={!showAssets}
+            title={showAssets ? "Sembunyikan saldo aset" : "Tampilkan saldo aset"}
+            onClick={() => setShowAssets((v) => !v)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
+              <circle cx="12" cy="12" r="3" />
+              {!showAssets && <path d="M4 4l16 16" />}
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={`icon-action${loading ? " icon-action-spinning" : ""}`}
+            aria-label="Muat ulang saldo testnet"
+            title="Muat ulang"
+            disabled={loading}
+            onClick={() => void reload()}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M20 12a8 8 0 1 1-2.34-5.66" />
+              <path d="M20 3v5h-5" />
+            </svg>
+          </button>
+        </div>
       </div>
       {open && (
         <>
-          <div className="section-head">
-            <p className="muted small testnet-note">
-              Dana uji Binance Testnet — bukan bagian ekuitas paper di atas.
-            </p>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={loading}
-              onClick={() => void reload()}
-            >
-              Muat ulang
-            </button>
-          </div>
+          <p className="muted small testnet-note">
+            Dana uji Binance Testnet — bukan bagian ekuitas paper di atas.
+          </p>
 
       {loading && !data && <p className="muted small">Memuat saldo testnet…</p>}
 
@@ -103,9 +114,12 @@ function TestnetBalanceSection() {
               {shownBalances.map((b) => (
                 <li key={b.asset} className="balance-row">
                   <span className="balance-asset">{b.asset}</span>
-                  <span className="balance-amount">{assetAmount(b.total)}</span>
+                  <span className="balance-amount">
+                    {showAssets ? assetAmount(b.total) : "••••"}
+                  </span>
                   <span className="muted small balance-detail">
-                    Bebas {assetAmount(b.free)} · Terkunci {assetAmount(b.locked)}
+                    Bebas {showAssets ? assetAmount(b.free) : "••••"} · Terkunci{" "}
+                    {showAssets ? assetAmount(b.locked) : "••••"}
                   </span>
                 </li>
               ))}
@@ -146,6 +160,8 @@ export default function Dashboard({
   // Ekuitas, profit, P&L bot mengikuti pergerakan realtime.
   useLivePolling(reload, 5_000);
   const [showTopup, setShowTopup] = useState(false);
+  // Daftar Saldo Testnet default terlipat; polling tidak mereset keadaan ini.
+  const [testnetOpen, setTestnetOpen] = useState(false);
   const [amount, setAmount] = useState(250_000);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -217,9 +233,19 @@ export default function Dashboard({
             </strong>
             <span>Hari Ini</span>
           </div>
-          <button type="button" className="btn btn-topup" onClick={() => setShowTopup((v) => !v)}>
-            <span className="plus-circle" aria-hidden>+</span> Top Up
-          </button>
+          <div className="hero-actions">
+            <button type="button" className="btn btn-topup" onClick={() => setShowTopup((v) => !v)}>
+              <span className="plus-circle" aria-hidden>+</span> Top Up
+            </button>
+            <button
+              type="button"
+              className="testnet-toggle-text"
+              aria-expanded={testnetOpen}
+              onClick={() => setTestnetOpen((v) => !v)}
+            >
+              {testnetOpen ? "Sembunyikan" : "Tampilkan"}
+            </button>
+          </div>
         </div>
         {showTopup && (
           <div className="topup-box">
@@ -250,7 +276,7 @@ export default function Dashboard({
             </button>
           </div>
         )}
-        <TestnetBalanceSection />
+        <TestnetBalanceSection open={testnetOpen} />
       </section>
 
       {notice && <p className="notice ok" role="status">{notice}</p>}

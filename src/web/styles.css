@@ -144,13 +144,22 @@ h2 { font-size: 1.05rem; margin-bottom: 10px; }
 .hero-profit { display: flex; flex-direction: column; font-size: .8rem; line-height: 1.25; }
 .hero-profit strong { font-size: .84rem; white-space: nowrap; }
 .hero-profit span { text-align: center; }
-.btn-topup {
+.hero-actions {
   margin-left: auto;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
+}
+/* Spesifisitas lebih tinggi dari .btn agar gradien konsep awal tidak tertimpa. */
+.btn.btn-topup {
   display: inline-flex; align-items: center; gap: 7px;
-  background: linear-gradient(120deg, #9d5cff, #7c3aed);
-  color: #fff; border: none; border-radius: 999px;
+  background: linear-gradient(120deg, #c084fc 0%, #9333ea 48%, #6d28d9 100%);
+  color: #fff; border: 1px solid rgba(216,180,254,.65); border-radius: 999px;
   padding: 10px 15px; font-weight: 400; font-size: .94rem;
-  box-shadow: 0 6px 20px rgba(139,92,246,.55);
+  box-shadow: 0 0 18px rgba(168,85,247,.75), 0 6px 20px rgba(124,58,237,.55);
+}
+.testnet-toggle-text {
+  background: none; border: none; padding: 2px 4px;
+  color: var(--purple-soft); font-weight: 400; font-size: .88rem;
+  cursor: pointer;
 }
 .plus-circle {
   display: inline-grid; place-items: center;
@@ -826,14 +835,15 @@ section > .section-head { margin-bottom: 12px; }
 /* Saldo testnet: baris grid padat */
 .balance-grid { list-style: none; margin: 0; padding: 0; }
 .balance-row {
-  display: grid; grid-template-columns: 64px 1fr auto; gap: 4px 10px;
+  display: grid; grid-template-columns: auto auto; justify-content: start;
+  gap: 3px 10px;
   align-items: baseline; padding: 7px 0;
   border-top: 1px solid rgba(124,108,240,.22);
   font-variant-numeric: tabular-nums;
 }
 .balance-row:first-child { border-top: none; padding-top: 2px; }
-.balance-amount { text-align: right; }
-.balance-detail { grid-column: 2 / -1; text-align: right; }
+.balance-amount { text-align: left; }
+.balance-detail { grid-column: 1 / -1; text-align: left; }
 .testnet-note { margin-bottom: 6px; }
 
 /* Panel pantau global: tabel ringkas */
@@ -902,3 +912,21 @@ section > .section-head { margin-bottom: 12px; }
 .hero-testnet { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(124,108,240,.35); }
 .hero-testnet-title { font-size: 1rem; font-weight: 400; margin: 0; }
 .hero-testnet .section-head { margin-bottom: 4px; }
+.testnet-icon-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.icon-action {
+  display: inline-grid; place-items: center;
+  width: 32px; height: 32px; padding: 5px;
+  background: none; border: none; border-radius: 50%;
+  color: var(--purple-soft); cursor: pointer; font-weight: 400;
+}
+.icon-action svg {
+  width: 21px; height: 21px; display: block;
+  fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.icon-action:disabled { opacity: .55; cursor: wait; }
+.icon-action-spinning svg { animation: icon-spin .8s linear infinite; }
+@keyframes icon-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .icon-action-spinning svg { animation: none; }
+}
