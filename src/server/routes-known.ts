@@ -19,6 +19,7 @@ export const KNOWN_API_PATHS = [
   '/api/testnet-balance', '/api/bot-activity', '/api/bots/:id/activity-chart',
   '/api/strategy-recommendation', '/api/ops/status', '/api/backtest',
   '/api/transactions/export', '/api/ctrl/overview',
+  '/api/ctrl/totp/status', '/api/ctrl/totp/setup', '/api/ctrl/totp/confirm',
   '/api/entitlement/trial-live/activate', '/api/payments', '/api/payments/config',
   '/api/payments/qris-image', '/api/ctrl/payments', '/api/ctrl/payments/settings',
   '/api/ctrl/payments/plans', '/api/ctrl/payments/qris-image',

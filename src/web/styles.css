@@ -1981,6 +1981,12 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .ctrl-main{max-width:960px;margin:0 auto;width:100%}
 .ctrl-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
 .ctrl-head .page-title-big{margin:2px 0 4px}
+.ctrl-totp-gate{max-width:560px;margin:24px auto}
+.ctrl-totp-gate>p{line-height:1.55}
+.ctrl-totp-form{display:flex;flex-direction:column;gap:14px;margin-top:16px}
+.ctrl-totp-form .btn{align-self:stretch;min-height:46px}
+.ctrl-totp-setup{margin:0}
+.ctrl-totp-qr-wrap{width:min(320px,100%)}
 
 /* ===== Audit mobile iPhone SE 375x667 + HP kecil 320-390px =====
    Temuan statis (tanpa browser lokal): header sticky membungkus jadi
@@ -3062,3 +3068,20 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 
 .bot-card.global-stopped{border-color:rgba(251,113,133,.55)}
 .bot-icon-btn-global-stopped{background:rgba(251,113,133,.16);border-color:rgba(251,113,133,.6);color:#fda4af}
+
+/* Navigasi halaman dashboard kontrol /ctrl */
+.ctrl-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:14px 0}
+.ctrl-nav-item{display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0;padding:11px 6px;border:1px solid rgba(124,108,240,.32);border-radius:14px;background:rgba(13,18,51,.55);color:var(--muted);text-decoration:none;font-size:.82rem;line-height:1.25;text-align:center}
+.ctrl-nav-item svg{width:20px;height:20px;flex:0 0 auto}
+.ctrl-nav-item span{min-width:0;overflow-wrap:anywhere}
+.ctrl-nav-item:hover{color:var(--text);border-color:rgba(124,108,240,.65)}
+.ctrl-nav-item.is-active{color:#fff;border-color:transparent;background:linear-gradient(120deg,#7c6cf0,#2dd4a0)}
+.ctrl-nav-item:focus-visible{outline:3px solid rgba(95,225,190,.75);outline-offset:2px}
+@media (max-width:760px){
+  .ctrl-nav{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media (max-width:380px){
+  .ctrl-nav{gap:6px}
+  .ctrl-nav-item{padding:9px 4px;font-size:.76rem;border-radius:12px}
+  .ctrl-nav-item svg{width:18px;height:18px}
+}

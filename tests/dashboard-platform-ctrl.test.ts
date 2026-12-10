@@ -40,6 +40,8 @@ describe('dashboard platform /ctrl', () => {
     assert.match(server, /Dashboard platform hanya untuk pemilik\/admin/);
     assert.match(server, /requireCtrlAdmin\(account\.id\)/);
     assert.match(server, /Dashboard kontrol wajib 2FA/);
+    assert.match(server, /\/api\/ctrl\/totp\/setup/);
+    assert.doesNotMatch(server, /Aktifkan 2FA dulu di Profil/);
     assert.doesNotMatch(server, /\/api\/admin\//);
   });
 });

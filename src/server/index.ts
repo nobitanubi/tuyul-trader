@@ -568,19 +568,33 @@ class HttpError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
   ) {
     super(message);
   }
 }
 const bad = (msg: string): HttpError => new HttpError(400, msg);
 
-/** Guard /ctrl + ops: role admin DB + wajib 2FA aktif. */
-function requireCtrlAdmin(accountId: number): void {
+/** Guard role dashboard platform, tanpa syarat 2FA (khusus gate setup). */
+function requireCtrlAdminRole(accountId: number): void {
   if (!isAdminAccount(db, accountId)) {
-    throw new HttpError(403, 'Dashboard platform hanya untuk pemilik/admin.');
+    throw new HttpError(
+      403,
+      'Dashboard platform hanya untuk pemilik/admin.',
+      'CTRL_FORBIDDEN',
+    );
   }
+}
+
+/** Guard data /ctrl + ops: role admin DB + wajib 2FA aktif. */
+function requireCtrlAdmin(accountId: number): void {
+  requireCtrlAdminRole(accountId);
   if (!totpEnabled(db, accountId)) {
-    throw new HttpError(403, 'Dashboard kontrol wajib 2FA. Aktifkan 2FA dulu di Profil → Keamanan, lalu masuk lagi.');
+    throw new HttpError(
+      403,
+      'Dashboard kontrol wajib 2FA. Aktifkan 2FA di halaman kontrol ini untuk melanjutkan.',
+      'CTRL_2FA_REQUIRED',
+    );
   }
 }
 
@@ -1719,6 +1733,109 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       userId: account.id, kind: 'security',
       title: '2FA (TOTP) dimatikan',
       body: 'Login kini hanya kata sandi. Aktifkan lagi di Pengaturan bila perlu.',
+    });
+    return sendJson(res, 200, { ok: true, totp: totpStatus(db, account.id) });
+  }
+
+  // Gate 2FA dashboard platform: setup dilakukan langsung di /ctrl,
+  // bukan lewat Profil aplikasi klien. Hanya tiga endpoint ini yang
+  // boleh diakses owner/admin sebelum 2FA aktif; semua endpoint data
+  // /api/ctrl/* lain + /api/ops/status tetap requireCtrlAdmin().
+  // Kegagalan kata sandi/kode memakai penghitung rate limit login
+  // yang sama dan diaudit. Respons error dikembalikan (bukan throw)
+  // agar catatan rate limit/audit ikut tersimpan di snapshot deploy.
+  if (
+    path === '/api/ctrl/totp/status' ||
+    path === '/api/ctrl/totp/setup' ||
+    path === '/api/ctrl/totp/confirm'
+  ) {
+    const action = path.endsWith('/setup')
+      ? 'setup'
+      : path.endsWith('/confirm')
+        ? 'confirm'
+        : 'status';
+    if (!isAdminAccount(db, account.id)) {
+      if (action !== 'status') {
+        audit('ctrl.totp_access_denied', { action }, account.id);
+      }
+      return sendJson(res, 403, {
+        error: 'Dashboard platform hanya untuk pemilik/admin.',
+        code: 'CTRL_FORBIDDEN',
+      });
+    }
+    if (method === 'GET' && path === '/api/ctrl/totp/status') {
+      return sendJson(res, 200, { ok: true, totp: totpStatus(db, account.id) });
+    }
+    if (method !== 'POST' || action === 'status') {
+      throw new HttpError(405, `Method ${method} tidak diizinkan untuk ${path}`);
+    }
+
+    const body = await readJsonBody(req);
+    const ipHash = clientIpHash(req.headers, req.socket?.remoteAddress);
+    const locked = loginLockSeconds(db, ipHash, account.username);
+    if (locked > 0) {
+      audit('ctrl.totp_rate_limited', { action }, account.id);
+      return sendJson(
+        res,
+        429,
+        {
+          error: `Terlalu banyak percobaan aktivasi 2FA. Coba lagi dalam ${locked} detik.`,
+          code: 'CTRL_2FA_RATE_LIMITED',
+        },
+        { 'Retry-After': String(locked) },
+      );
+    }
+    if (totpEnabled(db, account.id)) {
+      return sendJson(res, 409, {
+        error: '2FA sudah aktif.',
+        code: 'CTRL_2FA_ALREADY_ENABLED',
+        totp: totpStatus(db, account.id),
+      });
+    }
+
+    if (action === 'setup') {
+      if (!verifyAccountPassword(db, account.id, body.password)) {
+        recordFailedLogin(db, ipHash, account.username);
+        audit('ctrl.totp_setup_failed', { reason: 'password' }, account.id);
+        return sendJson(res, 401, {
+          error: 'Kata sandi salah.',
+          code: 'CTRL_2FA_PASSWORD_INVALID',
+        });
+      }
+      let setup: ReturnType<typeof setupTotp>;
+      try {
+        setup = setupTotp(db, account);
+      } catch {
+        audit('ctrl.totp_setup_failed', { reason: 'master_key' }, account.id);
+        return sendJson(res, 503, {
+          error: '2FA belum bisa diaktifkan: TUYUL_MASTER_KEY belum dikonfigurasi di server.',
+          code: 'CTRL_2FA_UNAVAILABLE',
+        });
+      }
+      audit('ctrl.totp_setup_started', {}, account.id);
+      return sendJson(res, 200, { ok: true, ...setup });
+    }
+
+    const result = confirmTotp(db, account.id, body.code);
+    if (!result.ok) {
+      if (result.status === 401) recordFailedLogin(db, ipHash, account.username);
+      audit('ctrl.totp_confirm_failed', {
+        reason: result.status === 401 ? 'code' : 'setup',
+      }, account.id);
+      return sendJson(res, result.status, {
+        error: result.error,
+        code: result.status === 401
+          ? 'CTRL_2FA_CODE_INVALID'
+          : 'CTRL_2FA_SETUP_REQUIRED',
+      });
+    }
+    clearFailedLogins(db, ipHash, account.username);
+    recordLoginEvent(db, { userId: account.id, event: 'totp_enabled', ...sessionMeta() });
+    audit('ctrl.totp_enabled', {}, account.id);
+    createNotification(db, {
+      userId: account.id, kind: 'security',
+      title: '2FA (TOTP) diaktifkan',
+      body: 'Login berikutnya butuh kode 6 digit dari aplikasi authenticator.',
     });
     return sendJson(res, 200, { ok: true, totp: totpStatus(db, account.id) });
   }
@@ -3696,7 +3813,12 @@ async function handleRequestInternal(
     }
   } catch (err) {
     if (err instanceof HttpError) {
-      if (!res.headersSent) sendJson(res, err.status, { error: err.message });
+      if (!res.headersSent) {
+        sendJson(res, err.status, {
+          error: err.message,
+          ...(err.code ? { code: err.code } : {}),
+        });
+      }
       else res.end();
     } else {
       console.error('Error tak terduga:', err instanceof Error ? err.message : err);

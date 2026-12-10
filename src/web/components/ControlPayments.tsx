@@ -82,6 +82,8 @@ interface ImageData {
 }
 
 export interface ControlPaymentsProps {
+  /** Halaman dashboard kontrol: katalog+opsi durasi, atau metode+pembayaran masuk. */
+  view?: "paket" | "pembayaran";
   onNotice: (msg: string) => void;
   onError: (msg: string) => void;
   onChanged?: () => void;
@@ -178,7 +180,7 @@ interface ConfirmState {
   action: () => Promise<void>;
 }
 
-export function ControlPayments({ onNotice, onError, onChanged }: ControlPaymentsProps) {
+export function ControlPayments({ view = "pembayaran", onNotice, onError, onChanged }: ControlPaymentsProps) {
   const uid = useId().replace(/:/g, "");
   const [data, setData] = useState<CtrlPaymentsData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -533,15 +535,15 @@ export function ControlPayments({ onNotice, onError, onChanged }: ControlPayment
 
   if (loading && !data) {
     return (
-      <section className="ctrl-payment" aria-label="Pembayaran Premium">
-        <p className="ctrl-payment-state" role="status">Memuat pembayaran…</p>
+      <section className="ctrl-payment" aria-label={view === "paket" ? "Paket" : "Pembayaran Premium"}>
+        <p className="ctrl-payment-state" role="status">{view === "paket" ? "Memuat paket…" : "Memuat pembayaran…"}</p>
       </section>
     );
   }
 
   if (loadError && !data) {
     return (
-      <section className="ctrl-payment" aria-label="Pembayaran Premium">
+      <section className="ctrl-payment" aria-label={view === "paket" ? "Paket" : "Pembayaran Premium"}>
         <div className="ctrl-payment-state ctrl-payment-state-error" role="alert">
           <p><WarningIcon className="inline-icon" /> {loadError}</p>
           <button type="button" className="btn btn-primary" onClick={() => void load(true)}>
@@ -568,20 +570,32 @@ export function ControlPayments({ onNotice, onError, onChanged }: ControlPayment
   const sortedPlans = [...data.plans].sort((a, b) => a.sortOrder - b.sortOrder);
 
   return (
-    <section className="ctrl-payment" aria-label="Pembayaran Premium">
+    <section className="ctrl-payment" aria-label={view === "paket" ? "Paket" : "Pembayaran Premium"}>
       <h3 className="ctrl-payment-title">
-        <CrownIcon className="inline-icon" /> Pembayaran Premium
+        <CrownIcon className="inline-icon" /> {view === "paket" ? "Paket" : "Pembayaran Premium"}
       </h3>
-      <p className="ctrl-payment-totals" role="status">
-        Menunggu {num(data.totals.pending)} · Disetujui {num(data.totals.approved)} ·
-        Ditolak {num(data.totals.rejected)}
-      </p>
-      <nav className="ctrl-payment-jump" aria-label="Bagian pembayaran Premium">
-        <a href="#katalog-paket">Katalog Paket</a>
-        <a href="#daftar-paket-langganan">Opsi Durasi Premium</a>
-        <a href="#metode-pembayaran">Metode pembayaran</a>
-        <a href="#pembayaran-masuk">Pembayaran masuk</a>
+      {view === "pembayaran" && (
+        <p className="ctrl-payment-totals" role="status">
+          Menunggu {num(data.totals.pending)} · Disetujui {num(data.totals.approved)} ·
+          Ditolak {num(data.totals.rejected)}
+        </p>
+      )}
+      <nav className="ctrl-payment-jump" aria-label={view === "paket" ? "Bagian paket" : "Bagian pembayaran Premium"}>
+        {view === "paket" ? (
+          <>
+            <a href="#katalog-paket" onClick={(e) => { e.preventDefault(); document.getElementById("katalog-paket")?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>Katalog Paket</a>
+            <a href="#daftar-paket-langganan" onClick={(e) => { e.preventDefault(); document.getElementById("daftar-paket-langganan")?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>Opsi Durasi Premium</a>
+          </>
+        ) : (
+          <>
+            <a href="#metode-pembayaran" onClick={(e) => { e.preventDefault(); document.getElementById("metode-pembayaran")?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>Metode pembayaran</a>
+            <a href="#pembayaran-masuk" onClick={(e) => { e.preventDefault(); document.getElementById("pembayaran-masuk")?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>Pembayaran masuk</a>
+          </>
+        )}
       </nav>
+
+      {view === "paket" && (
+        <>
 
       <ControlPackages
         packages={data.packages ?? []}
@@ -771,6 +785,11 @@ export function ControlPayments({ onNotice, onError, onChanged }: ControlPayment
         </form>
       </div>
 
+        </>
+      )}
+
+      {view === "pembayaran" && (
+        <>
       {/* ---------- Pengaturan metode pembayaran ---------- */}
       <div className="ctrl-payment-block" id="metode-pembayaran">
         <h4 className="ctrl-payment-subtitle">Pengaturan metode pembayaran</h4>
@@ -1117,6 +1136,9 @@ export function ControlPayments({ onNotice, onError, onChanged }: ControlPayment
           </div>,
           document.body,
         )}
+
+        </>
+      )}
 
       <ConfirmDialog
         open={confirm !== null}

@@ -247,7 +247,10 @@ Akun, keamanan & notifikasi (tahap 3):
   catatan pemberian admin dimigrasi jadi Gratis. Dashboard platform
   `/ctrl` hanya untuk `TUYUL_ADMIN_USERNAMES` (default akun legacy
   nobi): totals/trial/kuota per pengguna, ubah tier + reset trial
-  manual tercatat audit, tanpa data sensitif.
+  manual tercatat audit, tanpa data sensitif. Data kontrol wajib
+  2FA aktif; owner/admin yang belum mengaktifkannya menyelesaikan
+  setup QR + kode verifikasi langsung di `/ctrl`, bukan lewat Profil
+  aplikasi klien.
 - Pembayaran langganan manual QRIS + transfer bank: owner upload
   gambar QRIS merchant, isi rekening, isi harga + durasi Premium di
   Katalog Paket `/ctrl` (menjadi opsi checkout utama; opsi durasi

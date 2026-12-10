@@ -3,8 +3,9 @@ import { api, ApiError } from "../api";
 import type { AuthMe, ControlOverview, OpsStatus } from "../types";
 import { num } from "../format";
 import { ErrorBox, Loading, Toast, useLivePolling, useLoad, useToast } from "../components/ui";
-import { CheckIcon, LockIcon, RobotIcon } from "../components/icons";
-import { ConfirmDialog } from "../components/controls";
+import { ChartIcon, CheckIcon, CrownIcon, ListIcon, LockIcon, ProfileIcon, RobotIcon, ShieldIcon, StatusDotIcon } from "../components/icons";
+import { ConfirmDialog, PasswordField } from "../components/controls";
+import { QrCode } from "../components/QrCode";
 import { FEATURE_LABELS, quotaText, trialStatusLabel } from "../components/entitlement";
 import Login from "./Login";
 import ControlPayments from "../components/ControlPayments";
@@ -43,6 +44,23 @@ function auditDetailText(detail: string | Record<string, unknown> | null | undef
 
 type CtrlAction = { username: string; kind: "tier" | "resetTrial" };
 
+type CtrlPage = "ringkasan" | "pengguna" | "paket" | "pembayaran" | "sistem" | "audit";
+
+const CTRL_PAGES: { key: CtrlPage; label: string; Icon: typeof ChartIcon }[] = [
+  { key: "ringkasan", label: "Ringkasan", Icon: ChartIcon },
+  { key: "pengguna", label: "Pengguna", Icon: ProfileIcon },
+  { key: "paket", label: "Paket", Icon: CrownIcon },
+  { key: "pembayaran", label: "Pembayaran", Icon: ListIcon },
+  { key: "sistem", label: "Sistem", Icon: StatusDotIcon },
+  { key: "audit", label: "Audit & Keamanan", Icon: ShieldIcon },
+];
+
+function ctrlPageFromHash(): CtrlPage {
+  const match = window.location.hash.match(/^#\/([a-z]+)$/);
+  const key = match?.[1] as CtrlPage | undefined;
+  return CTRL_PAGES.some((page) => page.key === key) ? (key as CtrlPage) : "ringkasan";
+}
+
 function ControlDashboard({ username }: { username: string | null }) {
   const { data, error, loading, reload } = useLoad<ControlOverview>(
     () => api.get("/api/ctrl/overview"),
@@ -53,6 +71,17 @@ function ControlDashboard({ username }: { username: string | null }) {
   const [pendingAction, setPendingAction] = useState<CtrlAction | null>(null);
   const [notice, setNotice] = useToast();
   const [actionError, setActionError] = useToast();
+  const [page, setPage] = useState<CtrlPage>(() => ctrlPageFromHash());
+
+  useEffect(() => {
+    const onHashChange = () => {
+      // Hanya hash rute halaman (#/paket dst) yang mengganti halaman;
+      // anchor bagian dalam halaman tidak ikut campur.
+      if (/^#\/[a-z]+$/.test(window.location.hash)) setPage(ctrlPageFromHash());
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   if (loading && !data) return <Loading label="Memuat dashboard platform…" />;
   if (error && !data) {
@@ -150,11 +179,27 @@ function ControlDashboard({ username }: { username: string | null }) {
         </div>
       </header>
 
+      <nav className="ctrl-nav" aria-label="Halaman dashboard kontrol">
+        {CTRL_PAGES.map(({ key, label, Icon }) => (
+          <a
+            key={key}
+            href={`#/${key}`}
+            className={`ctrl-nav-item${page === key ? " is-active" : ""}`}
+            aria-current={page === key ? "page" : undefined}
+            onClick={() => setPage(key)}
+          >
+            <Icon />
+            <span>{label}</span>
+          </a>
+        ))}
+      </nav>
+
       <div className="toast-stack">
         <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
         <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
       </div>
 
+      {page === "ringkasan" && (
       <section className="card" aria-label="Ringkasan platform">
         <h2 className="card-title">Ringkasan Platform</h2>
         <div className="metric-grid ctrl-summary-grid">
@@ -166,8 +211,28 @@ function ControlDashboard({ username }: { username: string | null }) {
           ))}
         </div>
         <p className="muted small">{data.note}</p>
+        <dl className="ctrl-system-grid">
+          <div>
+            <dt>Live global</dt>
+            <dd>{liveGlobalEnabled ? "Aktif" : "Nonaktif"}{data.system.liveLocked ? " · terkunci" : ""}</dd>
+          </div>
+          <div>
+            <dt>Worker 24 jam</dt>
+            <dd>{OPS_STATE_LABEL[data.ops.worker.state]} ({fmtAge(data.ops.worker.ageMs)})</dd>
+          </div>
+          <div>
+            <dt>Cron harian</dt>
+            <dd>{OPS_STATE_LABEL[data.ops.cron.state]} · terakhir {fmtAge(data.ops.cron.ageMs)}</dd>
+          </div>
+          <div>
+            <dt>Alert operasional</dt>
+            <dd>{data.ops.alerts.length === 0 ? "Tidak ada" : `${num(data.ops.alerts.length)} alert — lihat halaman Sistem`}</dd>
+          </div>
+        </dl>
       </section>
+      )}
 
+      {page === "sistem" && (
       <section className="card" aria-label="Status sistem">
         <h2 className="card-title">Status Sistem</h2>
         <dl className="ctrl-system-grid">
@@ -183,6 +248,16 @@ function ControlDashboard({ username }: { username: string | null }) {
             <dt>Cron harian</dt>
             <dd>{OPS_STATE_LABEL[data.ops.cron.state]} · terakhir {fmtAge(data.ops.cron.ageMs)}</dd>
           </div>
+          {data.ops.snapshot && (
+            <div>
+              <dt>Snapshot data</dt>
+              <dd>
+                {(data.ops.snapshot.bytes / 1024).toLocaleString("id-ID", { maximumFractionDigits: 0 })} KB
+                {" · ambang "}{(data.ops.snapshot.thresholdBytes / 1024).toLocaleString("id-ID", { maximumFractionDigits: 0 })} KB
+                {data.ops.snapshot.overThreshold ? " · melewati ambang" : ""}
+              </dd>
+            </div>
+          )}
           <div>
             <dt>Diperiksa</dt>
             <dd>{fmtDateTime(data.system.checkedAt)}</dd>
@@ -210,15 +285,29 @@ function ControlDashboard({ username }: { username: string | null }) {
           ))
         )}
       </section>
+      )}
 
-      <ControlPayments
-        onNotice={setNotice}
-        onError={setActionError}
-        onChanged={() => void reload({ silent: true })}
-      />
+      {page === "paket" && (
+        <ControlPayments
+          view="paket"
+          onNotice={setNotice}
+          onError={setActionError}
+          onChanged={() => void reload({ silent: true })}
+        />
+      )}
 
-      <section className="card" aria-label="Pengguna dan paket">
-        <h2 className="card-title">Pengguna &amp; Paket</h2>
+      {page === "pembayaran" && (
+        <ControlPayments
+          view="pembayaran"
+          onNotice={setNotice}
+          onError={setActionError}
+          onChanged={() => void reload({ silent: true })}
+        />
+      )}
+
+      {page === "pengguna" && (
+      <section className="card" aria-label="Pengguna">
+        <h2 className="card-title">Pengguna</h2>
         <ul className="ctrl-user-list">
           {data.users.map((u) => {
             const tierBusy = busyKey === `${u.username}:tier`;
@@ -291,6 +380,23 @@ function ControlDashboard({ username }: { username: string | null }) {
           })}
         </ul>
       </section>
+      )}
+
+      {page === "audit" && (
+      <>
+      <section className="card" aria-label="Keamanan owner">
+        <h2 className="card-title">Keamanan Owner</h2>
+        <dl className="ctrl-system-grid">
+          <div>
+            <dt>Akun owner/admin</dt>
+            <dd>{username ?? "pemilik"}</dd>
+          </div>
+          <div>
+            <dt>2FA dashboard kontrol</dt>
+            <dd>Aktif — data kontrol hanya dimuat setelah 2FA terverifikasi di halaman kontrol ini.</dd>
+          </div>
+        </dl>
+      </section>
 
       <section className="card" aria-label="Audit dashboard platform">
         <h2 className="card-title">Audit</h2>
@@ -315,6 +421,8 @@ function ControlDashboard({ username }: { username: string | null }) {
           </ul>
         )}
       </section>
+      </>
+      )}
 
       <ConfirmDialog
         open={pendingAction !== null && Boolean(pendingUser)}
@@ -346,6 +454,235 @@ function ControlDashboard({ username }: { username: string | null }) {
       />
     </div>
   );
+}
+
+/**
+ * Gate 2FA khusus dashboard platform. Owner/admin yang belum aktif
+ * 2FA menyelesaikan setup di halaman kontrol ini; data dashboard
+ * baru dimuat setelah server mengonfirmasi aktivasi.
+ */
+function ControlTotpGate({
+  username,
+  onActivated,
+}: {
+  username: string | null;
+  onActivated: () => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [setup, setSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [showManualKey, setShowManualKey] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const startSetup = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.post<{ secret: string; otpauthUri: string }>(
+        "/api/ctrl/totp/setup",
+        { password },
+      );
+      setSetup(res);
+      setPassword("");
+      setCode("");
+      setShowManualKey(false);
+      setNotice("QR 2FA dibuat. Scan dengan aplikasi authenticator, lalu masukkan kodenya.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "QR 2FA gagal dibuat. Coba lagi.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmSetup = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.post("/api/ctrl/totp/confirm", { code: code.trim() });
+      setSetup(null);
+      setPassword("");
+      setCode("");
+      setShowManualKey(false);
+      onActivated();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Kode 2FA gagal diverifikasi. Coba lagi.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="page">
+      <section className="card ctrl-totp-gate" aria-labelledby="ctrl-totp-title">
+        <p className="muted small">Tuyul Trader · khusus pemilik platform</p>
+        <h1 className="card-title" id="ctrl-totp-title">Aktifkan 2FA Dashboard Kontrol</h1>
+        <p className="muted small">
+          Masuk sebagai {username ?? "pemilik"}. Dashboard kontrol wajib
+          dilindungi 2FA, jadi aktivasi diselesaikan langsung di halaman
+          kontrol ini sebelum data platform dimuat.
+        </p>
+
+        {error && <p className="notice err" role="alert">{error}</p>}
+        {notice && <p className="notice ok" role="status">{notice}</p>}
+
+        {!setup ? (
+          <form
+            className="ctrl-totp-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!busy && password) void startSetup();
+            }}
+          >
+            <label className="field">
+              <span>Kata sandi pemilik/admin</span>
+              <PasswordField
+                ariaLabel="Kata sandi pemilik/admin"
+                autoComplete="current-password"
+                placeholder="Kata sandi kamu"
+                value={password}
+                onChange={setPassword}
+                disabled={busy}
+              />
+            </label>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={busy || !password}
+              aria-busy={busy}
+            >
+              {busy ? "Membuat QR…" : "Buat QR 2FA"}
+            </button>
+          </form>
+        ) : (
+          <form
+            className="ctrl-totp-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!busy && code.trim().length >= 6) void confirmSetup();
+            }}
+          >
+            <div className="recovery-codes totp-setup ctrl-totp-setup">
+              <p className="small">
+                Scan QR code ini dengan Google Authenticator/Authy, lalu
+                masukkan kode 6 digit yang muncul:
+              </p>
+              <div className="totp-qr-wrap ctrl-totp-qr-wrap">
+                <QrCode
+                  value={setup.otpauthUri}
+                  label="QR code aktivasi 2FA dashboard kontrol Tuyul Trader"
+                />
+              </div>
+              <button
+                type="button"
+                className="totp-manual-toggle"
+                aria-expanded={showManualKey}
+                onClick={() => setShowManualKey((shown) => !shown)}
+              >
+                {showManualKey ? "Sembunyikan kunci manual" : "Tidak bisa scan? Pakai kunci manual"}
+              </button>
+              {showManualKey && (
+                <p className="totp-manual-key">
+                  <code className="totp-secret">{setup.secret}</code>
+                </p>
+              )}
+            </div>
+            <label className="field">
+              <span>Kode verifikasi 2FA</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="6 digit kode authenticator"
+                value={code}
+                onChange={(event) => setCode(event.target.value)}
+                disabled={busy}
+              />
+            </label>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={busy || code.trim().length < 6}
+              aria-busy={busy}
+            >
+              {busy ? "Mengaktifkan…" : "Aktifkan 2FA"}
+            </button>
+          </form>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function ControlGate({ username }: { username: string | null }) {
+  const [state, setState] = useState<"checking" | "setup" | "dashboard" | "denied" | "error">("checking");
+  const [error, setError] = useState<string | null>(null);
+
+  const checkTotp = useCallback(async () => {
+    setState("checking");
+    setError(null);
+    try {
+      const res = await api.get<{ totp: { enabled: boolean } }>("/api/ctrl/totp/status");
+      setState(res.totp.enabled ? "dashboard" : "setup");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 403) {
+        setState("denied");
+      } else {
+        setError(e instanceof Error ? e.message : "Status 2FA dashboard kontrol gagal diperiksa.");
+        setState("error");
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkTotp();
+  }, [checkTotp]);
+
+  if (state === "checking") return <Loading label="Memeriksa 2FA dashboard kontrol…" />;
+  if (state === "denied") {
+    return (
+      <div className="page">
+        <section className="card" role="alert">
+          <h1 className="card-title">Akses ditolak</h1>
+          <p className="muted small">
+            Dashboard platform hanya untuk akun pemilik/admin. Akun ini tidak punya akses kontrol.
+          </p>
+          <a className="btn btn-primary" href="/">Kembali ke aplikasi</a>
+        </section>
+      </div>
+    );
+  }
+  if (state === "error") {
+    return (
+      <div className="page">
+        <section className="card" role="alert">
+          <h1 className="card-title">Dashboard platform gagal dimuat</h1>
+          <p className="muted small">{error}</p>
+          <div className="btn-row">
+            <a className="btn btn-primary" href="/">Kembali ke aplikasi</a>
+            <button type="button" className="btn btn-ghost" onClick={() => void checkTotp()}>
+              Coba lagi
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+  if (state === "setup") {
+    return (
+      <ControlTotpGate
+        username={username}
+        onActivated={() => setState("dashboard")}
+      />
+    );
+  }
+  return <ControlDashboard username={username} />;
 }
 
 export default function Control() {
@@ -419,7 +756,7 @@ export default function Control() {
         <strong>Tuyul Trader Control</strong>
       </div>
       <main className="main ctrl-main">
-        <ControlDashboard username={username} />
+        <ControlGate username={username} />
       </main>
     </div>
   );

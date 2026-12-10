@@ -9,6 +9,9 @@ const AUTH_PATHS_WITHOUT_REDIRECT = [
   "/api/auth/me",
   "/api/auth/change-password",
   "/api/auth/reset-password",
+  // Salah kata sandi/kode saat aktivasi 2FA di /ctrl bukan sesi habis.
+  "/api/ctrl/totp/setup",
+  "/api/ctrl/totp/confirm",
 ];
 
 /** Error API dengan status + payload server (mis. requiresTotp). */
