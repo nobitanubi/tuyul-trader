@@ -258,6 +258,10 @@ export function LineChart({
   const area = `${pad},${h - 22} ${points} ${w - pad},${h - 22}`;
   const last = series[series.length - 1];
   const positive = last.valueIdr >= 0;
+  // Label sumbu X dibuat jarang (maksimal 5) agar periode 1–3 bulan
+  // tidak saling tabrakan di layar kecil; titik grafik tetap semua.
+  const labelStep = Math.max(1, Math.ceil((series.length - 1) / 4));
+  const showLabel = (i: number) => i === 0 || i === series.length - 1 || i % labelStep === 0;
   return (
     <figure className="chart" aria-label={`Grafik performa, titik terakhir ${rp(last.valueIdr)}`}>
       <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img">
@@ -282,9 +286,16 @@ export function LineChart({
         {series.map((s, i) => (
           <g key={`${s.label}-${i}`}>
             <circle cx={x(i)} cy={y(s.valueIdr)} r={i === series.length - 1 ? 3.2 : 2} className={positive ? "chart-dot" : "chart-dot neg"} />
-            <text x={x(i)} y={h - 6} textAnchor="middle" className="chart-label">
-              {s.label}
-            </text>
+            {showLabel(i) && (
+              <text
+                x={x(i)}
+                y={h - 6}
+                textAnchor={i === 0 ? "start" : i === series.length - 1 ? "end" : "middle"}
+                className="chart-label"
+              >
+                {s.label}
+              </text>
+            )}
           </g>
         ))}
       </svg>

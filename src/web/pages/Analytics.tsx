@@ -144,49 +144,92 @@ export default function Analytics() {
 
 
           <AdvancedSection heading="Detail hasil" description="Saldo dari waktu ke waktu, rincian bot, dan pembagian modal">
-          {data.equitySeries && data.equity && (
-            <section className="card">
-              <h2 className="card-title">Saldo dari Waktu ke Waktu</h2>
-              <p className="muted small">Saldo kini {rp(data.equity.balanceIdr)} · modal disetor {rp(data.equity.contributedIdr)} · terealisasi {rpSigned(data.equity.realizedIdr)} · belum terealisasi {rpSigned(data.equity.unrealizedIdr)}{data.equity.realtime ? "" : " (harga basi/tidak tersedia)"}. Grafik = perubahan saldo dari awal periode; topup dipisahkan dari Profit/Loss.</p>
-              <LineChart series={data.equitySeries.map((pt) => ({ label: pt.label, valueIdr: pt.equityIdr - (data.equitySeries?.[0]?.equityIdr ?? 0) }))} height={150} />
-              <p className="muted small">{data.equity.note} Topup tercatat: {num(data.equity.topupCount)}.</p>
+          {data.equitySeries && data.equity && (() => {
+            const firstEquity = data.equitySeries[0]?.equityIdr ?? data.equity.balanceIdr;
+            const lastEquity = data.equitySeries[data.equitySeries.length - 1]?.equityIdr ?? data.equity.balanceIdr;
+            const changeIdr = lastEquity - firstEquity;
+            const periodLabel = PERIODS.find((p) => p.key === period)?.label ?? period;
+            return (
+            <section className="card equity-card">
+              <div className="equity-head">
+                <h2 className="card-title">Saldo dari Waktu ke Waktu</h2>
+                <span className="equity-period">{periodLabel}</span>
+              </div>
+
+              <div className="equity-summary">
+                <div className="equity-main">
+                  <span className="muted small">Saldo kini</span>
+                  <strong className="equity-balance">{rp(data.equity.balanceIdr)}</strong>
+                  {!data.equity.realtime && <span className="equity-stale">Harga basi / tidak tersedia</span>}
+                </div>
+                <div className="equity-change">
+                  <span className="muted small">Perubahan periode</span>
+                  <strong className={changeIdr >= 0 ? "pos" : "neg"}>{rpSigned(changeIdr)}</strong>
+                </div>
+              </div>
+
+              <div className="equity-chart" aria-label={`Grafik perubahan saldo selama ${periodLabel}`}>
+                <LineChart series={data.equitySeries.map((pt) => ({ label: pt.label, valueIdr: pt.equityIdr - firstEquity }))} height={150} />
+                <div className="equity-legend">
+                  <span><i className="equity-legend-line" aria-hidden /> Perubahan saldo dari awal periode</span>
+                  <span>Topup tidak dihitung sebagai Profit/Loss</span>
+                </div>
+              </div>
+
+              <dl className="equity-stats">
+                <div><dt>Modal disetor</dt><dd>{rp(data.equity.contributedIdr)}</dd></div>
+                <div><dt>Sudah terealisasi</dt><dd className={data.equity.realizedIdr >= 0 ? "pos" : "neg"}>{rpSigned(data.equity.realizedIdr)}</dd></div>
+                <div><dt>Belum terealisasi</dt><dd className={data.equity.unrealizedIdr >= 0 ? "pos" : "neg"}>{rpSigned(data.equity.unrealizedIdr)}</dd></div>
+                <div><dt>Topup tercatat</dt><dd>{num(data.equity.topupCount)}×</dd></div>
+              </dl>
+
+              <p className="muted small equity-note">{data.equity.note}</p>
               {data.benchmark && (
-                <p className="muted small">
-                  Benchmark BTC buy-and-hold: {data.benchmark.available
-                    ? <><strong className={(data.benchmark.returnPct ?? 0) >= 0 ? "pos" : "neg"}>{pct(data.benchmark.returnPct ?? 0)}</strong> ({rpSigned(data.benchmark.hypotheticalProfitIdr ?? 0)} hipotetis, {data.benchmark.from?.slice(0,10)} s.d. {data.benchmark.to?.slice(0,10)}, Binance Testnet)</>
-                    : "tidak tersedia"}
-                  . {data.benchmark.note}
-                </p>
+                <div className="equity-benchmark">
+                  <div className="equity-benchmark-head">
+                    <span>Benchmark BTC buy-and-hold</span>
+                    <strong className={data.benchmark.available && (data.benchmark.returnPct ?? 0) >= 0 ? "pos" : data.benchmark.available ? "neg" : ""}>
+                      {data.benchmark.available ? pct(data.benchmark.returnPct ?? 0) : "Tidak tersedia"}
+                    </strong>
+                  </div>
+                  {data.benchmark.available && (
+                    <p className="muted small">
+                      {rpSigned(data.benchmark.hypotheticalProfitIdr ?? 0)} hipotetis · {data.benchmark.from?.slice(0,10)} s.d. {data.benchmark.to?.slice(0,10)} · Binance Testnet
+                    </p>
+                  )}
+                  <p className="muted small">{data.benchmark.note}</p>
+                </div>
               )}
             </section>
-          )}
+            );
+          })()}
 
           {data.advanced && (
-            <section className="card">
+            <section className="card advanced-detail-card">
               <h2 className="card-title">Rincian Tambahan</h2>
-              <div className="metric-grid">
-                <div className="metric-card"><div><span className="muted small">Expectancy / trade</span><strong className="kpi-value">{signedOrDash(data.advanced.expectancyIdr)}</strong></div></div>
-                <div className="metric-card"><div><span className="muted small">Rata-rata Win</span><strong className="kpi-value pos">{signedOrDash(data.advanced.averageWinIdr)}</strong></div></div>
-                <div className="metric-card"><div><span className="muted small">Rata-rata Loss</span><strong className="kpi-value neg">{signedOrDash(data.advanced.averageLossIdr)}</strong></div></div>
-                <div className="metric-card"><div><span className="muted small">Median trade tertutup</span><strong className="kpi-value">{signedOrDash(data.advanced.medianClosedIdr)}</strong></div></div>
-                <div className="metric-card"><div><span className="muted small">Holding rata-rata</span><strong className="kpi-value">{fmtMinutes(data.advanced.holding.averageMinutes)}</strong></div></div>
-                <div className="metric-card"><div><span className="muted small">Holding median / maks</span><strong className="kpi-value">{fmtMinutes(data.advanced.holding.medianMinutes)} / {fmtMinutes(data.advanced.holding.maxMinutes)}</strong></div></div>
+              <div className="metric-grid advanced-metric-grid">
+                <div className="metric-card advanced-metric"><div><span className="muted small">Expectancy / trade</span><strong className="kpi-value">{signedOrDash(data.advanced.expectancyIdr)}</strong></div></div>
+                <div className="metric-card advanced-metric"><div><span className="muted small">Rata-rata Win</span><strong className="kpi-value pos">{signedOrDash(data.advanced.averageWinIdr)}</strong></div></div>
+                <div className="metric-card advanced-metric"><div><span className="muted small">Rata-rata Loss</span><strong className="kpi-value neg">{signedOrDash(data.advanced.averageLossIdr)}</strong></div></div>
+                <div className="metric-card advanced-metric"><div><span className="muted small">Median trade tertutup</span><strong className="kpi-value">{signedOrDash(data.advanced.medianClosedIdr)}</strong></div></div>
+                <div className="metric-card advanced-metric"><div><span className="muted small">Holding rata-rata</span><strong className="kpi-value">{fmtMinutes(data.advanced.holding.averageMinutes)}</strong></div></div>
+                <div className="metric-card advanced-metric"><div><span className="muted small">Holding median / maks</span><strong className="kpi-value">{fmtMinutes(data.advanced.holding.medianMinutes)} / {fmtMinutes(data.advanced.holding.maxMinutes)}</strong></div></div>
               </div>
-              <p className="muted small">Holding dari {num(data.advanced.holding.matchedCloses)} penutupan yang cocok FIFO dengan pembukanya{data.advanced.holding.unmatchedCloses ? `; ${num(data.advanced.holding.unmatchedCloses)} tanpa pembuka tercatat tidak dihitung` : ""}. Terbaik {signedOrDash(data.advanced.bestClosedIdr)}, terburuk {signedOrDash(data.advanced.worstClosedIdr)}.</p>
-              <h3 className="card-title alloc-title">Per Strategi</h3>
-              {data.advanced.byStrategy.length === 0 ? <p className="muted">Belum ada trade tertutup.</p> : (
-                <ul className="pair-bars pair-bars-wide">{data.advanced.byStrategy.map((r) => (
+              <p className="muted small advanced-note">Holding dari {num(data.advanced.holding.matchedCloses)} penutupan yang cocok FIFO dengan pembukanya{data.advanced.holding.unmatchedCloses ? `; ${num(data.advanced.holding.unmatchedCloses)} tanpa pembuka tercatat tidak dihitung` : ""}. Terbaik {signedOrDash(data.advanced.bestClosedIdr)}, terburuk {signedOrDash(data.advanced.worstClosedIdr)}.</p>
+              <h3 className="card-title alloc-title advanced-subtitle">Per Strategi</h3>
+              {data.advanced.byStrategy.length === 0 ? <p className="muted advanced-empty">Belum ada trade tertutup.</p> : (
+                <ul className="pair-bars pair-bars-wide advanced-bars">{data.advanced.byStrategy.map((r) => (
                   <li key={r.key}><span className="pair-name">{r.label}</span><span className="muted small">{num(r.closedTrades)} trade · win {pctPlain(r.winRate,0)} · expectancy {rpSigned(r.expectancyIdr)}</span><strong className={r.profitIdr >= 0 ? "pos" : "neg"}>{rpSigned(r.profitIdr)}</strong></li>
                 ))}</ul>
               )}
-              <h3 className="card-title alloc-title">Per Bot</h3>
-              {data.advanced.byBot.length === 0 ? <p className="muted">Belum ada trade tertutup.</p> : (
-                <ul className="pair-bars pair-bars-wide">{data.advanced.byBot.map((r) => (
+              <h3 className="card-title alloc-title advanced-subtitle">Per Bot</h3>
+              {data.advanced.byBot.length === 0 ? <p className="muted advanced-empty">Belum ada trade tertutup.</p> : (
+                <ul className="pair-bars pair-bars-wide advanced-bars">{data.advanced.byBot.map((r) => (
                   <li key={r.key}><span className="pair-name">{r.label}</span><span className="muted small">{num(r.closedTrades)} trade · win {pctPlain(r.winRate,0)}</span><strong className={r.profitIdr >= 0 ? "pos" : "neg"}>{rpSigned(r.profitIdr)}</strong></li>
                 ))}</ul>
               )}
-              <h3 className="card-title alloc-title">Distribusi Profit/Loss Trade Tertutup</h3>
-              <ul className="pair-bars pair-bars-wide">{data.advanced.distribution.map((r) => (
+              <h3 className="card-title alloc-title advanced-subtitle">Distribusi Profit/Loss Trade Tertutup</h3>
+              <ul className="pair-bars pair-bars-wide advanced-bars">{data.advanced.distribution.map((r) => (
                 <li key={r.label}><span className="pair-name">{r.label}</span><span className="muted small">{data.totalTrades ? pctPlain((r.count / data.totalTrades) * 100, 0) : "0%"}</span><strong>{num(r.count)}</strong></li>
               ))}</ul>
             </section>

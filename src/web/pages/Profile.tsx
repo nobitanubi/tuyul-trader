@@ -241,7 +241,7 @@ export default function Profile({
   );
 
   return (
-    <div className="page">
+    <div className="page profile-page">
       <h1 className="page-title-big center">Profil</h1>
 
       <section className="card profile-head">
@@ -253,7 +253,7 @@ export default function Profile({
           <span className="tier-pill"><CrownIcon className="inline-icon" /> {data.tier}</span>
           <p className="profile-balance-label">{label.equity}</p>
           <p className={`profile-balance ${balanceToneClass(data.balanceIdr)}`}>{rp(data.balanceIdr)}</p>
-          <p className={data.exchangeConnected ? "pos small" : "muted small"}>
+          <p className={`profile-exchange-status ${data.exchangeConnected ? "pos small" : "muted small"}`}>
             <StatusDotIcon className="inline-icon status-dot-icon" /> {data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"}
             {" · "}Mode {label.modeName}{isLive ? " (terkunci)" : ""}
           </p>

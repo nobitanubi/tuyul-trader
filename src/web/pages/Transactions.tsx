@@ -58,7 +58,7 @@ export default function Transactions() {
   const pageItems = items.slice(pageStart, pageStart + perPage);
 
   return (
-    <div className="page">
+    <div className="page transactions-page">
       <div className="page-head">
         <h1 className="page-title-big">Transaksi</h1>
       </div>
@@ -154,13 +154,13 @@ export default function Transactions() {
             </div>
 
             <p className="tx-filter-label">Tanggal (Asia/Jakarta)</p>
-            <div className="chip-row" role="group" aria-label="Filter tanggal transaksi">
+            <div className="chip-row tx-date-row" role="group" aria-label="Filter tanggal transaksi">
               <label className="field">Dari (YYYY-MM-DD)<input type="text" inputMode="numeric" placeholder="2026-12-01" pattern="\d{4}-\d{2}-\d{2}" value={fromDate} onChange={(e) => { setFromDate(e.target.value.trim()); setPage(1); }} /></label>
               <label className="field">Sampai (YYYY-MM-DD)<input type="text" inputMode="numeric" placeholder="2026-12-10" pattern="\d{4}-\d{2}-\d{2}" value={toDate} onChange={(e) => { setToDate(e.target.value.trim()); setPage(1); }} /></label>
               {(fromDate || toDate) && <button type="button" className="chip chip-lg" onClick={() => { setFromDate(""); setToDate(""); setPage(1); }}>Reset tanggal</button>}
             </div>
             <p className="tx-filter-label">Ekspor (mengikuti filter di atas)</p>
-            <div className="chip-row">
+            <div className="chip-row tx-export-row">
               <a className="chip chip-lg" href={`/api/transactions/export?format=csv&filter=${filter}&asset=${encodeURIComponent(asset)}${rangeQuery}`} download>Unduh CSV</a>
               <a className="chip chip-lg" href={`/api/transactions/export?format=json&filter=${filter}&asset=${encodeURIComponent(asset)}${rangeQuery}`} download>Unduh JSON</a>
             </div>
