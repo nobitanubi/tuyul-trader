@@ -940,8 +940,16 @@ section > .section-head { margin-bottom: 12px; }
 /* Beranda: tanpa badge status/legenda di grafik mini, fokus grafik.
    Info sideways/RSI/Momentum/Vol selebar penuh area konten kartu. */
 .bot-card-simple .bot-indicators {
-  grid-column: 1 / -1; grid-row: 5; width: 100%;
+  grid-column: 1 / -1; grid-row: 6; width: 100%;
 }
+/* Badge status/posisi beranda di bawah grafik mini (kolom kanan),
+   rata kanan; badge Testnet tetap di samping pair. */
+.bot-simple-status-badges {
+  grid-column: 2; grid-row: 5; min-width: 0;
+  display: flex; flex-wrap: wrap; justify-content: flex-end;
+  align-items: center; gap: 6px; margin-top: 6px;
+}
+.bot-simple-status-badges .badge { max-width: 100%; }
 .bot-simple-pnl {
   grid-column: 1; grid-row: 2; min-width: 0;
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px;
@@ -2082,6 +2090,42 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .advanced-bars .pair-name{min-width:0;font-size:.95rem;line-height:1.35;overflow-wrap:anywhere}
 .advanced-bars .muted{min-width:0;line-height:1.4;overflow-wrap:anywhere}
 .advanced-bars strong{min-width:0;text-align:right;font-size:.95rem;line-height:1.3;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+/* Forward Test vs Backtest: tiap bot sub-kartu sendiri, kepala
+   pair+strategi/Profit-Loss sejajar, detail+status selebar penuh. */
+.forward-test-list{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-direction:column;gap:10px}
+.forward-test-item{min-width:0;padding:12px;border:1px solid rgba(124,108,240,.22);border-radius:14px;background:rgba(124,108,240,.06)}
+.forward-test-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;min-width:0}
+.forward-test-head .pair-name{min-width:0;font-size:1rem;line-height:1.35;overflow-wrap:anywhere}
+.forward-test-head strong{flex:0 0 auto;text-align:right;font-size:1rem;line-height:1.35;white-space:nowrap;font-variant-numeric:tabular-nums}
+.forward-test-detail,.forward-test-status{width:100%;margin:7px 0 0;line-height:1.45;overflow-wrap:anywhere}
+.forward-test-status{display:flex;align-items:flex-start;gap:7px}
+.forward-test-status .badge{flex:0 0 auto;margin-top:1px}
+.forward-test-status>span:last-child{min-width:0}
+@media (max-width:360px){
+  .forward-test-list{gap:8px}
+  .forward-test-item{padding:10px}
+  .forward-test-head{gap:9px}
+  .forward-test-head .pair-name,.forward-test-head strong{font-size:.92rem}
+}
+/* Posisi Terbuka: tiap posisi sub-baris, kepala pair+arah/Profit-Loss
+   sejajar, harga Masuk/Kini dua kolom berlabel di bawahnya. */
+.open-position-list{list-style:none;margin:4px 0 0;padding:0}
+.open-position-item{min-width:0;padding:11px 0;border-top:1px solid rgba(124,108,240,.18)}
+.open-position-item:first-child{border-top:0}
+.open-position-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;min-width:0}
+.open-position-head .pair-name{min-width:0;font-size:1rem;line-height:1.35;overflow-wrap:anywhere}
+.open-position-head strong{flex:0 0 auto;text-align:right;font-size:1rem;line-height:1.35;white-space:nowrap;font-variant-numeric:tabular-nums}
+.open-position-prices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;margin:8px 0 0}
+.open-position-prices>div{min-width:0}
+.open-position-prices dt{color:var(--muted);font-size:.78rem;line-height:1.3}
+.open-position-prices dd{margin:2px 0 0;font-size:.92rem;line-height:1.35;white-space:nowrap;font-variant-numeric:tabular-nums}
+@media (max-width:360px){
+  .open-position-item{padding:10px 0}
+  .open-position-head{gap:9px}
+  .open-position-head .pair-name,.open-position-head strong{font-size:.92rem}
+  .open-position-prices{gap:7px 10px}
+  .open-position-prices dd{font-size:.86rem}
+}
 @media (max-width:360px){
   .advanced-metric-grid{gap:7px}
   .advanced-metric{padding:9px 10px}
@@ -2454,13 +2498,13 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .subscription-option{min-width:0;padding:16px;border:1px solid rgba(124,108,240,.3);border-radius:18px;background:rgba(13,18,51,.5)}
 .subscription-option-premium{background:radial-gradient(circle at 0% 0%,rgba(250,204,21,.2),transparent 48%),linear-gradient(150deg,rgba(64,38,105,.88),rgba(12,52,46,.82))}
 .subscription-option.is-active{border-color:rgba(95,225,190,.82);box-shadow:inset 0 0 0 1px rgba(95,225,190,.35)}
-.subscription-option-head{display:flex;align-items:flex-start;gap:10px;min-width:0}
-.subscription-option-head>div{flex:1;min-width:0}
-.subscription-option-head h3{margin:0;font-size:1.12rem;line-height:1.2}
-.subscription-option-head p{margin:3px 0 0;color:var(--muted);font-size:.84rem;line-height:1.4}
-.subscription-option-icon{flex:0 0 auto;display:grid;place-items:center;width:40px;height:40px;border-radius:13px;background:linear-gradient(135deg,var(--purple),var(--green));color:#fff}
+.subscription-option-head{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;column-gap:10px;row-gap:10px;min-width:0}
+.subscription-option-head>div{grid-column:1/-1;grid-row:2;width:100%;min-width:0}
+.subscription-option-head h3{margin:0;font-size:1.12rem;line-height:1.2;overflow-wrap:break-word}
+.subscription-option-head p{margin:3px 0 0;color:var(--muted);font-size:.84rem;line-height:1.4;overflow-wrap:break-word}
+.subscription-option-icon{grid-column:1;grid-row:1;justify-self:start;display:grid;place-items:center;width:40px;height:40px;border-radius:13px;background:linear-gradient(135deg,var(--purple),var(--green));color:#fff}
 .subscription-option-icon svg{width:23px;height:23px}
-.subscription-active-badge{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:999px;background:rgba(45,212,160,.16);color:#7ff0c8;font-size:.76rem}
+.subscription-active-badge{grid-column:2;grid-row:1;justify-self:end;align-self:start;display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:4px 8px;border-radius:999px;background:rgba(45,212,160,.16);color:#7ff0c8;font-size:.76rem;line-height:1.25;text-align:center}
 .subscription-active-badge svg,.subscription-features svg{width:15px;height:15px;flex:0 0 auto}
 .subscription-features{display:flex;flex-direction:column;gap:9px;margin:16px 0 0;padding:0;list-style:none;color:var(--text);font-size:.9rem;line-height:1.4}
 .subscription-features li{display:flex;align-items:flex-start;gap:8px;min-width:0}

@@ -255,6 +255,8 @@ interface BotRow {
   capital_idr: number;
   risk: string;
   pnl_idr: number;
+  emergency_stopped?: number;
+  has_pending_order?: number;
   close_on_target?: number;
   close_target_tp_pct?: number | null;
   close_target_sl_pct?: number | null;
@@ -827,6 +829,21 @@ function updateOrderOutcome(
     applied ? 1 : 0, nowIso(), idempotencyKey);
 }
 
+/** Transaksi DB sinkron: order applied, baris riwayat, posisi, dan
+ *  state harus tersimpan bersama atau tidak sama sekali. Tanpa ini
+ *  error di tengah bisa meninggalkan order applied tanpa transaksi. */
+function inDbTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("BEGIN");
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
 /** Terapkan fill ke state/posisi/transaksi tepat sekali (pemanggil
  *  memastikan order belum applied). Mengembalikan realizedDelta. */
 function applyFillToState(
@@ -893,11 +910,11 @@ async function reconcilePendingOrders(
 ): Promise<boolean> {
   ensureExecutionColumns(db);
   const rows = db.prepare(
-    `SELECT idempotency_key, client_order_id, intent_json FROM orders
+    `SELECT idempotency_key, client_order_id, intent_json, created_at FROM orders
      WHERE bot_id = ? AND source = 'testnet' AND status IN ('pending','unknown')
        AND applied_at IS NULL AND client_order_id IS NOT NULL AND intent_json IS NOT NULL
      ORDER BY id`,
-  ).all(bot.id) as { idempotency_key: string; client_order_id: string; intent_json: string }[];
+  ).all(bot.id) as { idempotency_key: string; client_order_id: string; intent_json: string; created_at: string }[];
   if (rows.length === 0) return false;
   if (!testnet) return true;
   let unresolved = false;
@@ -909,6 +926,17 @@ async function reconcilePendingOrders(
     try {
       result = await queryTestnetOrder(bot.pair, row.client_order_id, testnet.credentials);
     } catch (err) {
+      if (err instanceof BinanceOrderQueryError && err.code === -2013) {
+        // Niat pending disimpan SEBELUM order dikirim. Tick lain bisa
+        // merekonsiliasi saat POST order asli masih berjalan dan
+        // menerima -2013; menandai failed saat itu menghilangkan fill
+        // yang sebenarnya masuk. Beri masa tenggang sebelum failed.
+        const ageMs = Date.now() - Date.parse(row.created_at);
+        if (!Number.isFinite(ageMs) || ageMs < 120_000) {
+          unresolved = true;
+          continue;
+        }
+      }
       if (err instanceof BinanceOrderQueryError && (err.code === -2013 || err.code === -2010)) {
         updateOrderOutcome(db, row.idempotency_key, "failed", null,
           err.code === -2013
@@ -930,11 +958,13 @@ async function reconcilePendingOrders(
     }, result);
     if ("fill" in executed) {
       const fill = executed.fill;
-      updateOrderOutcome(db, row.idempotency_key,
-        fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
-        fill, null, null, true);
-      applyFillToState(db, bot, state, fill, intent);
-      persistBotPnl(db, bot, state, priceIdr);
+      inDbTransaction(db, () => {
+        applyFillToState(db, bot, state, fill, intent);
+        updateOrderOutcome(db, row.idempotency_key,
+          fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
+          fill, null, null, true);
+        persistBotPnl(db, bot, state, priceIdr);
+      });
       summary.orders += 1;
       audit(db, "testnet_order_reconciled",
         `${intent.side} ${bot.pair}: fill hasil rekonsiliasi diterapkan tepat sekali (qty ${fill.qty})`, bot.user_id);
@@ -996,6 +1026,25 @@ async function processBot(
   // Rekonsiliasi order pending/unknown dulu; bila belum tuntas bot
   // tidak membuat order baru tick ini (anti order ganda).
   if (await reconcilePendingOrders(db, bot, testnet, state, priceIdr, summary)) {
+    summary.holds += 1;
+    saveState(db, bot.id, state);
+    persistBotPnl(db, bot, state, priceIdr);
+    return;
+  }
+  // Bot jeda/stop darurat dipilih tick hanya untuk menyelesaikan
+  // rekonsiliasi di atas (atau exit-only berposisi saat gate aktif);
+  // setelah pending tuntas jangan lanjut mengambil keputusan baru.
+  const entryGate = entryGateBlock({
+    entitlement: ctx.entitlement,
+    environment,
+    source: ctx.source,
+    botRankInEnvironment: ctx.botRankInEnvironment,
+  });
+  if (
+    killSwitchOn(db, bot.user_id) ||
+    bot.emergency_stopped ||
+    (bot.status === "jeda" && !bot.close_on_target && !entryGate)
+  ) {
     summary.holds += 1;
     saveState(db, bot.id, state);
     persistBotPnl(db, bot, state, priceIdr);
@@ -1347,24 +1396,29 @@ async function processBot(
   }
   const fill = executed.fill;
   const orderSource = fill.source;
-  if (isTestnetOrder) {
-    updateOrderOutcome(db, idempotencyKey,
-      fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
-      fill, null, null, true);
-  } else {
-    const changes = insertOrderRow(
-      db, bot, side, qty, price,
-      fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
-      orderSource, idempotencyKey, fill, null, null,
-    );
-    if (changes === 0) {
-      summary.holds += 1;
-      saveState(db, bot.id, state);
-      return;
+  const realizedDelta = inDbTransaction(db, (): number | null => {
+    if (!isTestnetOrder) {
+      const changes = insertOrderRow(
+        db, bot, side, qty, price,
+        fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
+        orderSource, idempotencyKey, fill, null, null,
+      );
+      if (changes === 0) return null;
     }
+    const delta = applyFillToState(db, bot, state, fill, intent);
+    if (isTestnetOrder) {
+      updateOrderOutcome(db, idempotencyKey,
+        fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
+        fill, null, null, true);
+    }
+    persistBotPnl(db, bot, state, priceIdr);
+    return delta;
+  });
+  if (realizedDelta === null) {
+    summary.holds += 1;
+    saveState(db, bot.id, state);
+    return;
   }
-  const realizedDelta = applyFillToState(db, bot, state, fill, intent);
-  persistBotPnl(db, bot, state, priceIdr);
   audit(
     db,
     side.toLowerCase(),
@@ -1777,9 +1831,10 @@ export async function runEngineTick(
     ts: nowIso(),
   };
   if (scopedKill) {
-    audit(db, "kill_switch", "kill switch aktif, tick dilewati", options.userId);
-    await processPushOutbox(db).catch(() => undefined);
-    return summary;
+    // Trading tetap berhenti (guard di processBot setelah
+    // rekonsiliasi), tetapi order pending/unknown yang sudah terlanjur
+    // terkirim tetap direkonsiliasi agar posisi+riwayat tidak yatim.
+    audit(db, "kill_switch", "kill switch aktif, trading dilewati; rekonsiliasi pending tetap jalan", options.userId);
   }
   const candidateWhere = `(
       (status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0)
@@ -1788,18 +1843,30 @@ export async function runEngineTick(
           AND EXISTS (SELECT 1 FROM positions p
                       WHERE p.bot_id = bots.id AND p.status = 'open'
                         AND p.quantity > 0))
+      OR EXISTS (SELECT 1 FROM orders o
+                 WHERE o.bot_id = bots.id AND o.source = 'testnet'
+                   AND o.status IN ('pending','unknown')
+                   AND o.applied_at IS NULL
+                   AND o.client_order_id IS NOT NULL
+                   AND o.intent_json IS NOT NULL)
     )`;
   const bots = (
     options.userId !== undefined
       ? db
           .prepare(
-            `SELECT id, user_id, environment, status, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct
+            `SELECT id, user_id, environment, status, pair, strategy, capital_idr, risk, pnl_idr, emergency_stopped, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct,
+             EXISTS (SELECT 1 FROM orders o WHERE o.bot_id = bots.id AND o.source = 'testnet'
+                     AND o.status IN ('pending','unknown') AND o.applied_at IS NULL
+                     AND o.client_order_id IS NOT NULL AND o.intent_json IS NOT NULL) AS has_pending_order
              FROM bots WHERE ${candidateWhere} AND user_id = ? ORDER BY id`,
           )
           .all(options.userId)
       : db
           .prepare(
-            `SELECT id, user_id, environment, status, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct
+            `SELECT id, user_id, environment, status, pair, strategy, capital_idr, risk, pnl_idr, emergency_stopped, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct,
+             EXISTS (SELECT 1 FROM orders o WHERE o.bot_id = bots.id AND o.source = 'testnet'
+                     AND o.status IN ('pending','unknown') AND o.applied_at IS NULL
+                     AND o.client_order_id IS NOT NULL AND o.intent_json IS NOT NULL) AS has_pending_order
              FROM bots WHERE ${candidateWhere} ORDER BY id`,
           )
           .all()
@@ -1835,7 +1902,7 @@ export async function runEngineTick(
     { credentials: TestnetCredentials; source: "settings" | "env" } | null
   >();
   for (const bot of bots) {
-    if (killSwitchOn(db, bot.user_id)) continue; // akun ini stop darurat
+    if (killSwitchOn(db, bot.user_id) && !bot.has_pending_order) continue; // akun ini stop darurat
     const entitlement = entitlementFor(bot.user_id);
     const gate = entryGateBlock({
       entitlement,
@@ -1845,7 +1912,7 @@ export async function runEngineTick(
     });
     // Bot jeda normal (entry tidak terblokir) tidak di-tick; bot jeda
     // berposisi yang entry-nya terblokir tetap dipilih exit-only.
-    if (bot.status === "jeda" && !bot.close_on_target && !gate) continue;
+    if (bot.status === "jeda" && !bot.close_on_target && !gate && !bot.has_pending_order) continue;
     summary.botsChecked += 1;
     if (gate) summary.exitOnlyBots += 1;
     if (!credentialsByUser.has(bot.user_id)) {

@@ -268,22 +268,48 @@ export default function Analytics() {
             </section>
           )}
 
-          <section className="card">
+          <section className="card forward-test-card">
             <h2 className="card-title">Forward Test vs Backtest</h2>
             {!data.forwardTests?.length ? <p className="muted">Belum ada bot untuk dibandingkan.</p> : (
-              <ul className="pair-bars pair-bars-wide">{data.forwardTests.map((f) => (
-                <li key={f.botId}><span className="pair-name">{f.pair} · {f.strategy}</span>
-                <span className="muted small">forward {f.forward.closedTrades} trade · DD -{pctPlain(f.forward.maxDrawdownPct)} · sumber {f.marketDataSource}{f.backtest ? ` · backtest ${f.backtest.closedTrades} trade` : ""} · {f.comparison.message}</span>
-                <strong className={f.comparison.status === "menyimpang" ? "neg" : f.forward.pnlIdr >= 0 ? "pos" : "neg"}>{f.comparison.status === "menyimpang" ? "Menyimpang · " : ""}{rpSigned(f.forward.pnlIdr)}</strong></li>
+              <ul className="forward-test-list">{data.forwardTests.map((f) => (
+                <li key={f.botId} className="forward-test-item">
+                  <div className="forward-test-head">
+                    <span className="pair-name">{f.pair} · {f.strategy}</span>
+                    <strong className={f.comparison.status === "menyimpang" ? "neg" : f.forward.pnlIdr >= 0 ? "pos" : "neg"}>{rpSigned(f.forward.pnlIdr)}</strong>
+                  </div>
+                  <p className="forward-test-detail muted small">
+                    Forward {f.forward.closedTrades} trade · DD -{pctPlain(f.forward.maxDrawdownPct)} · sumber {f.marketDataSource}
+                    {f.backtest ? ` · backtest ${f.backtest.closedTrades} trade` : ""}
+                  </p>
+                  <p className="forward-test-status small">
+                    {f.comparison.status === "menyimpang" && <span className="badge badge-red">Menyimpang</span>}
+                    <span>{f.edgeStatus ? `Evaluasi ${f.edgeStatus} · ` : ""}{f.comparison.message}</span>
+                  </p>
+                </li>
               ))}</ul>
             )}
           </section>
 
-          <section className="card">
+          <section className="card open-positions-card">
             <h2 className="card-title">Posisi Terbuka</h2>
             {!data.openPositions?.length ? <p className="muted">Tidak ada posisi terbuka.</p> : (
-              <ul className="pair-bars pair-bars-wide">{data.openPositions.map((pos) => (
-                <li key={String(pos.botId)}><span className="pair-name">{pos.pair} · {pos.direction}</span><span className="muted small">masuk {rp(pos.entryPriceIdr)} · kini {pos.currentPriceIdr == null ? "—" : rp(pos.currentPriceIdr)}</span><strong className={(pos.unrealizedProfitLossIdr ?? 0) >= 0 ? "pos" : "neg"}>{pos.unrealizedProfitLossIdr == null ? "—" : `${rpSigned(pos.unrealizedProfitLossIdr)} (${pct(pos.unrealizedProfitLossPct ?? 0)})`}</strong></li>
+              <ul className="open-position-list">{data.openPositions.map((pos) => (
+                <li key={String(pos.botId)} className="open-position-item">
+                  <div className="open-position-head">
+                    <span className="pair-name">{pos.pair} · {pos.direction}</span>
+                    <strong className={(pos.unrealizedProfitLossIdr ?? 0) >= 0 ? "pos" : "neg"}>{pos.unrealizedProfitLossIdr == null ? "—" : `${rpSigned(pos.unrealizedProfitLossIdr)} (${pct(pos.unrealizedProfitLossPct ?? 0)})`}</strong>
+                  </div>
+                  <dl className="open-position-prices">
+                    <div>
+                      <dt>Masuk</dt>
+                      <dd>{rp(pos.entryPriceIdr)}</dd>
+                    </div>
+                    <div>
+                      <dt>Kini</dt>
+                      <dd>{pos.currentPriceIdr == null ? "—" : rp(pos.currentPriceIdr)}</dd>
+                    </div>
+                  </dl>
+                </li>
               ))}</ul>
             )}
           </section>

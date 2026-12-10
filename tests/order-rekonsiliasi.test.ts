@@ -119,6 +119,94 @@ describe('fase1 order hilang/ganda', () => {
     assert.ok(order.applied_at);
   });
 
+  it('bot jeda dengan order pending tetap direkonsiliasi tanpa trading baru', async () => {
+    const db = new DatabaseSync(':memory:'); initDb(db);
+    const nobi = db.prepare("SELECT id FROM users WHERE username='nobi'").get() as { id: number };
+    const bot = db.prepare(
+      `INSERT INTO bots (user_id, environment, pair, strategy, capital_idr, risk, status, take_profit_pct, stop_loss_pct, created_at, updated_at)
+       VALUES (?, 'testnet', 'BTC/USDT', 'scalping', 1000000, 'sedang', 'jeda', 0.6, 0.3, ?, ?)`,
+    ).run(nobi.id, new Date().toISOString(), new Date().toISOString());
+    const botId = Number(bot.lastInsertRowid);
+    const intent = {
+      side: 'BUY', direction: 'long', isOpen: true, requestedQty: 0.1,
+      orderAmountIdr: 160000, referencePriceIdr: 1600000, referencePriceUsdt: 100,
+      rate: 16000, txSide: 'BUY', strategy: 'scalping', closeOnTarget: false,
+      stopLossTriggered: false,
+    };
+    db.prepare(
+      `INSERT INTO orders (bot_id, pair, side, quantity, price, status, source, idempotency_key, created_at, requested_quantity, client_order_id, intent_json)
+       VALUES (?, 'BTC/USDT', 'BUY', 0, 100, 'pending', 'testnet', 'uji-jeda-pending', ?, 0.1, 'tt-uji-jeda', ?)`,
+    ).run(botId, new Date().toISOString(), JSON.stringify(intent));
+    let orderPosts = 0;
+    const restore = mockBinance((_url, init) => {
+      if (init?.method === 'POST') orderPosts += 1;
+      return new Response(JSON.stringify({
+        orderId: 43, status: 'FILLED', executedQty: '0.1', cummulativeQuoteQty: '10',
+      }), { status: 200 });
+    });
+    const old = [process.env.BINANCE_TESTNET_API_KEY, process.env.BINANCE_TESTNET_API_SECRET, process.env.USD_IDR_RATE];
+    process.env.BINANCE_TESTNET_API_KEY = 'kunci-uji';
+    process.env.BINANCE_TESTNET_API_SECRET = 'rahasia-uji';
+    process.env.USD_IDR_RATE = '16000';
+    try {
+      await runEngineTick(db, { userId: nobi.id, source: 'dashboard' });
+    } finally {
+      restore();
+      if (old[0] === undefined) delete process.env.BINANCE_TESTNET_API_KEY; else process.env.BINANCE_TESTNET_API_KEY = old[0];
+      if (old[1] === undefined) delete process.env.BINANCE_TESTNET_API_SECRET; else process.env.BINANCE_TESTNET_API_SECRET = old[1];
+      if (old[2] === undefined) delete process.env.USD_IDR_RATE; else process.env.USD_IDR_RATE = old[2];
+    }
+    assert.equal(orderPosts, 0);
+    const tx = db.prepare("SELECT COUNT(*) AS c FROM transactions WHERE bot_id=? AND side='BUY'").get(botId) as { c: number };
+    assert.equal(tx.c, 1, 'buy pembuka masuk riwayat walau bot jeda');
+    const pos = db.prepare("SELECT quantity FROM positions WHERE bot_id=? AND status='open'").get(botId) as { quantity: number };
+    assert.equal(pos.quantity, 0.1);
+    const status = db.prepare("SELECT status FROM bots WHERE id=?").get(botId) as { status: string };
+    assert.equal(status.status, 'jeda');
+  });
+
+  it('-2013 untuk pending yang baru dibuat tidak langsung failed', async () => {
+    const db = new DatabaseSync(':memory:'); initDb(db);
+    const nobi = db.prepare("SELECT id FROM users WHERE username='nobi'").get() as { id: number };
+    const bot = db.prepare(
+      `INSERT INTO bots (user_id, environment, pair, strategy, capital_idr, risk, status, take_profit_pct, stop_loss_pct, created_at, updated_at)
+       VALUES (?, 'testnet', 'BTC/USDT', 'scalping', 1000000, 'sedang', 'aktif', 0.6, 0.3, ?, ?)`,
+    ).run(nobi.id, new Date().toISOString(), new Date().toISOString());
+    const botId = Number(bot.lastInsertRowid);
+    const intent = {
+      side: 'BUY', direction: 'long', isOpen: true, requestedQty: 0.1,
+      orderAmountIdr: 160000, referencePriceIdr: 1600000, referencePriceUsdt: 100,
+      rate: 16000, txSide: 'BUY', strategy: 'scalping', closeOnTarget: false,
+      stopLossTriggered: false,
+    };
+    db.prepare(
+      `INSERT INTO orders (bot_id, pair, side, quantity, price, status, source, idempotency_key, created_at, requested_quantity, client_order_id, intent_json)
+       VALUES (?, 'BTC/USDT', 'BUY', 0, 100, 'pending', 'testnet', 'uji-2013-baru', ?, 0.1, 'tt-uji-2013', ?)`,
+    ).run(botId, new Date().toISOString(), JSON.stringify(intent));
+    const restore = mockBinance(() => new Response(
+      JSON.stringify({ code: -2013, msg: 'Order does not exist.' }), { status: 400 },
+    ));
+    const old = [process.env.BINANCE_TESTNET_API_KEY, process.env.BINANCE_TESTNET_API_SECRET, process.env.USD_IDR_RATE];
+    process.env.BINANCE_TESTNET_API_KEY = 'kunci-uji';
+    process.env.BINANCE_TESTNET_API_SECRET = 'rahasia-uji';
+    process.env.USD_IDR_RATE = '16000';
+    try {
+      await runEngineTick(db, { userId: nobi.id, source: 'dashboard' });
+      let order = db.prepare("SELECT status FROM orders WHERE idempotency_key='uji-2013-baru'").get() as { status: string };
+      assert.equal(order.status, 'pending', 'order asli mungkin masih dikirim tick lain');
+      db.prepare("UPDATE orders SET created_at=? WHERE idempotency_key='uji-2013-baru'")
+        .run(new Date(Date.now() - 121_000).toISOString());
+      await runEngineTick(db, { userId: nobi.id, source: 'dashboard' });
+      order = db.prepare("SELECT status FROM orders WHERE idempotency_key='uji-2013-baru'").get() as { status: string };
+      assert.equal(order.status, 'failed');
+    } finally {
+      restore();
+      if (old[0] === undefined) delete process.env.BINANCE_TESTNET_API_KEY; else process.env.BINANCE_TESTNET_API_KEY = old[0];
+      if (old[1] === undefined) delete process.env.BINANCE_TESTNET_API_SECRET; else process.env.BINANCE_TESTNET_API_SECRET = old[1];
+      if (old[2] === undefined) delete process.env.USD_IDR_RATE; else process.env.USD_IDR_RATE = old[2];
+    }
+  });
+
   it('konflik snapshot sebelum Binance membatalkan order (persister false)', async () => {
     // Kontrak persister: engine memeriksa hasil persistSnapshotNow
     // sebelum executeOrder; false = tidak ada panggilan Binance.

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const chart = readFileSync(join(root, "src/web/components/BotActionChart.tsx"), "utf8");
 const css = readFileSync(join(root, "src/web/styles.css"), "utf8");
+const ui = readFileSync(join(root, "src/web/components/ui.tsx"), "utf8");
 
 describe("kartu bot beranda fokus grafik", () => {
   it("mini tanpa badge Aktif Live dan tanpa legenda SMA/RSI/Mom", () => {
@@ -26,7 +27,14 @@ describe("kartu bot beranda fokus grafik", () => {
   });
 
   it("info sideways selebar penuh area konten kartu", () => {
-    assert.match(css, /\.bot-card-simple \.bot-indicators \{[^}]*grid-column: 1 \/ -1; grid-row: 5; width: 100%;/);
+    assert.match(css, /\.bot-card-simple \.bot-indicators \{[^}]*grid-column: 1 \/ -1; grid-row: 6; width: 100%;/);
+  });
+
+  it("badge status/posisi di bawah grafik mini rata kanan, Testnet tetap di kepala", () => {
+    assert.match(ui, /\{!simple && statusBadges\}/);
+    assert.match(ui, /\{children\}\s*\{simple && hasStatusBadge && \(\s*<div className="bot-simple-status-badges"/);
+    assert.match(ui, /bot\.environment === "live" \? "Live" : "Testnet"/);
+    assert.match(css, /\.bot-simple-status-badges \{\s*grid-column: 2; grid-row: 5;[^}]*justify-content: flex-end;/);
   });
 });
 

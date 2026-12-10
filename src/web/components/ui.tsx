@@ -651,6 +651,19 @@ export function BotCard({
   // kartu diklik untuk menuju bot ini di halaman Bot.
   const clickable = simple && Boolean(onSelect);
   const [showTechnical, setShowTechnical] = useState(false);
+  const hasStatusBadge = stopped || closeOnTarget || Boolean(bot.positionDirection);
+  const statusBadges = (
+    <>
+      {stopped && <span className="badge badge-amber badge-stopped">Stop Darurat · Ditutup</span>}
+      {closeOnTarget && !stopped && <span className="badge badge-amber badge-stopped">Tutup saat target</span>}
+      {bot.positionDirection && (
+        <span className={`badge ${bot.positionDirection === "long" ? "badge-green" : "badge-red"}`}>
+          {bot.positionDirection === "long" ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />}
+          {bot.positionDirection === "long" ? " Long" : " Short paper"}
+        </span>
+      )}
+    </>
+  );
   return (
     <article
       id={`bot-card-${bot.id}`}
@@ -680,14 +693,7 @@ export function BotCard({
             </span>
           )}
           {!simple && <span className="badge badge-strategy">{strategy}</span>}
-          {stopped && <span className="badge badge-amber badge-stopped">Stop Darurat · Ditutup</span>}
-          {closeOnTarget && !stopped && <span className="badge badge-amber badge-stopped">Tutup saat target</span>}
-          {bot.positionDirection && (
-            <span className={`badge ${bot.positionDirection === "long" ? "badge-green" : "badge-red"}`}>
-              {bot.positionDirection === "long" ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />}
-              {bot.positionDirection === "long" ? " Long" : " Short paper"}
-            </span>
-          )}
+          {!simple && statusBadges}
         </div>
         {!simple && (
           <div className="bot-head-actions" role="group" aria-label={`Aksi bot ${bot.pair}`}>
@@ -772,6 +778,11 @@ export function BotCard({
         </p>
       )}
       {children}
+      {simple && hasStatusBadge && (
+        <div className="bot-simple-status-badges" aria-label="Status bot">
+          {statusBadges}
+        </div>
+      )}
       {panel}
     </article>
   );

@@ -24,6 +24,7 @@
 // mode Supabase memakai jalur yang sama persis. Skala besar tetap
 // perlu PostgreSQL relasional per baris.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabaseSync } from "node:sqlite";
 
 /** Tabel yang ikut snapshot, urutan aman untuk foreign key saat hidrasi. */
@@ -342,13 +343,27 @@ export async function saveSnapshot(
  * sebelum memanggil Binance).
  */
 export type SnapshotPersister = (db: DatabaseSync) => Promise<boolean>;
-let activePersister: SnapshotPersister | null = null;
+/**
+ * Persister wajib per-request, bukan global: tick dan polling GET
+ * bisa berjalan bersamaan di instance serverless yang sama. Global
+ * lama membuat tick memakai closure versi request lain (atau null
+ * setelah request lain selesai), sehingga niat order/fill bisa
+ * gagal tersimpan atau snapshot request lain yang tersimpan.
+ */
+const persisterContext = new AsyncLocalStorage<{ fn: SnapshotPersister | null }>();
+let fallbackPersister: SnapshotPersister | null = null;
+export function runWithSnapshotPersisterContext<T>(callback: () => T): T {
+  return persisterContext.run({ fn: null }, callback);
+}
 export function setSnapshotPersister(fn: SnapshotPersister | null): void {
-  activePersister = fn;
+  const store = persisterContext.getStore();
+  if (store) store.fn = fn;
+  else fallbackPersister = fn;
 }
 export async function persistSnapshotNow(db: DatabaseSync): Promise<boolean> {
-  if (!activePersister) return true;
-  return activePersister(db);
+  const fn = persisterContext.getStore()?.fn ?? fallbackPersister;
+  if (!fn) return true;
+  return fn(db);
 }
 
 // ------------------------------------------------- gambar terpisah (deploy)

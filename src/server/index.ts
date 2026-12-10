@@ -6,6 +6,7 @@
 
 import { isKnownApiPath } from './routes-known.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -92,6 +93,7 @@ import {
   syncStoredImages,
   saveSnapshotConditional,
   saveSnapshotConditionalVersioned,
+  runWithSnapshotPersisterContext,
   serializeDb,
   setSnapshotPersister,
   supabaseConfig,
@@ -183,7 +185,47 @@ const mode = (account: Account): 'paper' | 'testnet' =>
 
 // ------------------------------------------------------------------- database
 
-let db: DatabaseSync;
+/**
+ * DB aktif wajib per-request. Di mode deploy tiap request menghidrasi
+ * SQLite in-memory sendiri; variabel global lama membuat tick yang
+ * sedang menunggu Binance bisa tiba-tiba memakai DB polling GET lain
+ * (yang lalu ditutup request itu: "database is not open"), sehingga
+ * handler tick error dan snapshot berisi posisi/transaksi dibuang.
+ * Proxy ini selalu menyelesaikan ke DB konteks async request berjalan;
+ * fallback hanya untuk mode lokal/worker/tes di luar request.
+ */
+const dbContext = new AsyncLocalStorage<{ current: DatabaseSync | null }>();
+let fallbackDb: DatabaseSync | undefined;
+const activeDb = (): DatabaseSync => {
+  const current = dbContext.getStore()?.current ?? fallbackDb;
+  if (!current) throw new Error('Database belum diinisialisasi');
+  return current;
+};
+const db = new Proxy({} as DatabaseSync, {
+  get(_target, prop) {
+    const real = activeDb();
+    const value = Reflect.get(real, prop, real) as unknown;
+    return typeof value === 'function'
+      ? (value as (...args: unknown[]) => unknown).bind(real)
+      : value;
+  },
+  set(_target, prop, value) {
+    return Reflect.set(activeDb(), prop, value);
+  },
+});
+
+/** Jalankan callback sinkron dengan DB tertentu, lalu pulihkan DB request luar. */
+function withDbContext<T>(target: DatabaseSync, callback: () => T): T {
+  const store = dbContext.getStore();
+  if (!store) return callback();
+  const previous = store.current;
+  store.current = target;
+  try {
+    return callback();
+  } finally {
+    store.current = previous;
+  }
+}
 
 function createSchema(): void {
   db.exec(`
@@ -482,7 +524,9 @@ export function initDb(
   target: DatabaseSync,
   snapshot?: Record<string, Record<string, unknown>[]> | null,
 ): void {
-  db = target;
+  const store = dbContext.getStore();
+  if (store) store.current = target;
+  else fallbackDb = target;
   createSchema();
   // Kolom paket/trial/environment SEBELUM hidrasi snapshot lama:
   // baris lama tanpa kolom baru mendapat default aman (bot=testnet).
@@ -3360,7 +3404,9 @@ function ensureLocalDb(): void {
   if (DB_PATH !== ':memory:') {
     mkdirSync(dirname(resolve(DB_PATH)), { recursive: true });
   }
-  initDb(new DatabaseSync(DB_PATH));
+  const localDb = new DatabaseSync(DB_PATH);
+  fallbackDb = localDb;
+  initDb(localDb);
   localDbReady = true;
 }
 
@@ -3425,7 +3471,7 @@ async function recordOpsEventInSnapshot(
     const { data: snapshot, version } = await loadSnapshotVersioned(cfg);
     const memoryDb = new DatabaseSync(':memory:');
     try {
-      initDb(memoryDb, snapshot);
+      withDbContext(memoryDb, () => initDb(memoryDb, snapshot));
       recordOpsEvent(memoryDb, event);
       await saveSnapshotConditional(cfg, serializeDb(memoryDb), version);
     } finally {
@@ -3507,6 +3553,17 @@ async function loadSnapshotCached(
 }
 
 export async function handleRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  // Satu konteks DB + persister per request: tick dan polling yang
+  // berjalan bersamaan di instance yang sama tidak saling menimpa.
+  return dbContext.run({ current: null }, () =>
+    runWithSnapshotPersisterContext(() => handleRequestInternal(req, res)),
+  );
+}
+
+async function handleRequestInternal(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
@@ -3629,7 +3686,7 @@ export async function handleRequest(
                     const latest = await loadSnapshotVersioned(cfg);
                     const freshDb = new DatabaseSync(':memory:');
                     try {
-                      initDb(freshDb, latest.data);
+                      withDbContext(freshDb, () => initDb(freshDb, latest.data));
                       if (pathname === '/api/auth/register') recordRegisterAttempt(freshDb, ipHash, parsed.username);
                       else recordFailedLogin(freshDb, ipHash, parsed.username);
                       const saved = await saveSnapshotConditionalVersioned(cfg, serializeDb(freshDb), latest.version);
