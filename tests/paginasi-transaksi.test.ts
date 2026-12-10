@@ -28,7 +28,7 @@ test('paginasi transaksi hanya panah dan nomor, tanpa teks info', () => {
 test('tombol Filter Cari bot ikon saja dengan indikator aktif', () => {
   const bots = readFileSync(new URL('../src/web/pages/Bots.tsx', import.meta.url), 'utf8');
   assert.match(bots, /aria-label="Filter bot"/);
-  assert.match(bots, /icon-btn bot-filter-btn/);
+  assert.match(bots, /icon-btn bot-toolbar-btn bot-filter-btn/);
   assert.match(bots, /has-active/);
   assert.doesNotMatch(bots, /<SlidersIcon \/> Filter/);
   assert.match(bots, /id="bot-filter-accordion"/);

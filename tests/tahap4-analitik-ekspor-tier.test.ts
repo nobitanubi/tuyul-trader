@@ -1,6 +1,6 @@
 /**
  * Tes tahap 4: label Profit/Loss, analitik lanjutan/ekspor/tanggal,
- * UX bot (bulk), tier nyata + admin terbatas tanpa pembayaran.
+ * UX bot, tier nyata + admin terbatas tanpa pembayaran.
  * Live tetap terkunci.
  */
 import { describe, it, before, after } from 'node:test';
@@ -102,7 +102,8 @@ describe('unit analitik tahap 4', () => {
     const bots = await readFile(join(root, 'src/web/pages/Bots.tsx'), 'utf8');
     assert.match(bots, /Total Profit\/Loss/);
     assert.doesNotMatch(bots, /diubah di Profil/);
-    assert.match(bots, /Cari bot/);
+    assert.match(bots, /Pencarian bot/);
+    assert.doesNotMatch(bots, /Cari bot|Menampilkan/);
     assert.doesNotMatch(bots, /Duplikasi bot/);
     assert.match(bots, /Tutup \{pctClose\}% posisi/);
     const app = await readFile(join(root, 'src/web/App.tsx'), 'utf8');
@@ -223,7 +224,7 @@ describe('API tahap 4', () => {
     assert.equal(afterGrant.body.tier, 'Premium');
   });
 
-  it('bot: buat, bulk pause/resume, reservasi tampil', async () => {
+  it('bot: buat, endpoint aksi massal terhapus, reservasi tampil', async () => {
     const created = await post('/api/bots', {
       pair: 'BTC/USDT', strategy: 'scalping', capitalIdr: 1_000_000, risk: 'sedang',
     }, userCookie);
@@ -237,12 +238,8 @@ describe('API tahap 4', () => {
     // Endpoint duplikasi sudah dihapus.
     assert.equal((await post(`/api/bots/${botId}/duplicate`, {}, userCookie)).status, 404);
 
-    const bulk = await post('/api/bots/bulk', { action: 'pause', ids: [botId, second.body.bot.id, 999999] }, userCookie);
-    assert.equal(bulk.status, 200);
-    assert.equal(bulk.body.results.filter((r: any) => r.ok).length, 2);
-    assert.equal(bulk.body.results.find((r: any) => r.id === 999999).ok, false);
-    const resume = await post('/api/bots/bulk', { action: 'resume', ids: [botId] }, userCookie);
-    assert.equal(resume.body.bots.find((b: any) => b.id === botId).status, 'aktif');
+    // Endpoint aksi massal sudah dihapus.
+    assert.equal((await post('/api/bots/bulk', { action: 'pause', ids: [botId] }, userCookie)).status, 404);
 
     const bots = await api('/api/bots', { cookie: userCookie });
     assert.equal(bots.body.summary.reservedCapitalIdr, 2_000_000);

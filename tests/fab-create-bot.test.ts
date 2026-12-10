@@ -55,7 +55,7 @@ describe("FAB Tambah Bot + tombol global semua bot", () => {
 
   it("FAB selalu tersedia kecuali modal terbuka", () => {
     assert.doesNotMatch(bots, /IntersectionObserver|topCreateButtonRef|showCreateFab/);
-    assert.match(bots, /\{!showForm && !emergencyBotId && !pendingDeleteBot && !confirmBulkStop && !confirmKillSwitch && \(/);
+    assert.match(bots, /\{!showForm && !emergencyBotId && !pendingDeleteBot && !confirmKillSwitch && \(/);
     assert.match(bots, /className="btn btn-create-bot fab-create-bot"/);
     assert.doesNotMatch(bots, /className="btn btn-create-bot"/);
   });

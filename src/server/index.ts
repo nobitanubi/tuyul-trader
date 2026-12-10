@@ -2187,34 +2187,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
 
 
-  // POST /api/bots/bulk {action:'pause'|'resume'|'stop', ids:number[]}
-  if (method === 'POST' && path === '/api/bots/bulk') {
-    const body = await readJsonBody(req);
-    const action = body.action;
-    if (action !== 'pause' && action !== 'resume' && action !== 'stop') throw bad('action bulk harus pause, resume, atau stop');
-    if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.length > 50 ||
-        !body.ids.every((id) => Number.isInteger(id) && (id as number) > 0)) throw bad('ids bulk harus array 1-50 id bot');
-    const ids = [...new Set(body.ids as number[])];
-    const results: { id: number; ok: boolean; error?: string }[] = [];
-    for (const id of ids) {
-      try {
-        const row = getBotRow(id, account.id);
-        if (action === 'stop') {
-          await emergencyStopBot(db, id, account.id, 'now');
-        } else {
-          if (row.emergency_stopped || row.close_on_target) throw new HttpError(409, 'Bot terkunci stop darurat/tutup saat target.');
-          db.prepare('UPDATE bots SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?')
-            .run(action === 'pause' ? 'jeda' : 'aktif', nowIso(), id, account.id);
-        }
-        results.push({ id, ok: true });
-      } catch (err) {
-        results.push({ id, ok: false, error: err instanceof Error ? err.message : 'Aksi gagal' });
-      }
-    }
-    audit('bot.bulk', { action, ids, ok: results.filter((r) => r.ok).length }, account.id);
-    return sendJson(res, 200, { action, results, bots: await realtimeBots(account.id) });
-  }
-
 
   // PATCH /api/bots/:id · POST /api/bots/:id/{toggle,pause,resume,
   // emergency-stop,reactivate} · DELETE /api/bots/:id

@@ -67,15 +67,16 @@ test("kartu modal terpakai dipoles tanpa ubah angka/logika", () => {
   assert.match(css, /\.open-position-row\.is-short\{border-left-color:#fb7185\}/);
 });
 
-test("cari bot memanjang + filter akordeon default tertutup", () => {
+test("toolbar bot: ikon cari/filter akordeon default tertutup", () => {
   const bots = readFileSync("src/web/pages/Bots.tsx", "utf8");
   assert.match(bots, /const \[showBotFilter, setShowBotFilter\] = useState\(false\)/);
-  assert.match(bots, /bot-search-row/);
+  assert.match(bots, /bot-toolbar-row/);
+  assert.match(bots, /aria-controls="bot-search-accordion"/);
   assert.match(bots, /aria-expanded=\{showBotFilter\}/);
   assert.match(bots, /aria-controls="bot-filter-accordion"/);
   assert.match(bots, /\{showBotFilter && \(/);
-  assert.match(bots, /Menampilkan \{num\(visibleBots\.length\)\} dari \{num\(data\.bots\.length\)\} bot/);
-  assert.match(css, /\.bot-search-field\{flex:1;min-width:0\}/);
+  assert.doesNotMatch(bots, /Menampilkan|Cari bot/);
+  assert.match(css, /\.bot-toolbar-row \.btn-stop-all\{margin-right:auto;/);
 });
 
 test("filter Transaksi: Urutan di atas Tanggal/Ekspor", () => {

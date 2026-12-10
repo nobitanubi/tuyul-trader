@@ -6,9 +6,9 @@ import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } 
 import { BotActionChart } from "../components/BotActionChart";
 import Backtest from "./Backtest";
 import { MoneyInput } from "../components/MoneyInput";
-import { ConfirmDialog, CustomCheckbox, CustomSelect, NumberField, SearchField } from "../components/controls";
+import { ConfirmDialog, CustomSelect, NumberField, SearchField } from "../components/controls";
 import { strategyExitLevels } from "../../shared/strategy";
-import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, LockIcon, PieIcon, PlayIcon, PlusIcon, SlidersIcon, StopIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, LockIcon, PieIcon, PlayIcon, PlusIcon, SearchIcon, SlidersIcon, StopIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { QuotaSplit } from "../components/entitlement";
 import { pairsFromAssetConfig, readSelectedAssets } from "../asset-config";
 
@@ -207,9 +207,8 @@ export default function Bots({
   const [statusFilter, setStatusFilter] = useState("semua");
   const [strategyFilter, setStrategyFilter] = useState("semua");
   const [botSort, setBotSort] = useState("terbaru");
+  const [showBotSearch, setShowBotSearch] = useState(false);
   const [showBotFilter, setShowBotFilter] = useState(false);
-  const [selectedBotIds, setSelectedBotIds] = useState<(string | number)[]>([]);
-  const [confirmBulkStop, setConfirmBulkStop] = useState(false);
   const [confirmKillSwitch, setConfirmKillSwitch] = useState(false);
   const [killBusy, setKillBusy] = useState(false);
   const [showBacktestPage, setShowBacktestPage] = useState(false);
@@ -557,19 +556,6 @@ export default function Bots({
     } finally { setBusy(null); }
   });
 
-  const bulkAction = (action: "pause" | "resume" | "stop") => run(async () => {
-    const ids = selectedBotIds.map(Number).filter(Number.isInteger);
-    if (!ids.length) return;
-    const { results, bots } = await api.post<{ results: { id: number; ok: boolean; error?: string }[]; bots: Bot[] }>(
-      "/api/bots/bulk", { action, ids });
-    applyBots(bots);
-    const ok = results.filter((r) => r.ok).length;
-    const failed = results.filter((r) => !r.ok);
-    setSelectedBotIds([]);
-    setNotice(`${ok} bot berhasil ${action === "pause" ? "dijeda" : action === "resume" ? "dilanjutkan" : "dihentikan darurat"}.`);
-    if (failed.length) setActionError(`${failed.length} bot gagal: ${failed.map((r) => r.error).filter(Boolean).join(" ")}`);
-    void reload();
-  });
 
   const create = () =>
     run(async () => {
@@ -667,28 +653,8 @@ export default function Bots({
       <div className="page-head">
         <h1 className="page-title-big">Bot Saya</h1>
         <div className="bots-head-actions">
-          <button type="button" className="btn btn-ghost btn-backtest-open" onClick={() => { setShowBacktestPage(true); window.scrollTo({ top: 0, left: 0, behavior: "auto" }); }}>
+          <button type="button" className="btn btn-backtest-open" onClick={() => { setShowBacktestPage(true); window.scrollTo({ top: 0, left: 0, behavior: "auto" }); }}>
             Uji strategi
-          </button>
-          <button
-            type="button"
-            className={`btn btn-stop-all${killSwitch ? " is-stopped" : " is-running"}`}
-            aria-pressed={killSwitch ?? undefined}
-            aria-label={
-              killSwitch === null
-                ? "Status semua bot belum terbaca"
-                : killSwitch
-                  ? "Jalankan Semua Bot, stop global aktif"
-                  : "Stop Semua Bot, stop global tidak aktif"
-            }
-            disabled={killBusy || killSwitch === null}
-            onClick={() => {
-              if (killSwitch) void performKillSwitch(false);
-              else setConfirmKillSwitch(true);
-            }}
-          >
-            {killSwitch ? <PlayIcon className="inline-icon" /> : <StopIcon className="inline-icon" />}
-            {killSwitch ? "Jalankan Semua Bot" : "Stop Semua Bot"}
           </button>
         </div>
       </div>
@@ -762,12 +728,41 @@ export default function Bots({
         )}
       </section>
 
-      <section className="card" aria-label="Cari filter sortir bot">
-        <div className="bot-search-row">
-          <label className="field bot-search-field"><span>Cari bot</span><SearchField ariaLabel="Cari bot" placeholder="Cari pair/strategi, mis. BTC" value={botQuery} onChange={setBotQuery} /></label>
+      <div className="bot-toolbar">
+        <div className="bot-toolbar-row">
+        <button
+          type="button"
+          className={`btn btn-stop-all${killSwitch ? " is-stopped" : " is-running"}`}
+          aria-pressed={killSwitch ?? undefined}
+          aria-label={
+            killSwitch === null
+              ? "Status semua bot belum terbaca"
+              : killSwitch
+                ? "Jalankan Semua Bot, stop global aktif"
+                : "Stop Semua Bot, stop global tidak aktif"
+          }
+          disabled={killBusy || killSwitch === null}
+          onClick={() => {
+            if (killSwitch) void performKillSwitch(false);
+            else setConfirmKillSwitch(true);
+          }}
+        >
+          {killSwitch ? <PlayIcon className="inline-icon" /> : <StopIcon className="inline-icon" />}
+          {killSwitch ? "Jalankan Semua Bot" : "Stop Semua Bot"}
+        </button>
           <button
             type="button"
-            className={`icon-btn bot-filter-btn${showBotFilter ? " is-open icon-btn-on" : ""}${statusFilter !== "semua" || strategyFilter !== "semua" || botSort !== "terbaru" ? " has-active" : ""}`}
+            className={`icon-btn bot-toolbar-btn bot-search-btn${showBotSearch ? " is-open icon-btn-on" : ""}${botQuery.trim() ? " has-active" : ""}`}
+            aria-label="Pencarian bot"
+            aria-expanded={showBotSearch}
+            aria-controls="bot-search-accordion"
+            onClick={() => setShowBotSearch((v) => !v)}
+          >
+            <SearchIcon />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn bot-toolbar-btn bot-filter-btn${showBotFilter ? " is-open icon-btn-on" : ""}${statusFilter !== "semua" || strategyFilter !== "semua" || botSort !== "terbaru" ? " has-active" : ""}`}
             aria-label="Filter bot"
             aria-expanded={showBotFilter}
             aria-controls="bot-filter-accordion"
@@ -776,6 +771,11 @@ export default function Bots({
             <SlidersIcon />
           </button>
         </div>
+        {showBotSearch && (
+          <div id="bot-search-accordion" className="bot-search-accordion">
+            <SearchField ariaLabel="Pencarian bot" placeholder="Cari pair/strategi, mis. BTC" value={botQuery} onChange={setBotQuery} />
+          </div>
+        )}
         {showBotFilter && (
           <div id="bot-filter-accordion" className="form bot-filter-accordion">
             <label className="field"><span>Status</span><CustomSelect ariaLabel="Filter status bot" value={statusFilter} onChange={setStatusFilter} options={[{value:"semua",label:"Semua status"},{value:"aktif",label:"Aktif"},{value:"jeda",label:"Jeda"},{value:"terbuka",label:"Posisi terbuka"},{value:"stop",label:"Stop/target"}]} /></label>
@@ -783,17 +783,7 @@ export default function Bots({
             <label className="field"><span>Sortir</span><CustomSelect ariaLabel="Sortir bot" value={botSort} onChange={setBotSort} options={[{value:"terbaru",label:"Terbaru"},{value:"pair",label:"Pair A-Z"},{value:"profit",label:"Profit/Loss terbesar"},{value:"modal",label:"Modal terbesar"}]} /></label>
           </div>
         )}
-        <p className="muted small">Menampilkan {num(visibleBots.length)} dari {num(data.bots.length)} bot. Centang kartu untuk aksi massal.</p>
-        {selectedBotIds.length > 0 && (
-          <div className="btn-row" role="group" aria-label="Aksi massal bot terpilih">
-            <strong>{num(selectedBotIds.length)} dipilih</strong>
-            <button type="button" className="btn btn-ghost" disabled={killSwitch === true} onClick={() => void bulkAction("pause")}>Pause massal</button>
-            <button type="button" className="btn btn-ghost" disabled={killSwitch === true} onClick={() => void bulkAction("resume")}>Lanjut massal</button>
-            <button type="button" className="btn btn-danger-ghost" onClick={() => setConfirmBulkStop(true)}>Stop massal</button>
-            <button type="button" className="btn btn-ghost" onClick={() => setSelectedBotIds([])}>Batal pilih</button>
-          </div>
-        )}
-      </section>
+      </div>
 
       <div className="toast-stack">
 
@@ -941,7 +931,6 @@ export default function Bots({
               aria-roledescription="slide"
               aria-label={`Bot ${index + 1} dari ${visibleBots.length}: ${bot.pair}`}
             >
-            <label className="muted small"><CustomCheckbox ariaLabel={`Pilih bot ${bot.pair} untuk aksi massal`} checked={selectedBotIds.includes(bot.id)} onChange={(checked) => setSelectedBotIds((prev) => checked ? [...prev, bot.id] : prev.filter((id) => id !== bot.id))} /> Pilih untuk aksi massal</label>
             {bot.edge && bot.edge.status !== "terbukti" && <p className="notice err" role="status">Bukti edge {bot.edge.status.replaceAll("_", " ")}: {bot.edge.reasons[0]} Bot paper/testnet tetap boleh jalan.</p>}
             <BotCard
               bot={bot}
@@ -1266,15 +1255,6 @@ export default function Bots({
         onConfirm={() => { if (pendingDeleteBot) confirmRemove(pendingDeleteBot); }}
       />
       <ConfirmDialog
-        open={confirmBulkStop}
-        heading="Stop darurat massal?"
-        message={`${selectedBotIds.length} bot terpilih dihentikan darurat sekarang; posisi terbuka ditutup pada harga kini dan bot terkunci.`}
-        confirmLabel="Stop massal"
-        danger
-        onCancel={() => setConfirmBulkStop(false)}
-        onConfirm={() => { setConfirmBulkStop(false); void bulkAction("stop"); }}
-      />
-      <ConfirmDialog
         open={confirmKillSwitch}
         heading="Stop Semua Bot?"
         message={(
@@ -1292,7 +1272,7 @@ export default function Bots({
         onCancel={() => setConfirmKillSwitch(false)}
         onConfirm={() => { setConfirmKillSwitch(false); void performKillSwitch(true); }}
       />
-      {!showForm && !emergencyBotId && !pendingDeleteBot && !confirmBulkStop && !confirmKillSwitch && (
+      {!showForm && !emergencyBotId && !pendingDeleteBot && !confirmKillSwitch && (
         <button
           type="button"
           className="btn btn-create-bot fab-create-bot"
