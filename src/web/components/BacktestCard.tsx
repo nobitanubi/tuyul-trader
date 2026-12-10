@@ -1,19 +1,29 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { BacktestResult, Risk, Strategy } from "../types";
 import { num, pct, pctPlain, rpSigned } from "../format";
 import { CustomSelect } from "./controls";
 import { MoneyInput } from "./MoneyInput";
 
+const BACKTEST_STATE_KEY = "tuyul:backtest-state-v1";
+type BacktestState = { pair: string; strategy: Strategy; risk: Risk; interval: string; limit: number; capitalIdr: number; result: BacktestResult | null };
+function loadBacktestState(): Partial<BacktestState> {
+  try { const raw = sessionStorage.getItem(BACKTEST_STATE_KEY); return raw ? JSON.parse(raw) as Partial<BacktestState> : {}; } catch { return {}; }
+}
+
 /** Kartu backtest + walk-forward candle historis Binance Testnet. */
 export function BacktestCard() {
-  const [pair, setPair] = useState("BTC/USDT");
-  const [strategy, setStrategy] = useState<Strategy>("scalping");
-  const [risk, setRisk] = useState<Risk>("sedang");
-  const [interval, setIntervalValue] = useState("15m");
-  const [limit, setLimit] = useState(500);
-  const [capitalIdr, setCapitalIdr] = useState(10_000_000);
-  const [result, setResult] = useState<BacktestResult | null>(null);
+  const [saved] = useState(loadBacktestState);
+  const [pair, setPair] = useState(saved.pair ?? "BTC/USDT");
+  const [strategy, setStrategy] = useState<Strategy>(saved.strategy ?? "scalping");
+  const [risk, setRisk] = useState<Risk>(saved.risk ?? "sedang");
+  const [interval, setIntervalValue] = useState(saved.interval ?? "15m");
+  const [limit, setLimit] = useState(saved.limit ?? 500);
+  const [capitalIdr, setCapitalIdr] = useState(saved.capitalIdr ?? 10_000_000);
+  const [result, setResult] = useState<BacktestResult | null>(saved.result ?? null);
+  useEffect(() => {
+    try { sessionStorage.setItem(BACKTEST_STATE_KEY, JSON.stringify({ pair, strategy, risk, interval, limit, capitalIdr, result } satisfies BacktestState)); } catch { /* penyimpanan penuh/nonaktif: hasil tetap di state halaman */ }
+  }, [pair, strategy, risk, interval, limit, capitalIdr, result]);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
 
@@ -98,8 +108,9 @@ export function BacktestCard() {
       </div>
       {error && <p className="notice err" role="alert">{error}</p>}
       {result && (
-        <>
-          <p className="muted small">
+        <section className="backtest-result" aria-label="Hasil backtest">
+          <div className="backtest-result-head"><strong>Hasil Backtest</strong><span className={result.totalReturnPct >= 0 ? "pos" : "neg"}>{pct(result.totalReturnPct)}</span></div>
+          <p className="muted small backtest-result-meta">
             {result.pair} • {result.candleCount} candle {result.interval} •{" "}
             {result.from?.slice(0, 10)} s.d. {result.to?.slice(0, 10)}
           </p>
@@ -146,10 +157,10 @@ export function BacktestCard() {
               </li>
             ))}
           </ul>
-          {result.assumptions.map((note) => (
+          <div className="backtest-assumptions">{result.assumptions.map((note) => (
             <p key={note} className="muted small">{note}</p>
-          ))}
-        </>
+          ))}</div>
+        </section>
       )}
     </section>
   );

@@ -7,7 +7,7 @@ import { useTradeMode } from "../components/trade-mode";
 import { ConfirmDialog, PasswordField } from "../components/controls";
 import { AccountSecurity, NotificationSettings } from "../components/AccountSecurity";
 import { LegalText } from "../components/Legal";
-import { BellIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
+import { BellIcon, ChevronLeftIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
 
 export default function Profile({
   onKillSwitchChange,
@@ -39,6 +39,7 @@ export default function Profile({
   const [credBusy, setCredBusy] = useState(false);
   const [openPanels, setOpenPanels] = useState<ReadonlySet<string>>(() => new Set());
   const [showTier, setShowTier] = useState(false);
+  const [showProfileSettings, setShowProfileSettings] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmAction, setConfirmAction] = useState<"kill" | "deleteKey" | "logout" | null>(null);
@@ -270,16 +271,120 @@ export default function Profile({
     </div>
   );
 
+  const securityPanel = (
+authRequired ? (
+  <>
+    <h2 className="card-title">Ganti kata sandi</h2>
+    <form
+      className="form"
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void changePassword();
+      }}
+    >
+      <label className="field">
+        <span>Kata sandi sekarang</span>
+        <PasswordField
+          ariaLabel="Kata sandi sekarang"
+          autoComplete="current-password"
+          placeholder="Kata sandi sekarang"
+          value={currentPassword}
+          onChange={setCurrentPassword}
+        />
+      </label>
+      <label className="field">
+        <span>Kata sandi baru</span>
+        <PasswordField
+          ariaLabel="Kata sandi baru"
+          autoComplete="new-password"
+          placeholder="Kata sandi baru"
+          value={newPassword}
+          onChange={setNewPassword}
+        />
+      </label>
+      <label className="field">
+        <span>Konfirmasi kata sandi baru</span>
+        <PasswordField
+          ariaLabel="Konfirmasi kata sandi baru"
+          autoComplete="new-password"
+          placeholder="Ulangi kata sandi baru"
+          value={confirmPassword}
+          onChange={setConfirmPassword}
+        />
+      </label>
+      <button
+        type="submit"
+        className="btn btn-primary btn-block"
+        disabled={
+          authBusy || !currentPassword || !newPassword || !confirmPassword
+        }
+      >
+        Ganti kata sandi
+      </button>
+    </form>
+    <AdvancedSection heading="Keamanan lanjutan" description="Verifikasi tambahan, sesi login, data pribadi, dan hapus akun">
+    <AccountSecurity
+      username={data.username ?? data.name}
+      onDeleted={onLogout}
+    />
+    </AdvancedSection>
+  </>
+) : (
+  <p className="muted small">
+    Mode demo lokal tanpa kata sandi. Daftar akun untuk mengaktifkan login.
+  </p>
+)
+  );
+
+  const avatarFileInput = (
+    <input ref={avatarInputRef} className="sr-only" type="file" accept="image/*" aria-label="Pilih foto profil" onChange={(e) => void changeAvatar(e.target.files?.[0])} />
+  );
+
+  if (showProfileSettings) {
+    return (
+      <div className="page profile-page profile-settings-page">
+        <div className="page-head backtest-page-head">
+          <button type="button" className="btn btn-ghost btn-backtest-back" onClick={() => { setShowProfileSettings(false); window.scrollTo({ top: 0, left: 0, behavior: "auto" }); }}>
+            <ChevronLeftIcon /> Kembali ke Profil
+          </button>
+        </div>
+        <section className="card profile-settings-card" aria-label="Pengaturan profil user">
+          <h1 className="page-title-big profile-settings-title">Pengaturan Profil</h1>
+          <div className="profile-settings-photo">
+            <button type="button" className="avatar avatar-button profile-settings-avatar" aria-label="Ganti foto profil" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}>
+              {data.settings.avatarDataUrl ? <img className="avatar-img" src={data.settings.avatarDataUrl} alt="Foto profil" /> : <ProfileIcon />}
+            </button>
+            <button type="button" className="profile-edit-text" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}>{avatarBusy ? "…" : "edit"}</button>
+            {avatarFileInput}
+          </div>
+          <h2 className="card-title">Identitas user</h2>
+          <dl className="profile-identity">
+            <div><dt>Username</dt><dd>{data.username ?? data.name}</dd></div>
+            <div><dt>Nama</dt><dd>{data.name}</dd></div>
+            <div><dt>Paket</dt><dd>{data.tier}</dd></div>
+            <div><dt>Status exchange</dt><dd>{data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"} · Mode {label.modeName}{isLive ? " (terkunci)" : ""}</dd></div>
+          </dl>
+          <h2 className="card-title profile-security-title">Keamanan akun</h2>
+          {securityPanel}
+        </section>
+        <div className="toast-stack">
+          <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
+          <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="page profile-page">
-      <h1 className="page-title-big center">Profil</h1>
-
       <section className="card profile-head">
-        <button type="button" className="avatar avatar-button" aria-label="Ganti foto profil" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}>
-          {data.settings.avatarDataUrl ? <img className="avatar-img" src={data.settings.avatarDataUrl} alt="Foto profil" /> : <ProfileIcon />}
-          <span className="avatar-edit" aria-hidden>{avatarBusy ? "…" : "Ganti"}</span>
+        <button type="button" className="profile-avatar-block" aria-label="Buka pengaturan profil" onClick={() => { setShowProfileSettings(true); window.scrollTo({ top: 0, left: 0, behavior: "auto" }); }}>
+          <span className="avatar avatar-button">
+            {data.settings.avatarDataUrl ? <img className="avatar-img" src={data.settings.avatarDataUrl} alt="Foto profil" /> : <ProfileIcon />}
+          </span>
+          <span className="profile-edit-text">edit</span>
         </button>
-        <input ref={avatarInputRef} className="sr-only" type="file" accept="image/*" aria-label="Pilih foto profil" onChange={(e) => void changeAvatar(e.target.files?.[0])} />
         <div className="profile-info">
           <div className="profile-name-row">
             <strong className="profile-name">{data.username ?? data.name}</strong>
@@ -292,6 +397,16 @@ export default function Profile({
             {" · "}Mode {label.modeName}{isLive ? " (terkunci)" : ""}
           </p>
         </div>
+        {authRequired && (
+          <button
+            type="button"
+            className="btn btn-logout profile-logout"
+            disabled={authBusy}
+            onClick={logout}
+          >
+            <LogoutIcon className="inline-icon" /> Keluar
+          </button>
+        )}
       </section>
 
 
@@ -414,74 +529,6 @@ export default function Profile({
           </>,
         )}
         {menuRow(
-          "security",
-          <ShieldIcon />,
-          "Keamanan akun",
-          authRequired ? (
-            <>
-              <h2 className="card-title">Ganti kata sandi</h2>
-              <form
-                className="form"
-                autoComplete="off"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void changePassword();
-                }}
-              >
-                <label className="field">
-                  <span>Kata sandi sekarang</span>
-                  <PasswordField
-                    ariaLabel="Kata sandi sekarang"
-                    autoComplete="current-password"
-                    placeholder="Kata sandi sekarang"
-                    value={currentPassword}
-                    onChange={setCurrentPassword}
-                  />
-                </label>
-                <label className="field">
-                  <span>Kata sandi baru</span>
-                  <PasswordField
-                    ariaLabel="Kata sandi baru"
-                    autoComplete="new-password"
-                    placeholder="Kata sandi baru"
-                    value={newPassword}
-                    onChange={setNewPassword}
-                  />
-                </label>
-                <label className="field">
-                  <span>Konfirmasi kata sandi baru</span>
-                  <PasswordField
-                    ariaLabel="Konfirmasi kata sandi baru"
-                    autoComplete="new-password"
-                    placeholder="Ulangi kata sandi baru"
-                    value={confirmPassword}
-                    onChange={setConfirmPassword}
-                  />
-                </label>
-                <button
-                  type="submit"
-                  className="btn btn-primary btn-block"
-                  disabled={
-                    authBusy || !currentPassword || !newPassword || !confirmPassword
-                  }
-                >
-                  Ganti kata sandi
-                </button>
-              </form>
-              <AdvancedSection heading="Keamanan lanjutan" description="Verifikasi tambahan, sesi login, data pribadi, dan hapus akun">
-              <AccountSecurity
-                username={data.username ?? data.name}
-                onDeleted={onLogout}
-              />
-              </AdvancedSection>
-            </>
-          ) : (
-            <p className="muted small">
-              Mode demo lokal tanpa kata sandi. Daftar akun untuk mengaktifkan login.
-            </p>
-          ),
-        )}
-        {menuRow(
           "notifications",
           <BellIcon />,
           "Notifikasi",
@@ -556,16 +603,6 @@ export default function Profile({
         )}
       </div>
 
-      {authRequired && (
-        <button
-          type="button"
-          className="btn btn-logout btn-block"
-          disabled={authBusy}
-          onClick={logout}
-        >
-          <LogoutIcon className="inline-icon" /> Keluar
-        </button>
-      )}
       <ConfirmDialog
         open={confirmAction !== null}
         heading={

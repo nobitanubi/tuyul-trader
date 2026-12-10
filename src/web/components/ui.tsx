@@ -492,8 +492,29 @@ export function AppHeader() {
   const [liveModalOpen, setLiveModalOpen] = useState(false);
   const [liveAgree, setLiveAgree] = useState(false);
   const [liveConfirmText, setLiveConfirmText] = useState("");
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const updateHeight = () => {
+      document.documentElement.style.setProperty(
+        "--app-header-height",
+        `${header.getBoundingClientRect().height}px`,
+      );
+    };
+    updateHeight();
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(updateHeight);
+      observer.observe(header);
+      return () => observer.disconnect();
+    }
+    window.addEventListener("resize", updateHeight);
+    return () => window.removeEventListener("resize", updateHeight);
+  }, [isLive]);
+
   return (
-    <header className={`app-header ${isLive ? "app-header-live" : "app-header-testnet"}`}>
+    <header ref={headerRef} className={`app-header ${isLive ? "app-header-live" : "app-header-testnet"}`}>
       <div className="page-head">
         <div className="brand">
           <span className="brand-mark" aria-hidden><RobotIcon /></span>
