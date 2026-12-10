@@ -1909,3 +1909,112 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .ctrl-main{max-width:960px;margin:0 auto;width:100%}
 .ctrl-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
 .ctrl-head .page-title-big{margin:2px 0 4px}
+
+/* ===== Audit mobile iPhone SE 375x667 + HP kecil 320-390px =====
+   Temuan statis (tanpa browser lokal): header sticky membungkus jadi
+   dua baris, baris pair-bars-wide terjepit (kolom tengah ~28px di
+   320px), badge stop nowrap meluber dari kartu bot, panel notifikasi
+   bisa keluar layar kiri, tombol Simpan pengaturan modal overflow
+   di 320px. Perbaikan di bawah hanya CSS, tanpa ubah fungsi. */
+@media (max-width: 480px) {
+  body { overflow-x: clip; }
+  .main { padding-bottom: 168px; }
+
+  /* Baris nama/detail/nilai: nilai sejajar nama, detail selebar
+     penuh di baris kedua (Analitik, Bot, Backtest, /ctrl). */
+  .pair-bars-wide li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 10px;
+  }
+  .pair-bars-wide .pair-name { grid-column: 1; grid-row: 1; min-width: 0; }
+  .pair-bars-wide li > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; min-width: 0; }
+  .pair-bars-wide li > :nth-child(3) { grid-column: 2; grid-row: 1; justify-self: end; }
+
+  /* Kepala kartu bot: badge panjang boleh turun baris, tidak
+     menabrak tiga tombol ikon di kanan. */
+  .bot-head { flex-wrap: wrap; }
+  .bot-title { min-width: 0; flex: 1 1 auto; }
+  .badge-stopped { white-space: normal; text-align: center; }
+  .bot-card-simple .bot-title { flex-wrap: wrap; }
+  .bot-card-simple .bot-pair { white-space: normal; overflow-wrap: anywhere; }
+
+  .section-head > * { min-width: 0; }
+  .hero-testnet .section-head { flex-wrap: wrap; }
+  .balance-amount, .balance-converted,
+  .asset-picker-amount, .asset-picker-converted { overflow-wrap: anywhere; }
+  .balance-converted, .asset-picker-converted { min-width: 0; }
+  .menu-label { min-width: 0; overflow-wrap: anywhere; }
+  .profile-name { overflow-wrap: anywhere; }
+  .custom-select-button, .custom-select-option { min-width: 0; overflow-wrap: anywhere; }
+  .session-list li > * { min-width: 0; }
+  .session-list li .btn { flex: 0 0 auto; }
+  .tx-filter-accordion .field { flex: 1 1 132px; min-width: 0; }
+
+  /* Panel notifikasi: patok ke viewport, bukan ke tombol lonceng
+     di tengah header (sebelumnya bisa keluar layar kiri). */
+  .notif-panel {
+    position: fixed;
+    left: 12px; right: 12px; top: calc(118px + env(safe-area-inset-top));
+    width: auto; max-height: calc(100dvh - 150px);
+  }
+
+  /* Modal Atur & Detail: Hapus + Simpan tetap sebaris di 320px. */
+  .bot-settings-actions { gap: 8px; }
+  .bot-settings-actions .btn { padding: 10px 8px; font-size: .9rem; }
+  .emergency-actions { gap: 8px; }
+  .emergency-actions .emergency-cancel { flex-basis: 42px; }
+}
+
+/* Header sticky satu baris di HP kecil (sebelumnya switch
+   Testnet/Live turun baris dan memakan tinggi layar 667px). */
+@media (max-width: 420px) {
+  .app-header .page-head { flex-wrap: nowrap; gap: 8px; }
+  .brand { gap: 7px; flex: 0 1 auto; }
+  .brand-mark { width: 32px; height: 32px; border-radius: 10px; }
+  .brand-mark svg { width: 23px; height: 23px; }
+  .app-header .app-title { font-size: 1.08rem; white-space: nowrap; }
+  .notif-bell { width: 36px; height: 36px; }
+  .notif-bell svg { width: 19px; height: 19px; }
+  .mode-btn { padding: 5px 8px; font-size: .8rem; gap: 5px; }
+  .mode-switch .online-dot { width: 8px; height: 8px; }
+}
+
+@media (max-width: 360px) {
+  .brand { gap: 6px; }
+  .brand-mark { width: 30px; height: 30px; }
+  .app-header .app-title { font-size: .94rem; }
+  .notif-bell { width: 34px; height: 34px; }
+  .mode-btn { padding: 4px 7px; font-size: .76rem; gap: 4px; }
+  .mode-switch .online-dot { display: none; }
+  .page-title-big { font-size: 1.4rem; }
+  .kpi-card .kpi-value { font-size: 1.02rem; }
+  .metric-card { padding: 10px; gap: 7px; }
+  .metric-icon { width: 28px; height: 28px; }
+  .metric-icon svg { width: 24px; height: 24px; }
+  .metric-card strong.kpi-value { font-size: 1rem; }
+  .bottom-nav { padding-left: 4px; padding-right: 4px; }
+  .nav-item { font-size: .68rem; }
+  .nav-bot-circle { width: 58px; height: 58px; margin-top: -34px; }
+  .nav-bot-circle svg { width: 34px; height: 34px; }
+  .recovery-codes ul { gap: 6px 10px; }
+  .recovery-codes code { font-size: .88rem; }
+  .donut { width: 104px; height: 104px; }
+  .alloc-wrap { gap: 8px 12px; }
+  .chip-lg { padding: 8px 13px; font-size: .9rem; }
+  .bot-icon-btn { width: 36px; height: 36px; }
+  .asset-modal-backdrop {
+    padding: calc(12px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom));
+  }
+  .asset-modal { padding: 14px; }
+  .create-bot-form, .bot-panel .edit-form { gap: 10px 8px; }
+  .profile-head { gap: 11px; }
+  .avatar { width: 64px; height: 64px; }
+  .avatar svg { width: 36px; height: 36px; }
+  .tx-status dt { font-size: .66rem; gap: 3px; }
+  .perf24-legend { gap: 8px 10px; }
+  .perf24-legend-detail strong { font-size: .8rem; }
+  .advanced-toggle { padding: 12px; }
+  .ctrl-brand { padding: 12px; }
+  .login-wrap { padding-left: 14px; padding-right: 14px; }
+  .login-title { font-size: 1.7rem; }
+}

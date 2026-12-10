@@ -4,6 +4,7 @@ import type { Bot, BotsData, Risk, Strategy, StrategyRecommendationData } from "
 import { balanceToneClass, num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { AdvancedSection, BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
+import { BacktestCard } from "../components/BacktestCard";
 import { MoneyInput } from "../components/MoneyInput";
 import { ConfirmDialog, CustomCheckbox, CustomSelect, NumberField, SearchField } from "../components/controls";
 import { strategyExitLevels } from "../../shared/strategy";
@@ -681,6 +682,10 @@ export default function Bots({
         </dl>
       </section>
 
+
+      <AdvancedSection heading="Uji strategi" description="Backtest memakai data harga lama">
+        <BacktestCard />
+      </AdvancedSection>
 
       {showBeginner && (
         <section className="card" aria-label="Panduan pemula">
