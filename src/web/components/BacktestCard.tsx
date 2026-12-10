@@ -4,11 +4,51 @@ import type { BacktestResult, Risk, Strategy } from "../types";
 import { num, pct, pctPlain, rpSigned } from "../format";
 import { CustomSelect } from "./controls";
 import { MoneyInput } from "./MoneyInput";
+import { LockedPanel, featureReason, useProfileEntitlement } from "./entitlement";
+import { LockIcon } from "./icons";
 
 const BACKTEST_STATE_KEY = "tuyul:backtest-state-v1";
 type BacktestState = { pair: string; strategy: Strategy; risk: Risk; interval: string; limit: number; capitalIdr: number; result: BacktestResult | null };
 function loadBacktestState(): Partial<BacktestState> {
   try { const raw = sessionStorage.getItem(BACKTEST_STATE_KEY); return raw ? JSON.parse(raw) as Partial<BacktestState> : {}; } catch { return {}; }
+}
+
+/**
+ * Catatan asumsi dari server ditampilkan sebagai poin berjudul dengan
+ * bahasa lebih sederhana, tanpa menghilangkan makna/peringatan.
+ * Catatan tak dikenal tampil apa adanya.
+ */
+const ASSUMPTION_PRESENTATION: { match: string; title: string; text: string }[] = [
+  {
+    match: "Candle historis Binance Spot Testnet",
+    title: "Sumber data",
+    text: "Memakai candle lama Binance Spot Testnet (bukan Live). Hasil masa lalu bukan janji hasil berikutnya.",
+  },
+  {
+    match: "fee taker 0,10%",
+    title: "Biaya transaksi",
+    text: "Strategi, fee taker 0,10%, spread, dan slippage sama seperti engine paper.",
+  },
+  {
+    match: "harga close candle",
+    title: "Harga yang dinilai",
+    text: "Hanya harga penutupan (close) tiap candle yang dinilai. Sentuhan TP/SL di tengah candle (high/low) tidak disimulasikan.",
+  },
+  {
+    match: "Kurs USD/IDR dianggap konstan",
+    title: "Kurs & cakupan",
+    text: "Kurs USD/IDR dianggap tetap selama periode. Risiko gabungan banyak bot tidak ikut dihitung (satu bot saja).",
+  },
+  {
+    match: "Walk-forward segmen berurutan",
+    title: "Walk-forward",
+    text: "Diuji per segmen berurutan dengan pengaturan tetap, tanpa optimasi parameter di segmen latih. Tiap segmen mulai tanpa posisi, dengan pemanasan dari riwayat sebelumnya.",
+  },
+];
+
+function presentAssumption(note: string): { title: string; text: string } {
+  const found = ASSUMPTION_PRESENTATION.find((a) => note.includes(a.match));
+  return found ? { title: found.title, text: found.text } : { title: "Catatan", text: note };
 }
 
 /** Kartu backtest + walk-forward candle historis Binance Testnet. */
@@ -26,14 +66,28 @@ export function BacktestCard() {
   }, [pair, strategy, risk, interval, limit, capitalIdr, result]);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const { entitlement, loading: entitlementLoading } = useProfileEntitlement();
+  const backtestAccess = entitlement?.features.backtestAdvanced;
+  const advancedAllowed = Boolean(backtestAccess?.allowed);
+  const advancedReason = entitlementLoading
+    ? "Memeriksa paket akun…"
+    : featureReason(backtestAccess, "Backtest lanjutan (candle di atas 500 dan walk-forward) khusus Premium.");
+  // Hasil tersimpan dari sesi Premium tidak boleh mengunci akun Gratis
+  // di pilihan candle yang tidak bisa dipilih lagi.
+  useEffect(() => {
+    if (!entitlementLoading && !advancedAllowed && limit > 500) setLimit(500);
+  }, [entitlementLoading, advancedAllowed, limit]);
 
   const run = async () => {
     setRunning(true);
     setError(null);
     try {
       const next = await api.post<BacktestResult>("/api/backtest", {
-        pair: pair.trim().toUpperCase(), strategy, risk, interval, limit,
-        capitalIdr, folds: 4,
+        pair: pair.trim().toUpperCase(), strategy, risk, interval,
+        limit: advancedAllowed ? limit : Math.min(limit, 500),
+        capitalIdr,
+        walkForward: advancedAllowed,
+        ...(advancedAllowed ? { folds: 4 } : {}),
       });
       setResult(next);
     } catch (e) {
@@ -90,12 +144,17 @@ export function BacktestCard() {
           />
         </label>
         <label className="field">
-          Jumlah candle
+          Jumlah candle{!advancedAllowed && <> <LockIcon className="inline-icon" /> <span className="muted small">di atas 500 khusus Premium</span></>}
           <CustomSelect
             value={limit}
             ariaLabel="Jumlah candle backtest"
             onChange={setLimit}
-            options={[200, 500, 1000, 2000].map((v) => ({ value: v, label: String(v) }))}
+            options={[200, 500, 1000, 2000].map((v) => ({
+              value: v,
+              label: v > 500 && !advancedAllowed ? `${v} · Premium terkunci` : String(v),
+              disabled: v > 500 && !advancedAllowed,
+              disabledReason: advancedReason,
+            }))}
           />
         </label>
         <label className="field">
@@ -106,6 +165,12 @@ export function BacktestCard() {
           {running ? "Menjalankan backtest…" : "Jalankan Backtest"}
         </button>
       </div>
+      {!advancedAllowed && (
+        <LockedPanel
+          heading="Walk-forward terkunci · Premium"
+          reason={`${advancedReason} Paket Gratis tetap bisa backtest dasar sampai 500 candle.`}
+        />
+      )}
       {error && <p className="notice err" role="alert">{error}</p>}
       {result && (
         <section className="backtest-result" aria-label="Hasil backtest">
@@ -140,7 +205,15 @@ export function BacktestCard() {
               <strong className="kpi-value">{rpSigned(-(result.totalFeesIdr + result.totalExecutionCostIdr))}</strong>
             </div></div>
           </div>
-          <h3 className="card-title alloc-title">Uji Bertahap (4 bagian)</h3>
+          <h3 className="card-title alloc-title">Uji Bertahap / Walk-Forward (4 bagian)</h3>
+          {result.walkForward === null ? (
+            <LockedPanel
+              heading="Walk-forward terkunci · Premium"
+              reason={typeof result.walkForwardLocked === "object" && result.walkForwardLocked?.reason
+                ? result.walkForwardLocked.reason
+                : advancedReason}
+            />
+          ) : (<>
           <p className="muted small">
             Segmen untung {pctPlain(result.walkForward.profitableFoldPct, 0)}
             {result.walkForward.worstFoldReturnPct !== null &&
@@ -157,9 +230,21 @@ export function BacktestCard() {
               </li>
             ))}
           </ul>
-          <div className="backtest-assumptions">{result.assumptions.map((note) => (
-            <p key={note} className="muted small">{note}</p>
-          ))}</div>
+          </>)}
+          <div className="backtest-assumptions">
+            <h3 className="card-title backtest-assumptions-title">Catatan &amp; Asumsi</h3>
+            <ul className="backtest-assumptions-list">
+              {result.assumptions.map((note) => {
+                const item = presentAssumption(note);
+                return (
+                  <li key={note}>
+                    <span className="backtest-assumption-dot" aria-hidden />
+                    <p><strong>{item.title}.</strong> {item.text}</p>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         </section>
       )}
     </section>

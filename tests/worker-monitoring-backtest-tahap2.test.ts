@@ -249,6 +249,7 @@ describe('backtest + walk-forward', () => {
 describe('API ops/status + backtest (snapshot mode)', () => {
   const cfg = { url: 'https://contoh.supabase.co', serviceRoleKey: 'kunci-palsu' };
   let snapshot: Record<string, Record<string, unknown>[]>;
+  let snapshotVersion = '2026-12-10T00:00:00.000Z';
   let saves = 0;
 
   before(async () => {
@@ -287,7 +288,7 @@ describe('API ops/status + backtest (snapshot mode)', () => {
       const href = String(input);
       if (href.startsWith(cfg.url)) {
         if ((init?.method ?? 'GET') === 'GET') {
-          return new Response(JSON.stringify([{ data: snapshot, updated_at: '2026-12-10T00:00:00.000Z' }]), { status: 200 });
+          return new Response(JSON.stringify([{ data: snapshot, updated_at: snapshotVersion }]), { status: 200 });
         }
         saves++;
         return new Response(JSON.stringify([{ id: 1 }]), { status: 200 });
@@ -295,9 +296,12 @@ describe('API ops/status + backtest (snapshot mode)', () => {
       if (href.includes('/api/v3/klines')) {
         const url = new URL(href);
         const limit = Number(url.searchParams.get('limit'));
+        // Hormati endTime paginasi historis: batch berikutnya candle lebih lama.
+        const endTime = Number(url.searchParams.get('endTime')) || base + (limit - 1) * 900_000;
+        const start = endTime - (limit - 1) * 900_000;
         const rows = Array.from({ length: limit }, (_, i) => {
           const close = 100 + Math.sin(i / 9) * 2.5;
-          return [base + i * 900_000, String(close), String(close), String(close), String(close), '1'];
+          return [start + i * 900_000, String(close), String(close), String(close), String(close), '1'];
         });
         return new Response(JSON.stringify(rows), { status: 200 });
       }
@@ -331,7 +335,7 @@ describe('API ops/status + backtest (snapshot mode)', () => {
     assert.ok(body.alerts.some((a: { kind: string }) => a.kind === 'worker_never'));
   });
 
-  it('POST /api/backtest hasil + walk-forward, tanpa simpan snapshot', async () => {
+  it('POST /api/backtest Gratis: hasil dasar, walk-forward terkunci, tanpa simpan snapshot', async () => {
     const { status, body } = await callApi('POST', '/api/backtest', {
       pair: 'BTC/USDT', strategy: 'grid', risk: 'sedang',
       interval: '15m', limit: 400, folds: 4, capitalIdr: 10_000_000,
@@ -339,9 +343,34 @@ describe('API ops/status + backtest (snapshot mode)', () => {
     assert.equal(status, 200, JSON.stringify(body));
     assert.equal(body.source, 'binance-testnet');
     assert.equal(body.candleCount, 400);
-    assert.equal(body.walkForward.folds.length, 4);
+    assert.equal(body.walkForward, null, 'walk-forward fitur Premium');
+    assert.equal(body.walkForwardLocked, true);
     assert.ok(Array.isArray(body.assumptions) && body.assumptions.length >= 3);
     assert.equal(saves, 0, 'backtest tidak memutasi snapshot');
+  });
+
+  it('POST /api/backtest Premium: walk-forward + limit 2000 + folds maks 8', async () => {
+    const user = snapshot.users[0] as Record<string, unknown>;
+    const original = { tier: user.tier, tier_granted_at: user.tier_granted_at };
+    user.tier = 'Premium';
+    user.tier_granted_at = new Date().toISOString();
+    snapshotVersion = '2026-12-10T00:01:00.000Z'; // bust cache snapshot instance
+    try {
+      const { status, body } = await callApi('POST', '/api/backtest', {
+        pair: 'BTC/USDT', strategy: 'grid', risk: 'sedang',
+        interval: '15m', limit: 9999, folds: 99, capitalIdr: 10_000_000,
+        walkForward: true,
+      });
+      assert.equal(status, 200, JSON.stringify(body));
+      assert.equal(body.candleCount, 2000, 'limit Premium dibatasi 2000');
+      assert.equal(body.walkForward.folds.length, 8, 'folds dibatasi 8');
+      assert.equal(body.walkForwardLocked, false);
+      assert.equal(saves, 0, 'backtest tidak memutasi snapshot');
+    } finally {
+      user.tier = original.tier;
+      user.tier_granted_at = original.tier_granted_at;
+      snapshotVersion = '2026-12-10T00:02:00.000Z';
+    }
   });
 
   it('POST /api/backtest validasi input', async () => {

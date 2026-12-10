@@ -8,7 +8,8 @@ import Backtest from "./Backtest";
 import { MoneyInput } from "../components/MoneyInput";
 import { ConfirmDialog, CustomCheckbox, CustomSelect, NumberField, SearchField } from "../components/controls";
 import { strategyExitLevels } from "../../shared/strategy";
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, PlusIcon, TargetIcon } from "../components/icons";
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, LockIcon, PieIcon, PlusIcon, SlidersIcon, StopIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
+import { QuotaSplit } from "../components/entitlement";
 import { pairsFromAssetConfig, readSelectedAssets } from "../asset-config";
 
 
@@ -176,12 +177,17 @@ export default function Bots({
   accountKey,
   focusBotId = null,
   onFocusConsumed,
+  killSwitch,
+  onKillSwitchChange,
 }: {
   /** Akun aktif: kunci konfigurasi aset beranda (modal Pilih Aset). */
   accountKey: string;
   /** Bot yang ditunjuk dari kartu beranda: scroll + sorot sesaat. */
   focusBotId?: string | number | null;
   onFocusConsumed?: () => void;
+  /** Stop darurat global (kill switch) semua bot akun; null = belum terbaca. */
+  killSwitch: boolean | null;
+  onKillSwitchChange: (enabled: boolean) => void;
 }) {
   const { data, setData, error, loading, reload } = useLoad<BotsData>(() =>
     api.get("/api/bots"),
@@ -201,18 +207,19 @@ export default function Bots({
   const [statusFilter, setStatusFilter] = useState("semua");
   const [strategyFilter, setStrategyFilter] = useState("semua");
   const [botSort, setBotSort] = useState("terbaru");
+  const [showBotFilter, setShowBotFilter] = useState(false);
   const [selectedBotIds, setSelectedBotIds] = useState<(string | number)[]>([]);
   const [confirmBulkStop, setConfirmBulkStop] = useState(false);
+  const [confirmKillSwitch, setConfirmKillSwitch] = useState(false);
+  const [killBusy, setKillBusy] = useState(false);
   const [showBacktestPage, setShowBacktestPage] = useState(false);
   // Satu blok gabungan pengaturan + detail per bot.
   const [openPanel, setOpenPanel] = useState<string | number | null>(null);
   // Sorotan sesaat untuk bot yang ditunjuk dari beranda.
   const [highlightBotId, setHighlightBotId] = useState<string | number | null>(null);
   const focusHandledRef = useRef<string | number | null>(null);
-  // FAB "Buat Bot Baru" hanya muncul saat tombol atas (Tambah Bot)
-  // tidak terlihat di layar, mis. setelah halaman discroll ke bawah.
-  const topCreateButtonRef = useRef<HTMLButtonElement | null>(null);
-  const [showCreateFab, setShowCreateFab] = useState(false);
+  // Tambah Bot hanya lewat FAB 64x64 yang selalu tersedia di halaman
+  // Bot (sembunyi hanya saat modal terbuka).
   // Mode swap mobile: satu kartu bot penuh per layar, geser
   // kiri-kanan (scroll-snap). Desktop tetap daftar vertikal biasa.
   const swapRef = useRef<HTMLDivElement | null>(null);
@@ -246,7 +253,6 @@ export default function Bots({
     },
     [],
   );
-  const hasData = Boolean(data);
 
   const scrollToBotIndex = (index: number, behavior: ScrollBehavior = "smooth") => {
     const track = swapRef.current;
@@ -283,24 +289,30 @@ export default function Bots({
     if (slide) setSwapCardHeight(slide.offsetHeight);
   }, [data, activeBotIndex]);
 
-  useEffect(() => {
-    const target = topCreateButtonRef.current;
-    if (!target) return;
-    if (typeof IntersectionObserver === "undefined") {
-      setShowCreateFab(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      ([entry]) => setShowCreateFab(!entry.isIntersecting),
-      { threshold: 0 },
-    );
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [hasData]);
-
-  // Form buat bot baru berupa modal, dibuka tombol atas maupun FAB.
+  // Form buat bot baru berupa modal, dibuka FAB Tambah Bot.
   // Konfigurasi aset beranda dibaca ulang tiap modal dibuka, jadi
   // perubahan pilihan aset di beranda langsung berlaku di sini.
+  // Stop Semua = kill switch global yang sama seperti dulu di Profil:
+  // mengaktifkan wajib konfirmasi, mematikan kembali langsung.
+  const performKillSwitch = async (next: boolean) => {
+    setKillBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const res = await api.post<{ killSwitch: boolean }>("/api/kill-switch", { enabled: next });
+      onKillSwitchChange(res.killSwitch);
+      setNotice(
+        res.killSwitch
+          ? "Stop Semua AKTIF — semua bot berhenti trading."
+          : "Stop Semua dimatikan — bot bisa trading lagi.",
+      );
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Gagal mengubah Stop Semua.");
+    } finally {
+      setKillBusy(false);
+    }
+  };
+
   const openCreateForm = () => {
     const nextPairs = pairsFromAssetConfig(readSelectedAssets(accountKey));
     setPairs(nextPairs);
@@ -579,6 +591,7 @@ export default function Bots({
           strategy,
           capitalIdr: Math.round(capital),
           risk,
+          environment: "testnet",
         });
         applyBots((prev) => [bot, ...prev]);
         // Bot baru di posisi pertama: mode swap mobile langsung
@@ -654,6 +667,9 @@ export default function Bots({
     .slice()
     .sort((a, b) => botSort === "pair" ? a.pair.localeCompare(b.pair) : botSort === "profit" ? b.pnlIdr - a.pnlIdr : botSort === "modal" ? b.capitalIdr - a.capitalIdr : Number(b.id) - Number(a.id));
   const openBots = data.bots.filter((bot) => bot.openPosition);
+  const entitlement = data.summary.entitlement ?? data.entitlement ?? null;
+  const liveLockReason = entitlement?.live.reason?.trim()
+    || "Live global masih terkunci, jadi bot Live belum bisa dibuat.";
 
   return (
     <div className="page">
@@ -664,12 +680,23 @@ export default function Bots({
             Uji strategi
           </button>
           <button
-            ref={topCreateButtonRef}
             type="button"
-            className="btn btn-topup"
-            onClick={openCreateForm}
+            className={`btn btn-stop-all${killSwitch ? " is-active" : ""}`}
+            aria-pressed={killSwitch ?? undefined}
+            aria-label={
+              killSwitch === null
+                ? "Stop Semua, status belum terbaca"
+                : killSwitch
+                  ? "Stop Semua aktif, ketuk untuk mematikan"
+                  : "Stop Semua, ketuk untuk menghentikan semua bot"
+            }
+            disabled={killBusy || killSwitch === null}
+            onClick={() => {
+              if (killSwitch) void performKillSwitch(false);
+              else setConfirmKillSwitch(true);
+            }}
           >
-            <span className="plus-circle" aria-hidden><PlusIcon /></span> Tambah Bot
+            <StopIcon className="inline-icon" /> {killSwitch ? "Stop Semua · Aktif" : "Stop Semua"}
           </button>
         </div>
       </div>
@@ -695,33 +722,75 @@ export default function Bots({
 
 
       <section className="card capital-card" aria-label="Modal terpakai dan posisi terbuka">
-        <h2 className="card-title">Modal Terpakai &amp; Posisi Terbuka</h2>
+        <div className="capital-head">
+          <span className="capital-head-icon" aria-hidden><PieIcon /></span>
+          <h2 className="card-title">Modal Terpakai &amp; Posisi Terbuka</h2>
+          <span className="capital-open-count">{num(openBots.length)} posisi</span>
+        </div>
         <dl className="kv-grid kv-grid-3 capital-summary">
           <div className="kv"><dt>Saldo hasil transaksi</dt><dd>{data.summary.accountEquityIdr == null ? "—" : rp(data.summary.accountEquityIdr)}</dd></div>
           <div className="kv"><dt>Modal dipakai bot</dt><dd>{data.summary.reservedCapitalIdr == null ? "—" : rp(data.summary.reservedCapitalIdr)}</dd></div>
           <div className="kv"><dt>Sisa modal tersedia</dt><dd className={(data.summary.availableCapitalIdr ?? 0) < 0 ? "neg" : "pos"}>{data.summary.availableCapitalIdr == null ? "—" : rp(data.summary.availableCapitalIdr)}</dd></div>
         </dl>
-        {data.summary.tier && <p className="muted small">Paket {data.summary.tier.label}: {num(data.summary.tier.usedBots)}/{num(data.summary.tier.maxBots)} bot terpakai.</p>}
+        {data.summary.accountEquityIdr != null && data.summary.accountEquityIdr > 0 && data.summary.reservedCapitalIdr != null && (() => {
+          const usedPct = Math.min(100, Math.max(0, (data.summary.reservedCapitalIdr / data.summary.accountEquityIdr) * 100));
+          return (
+            <div className="capital-progress-wrap">
+              <div className="capital-progress" role="progressbar" aria-label="Persentase modal terpakai" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(usedPct)}>
+                <span style={{ width: `${usedPct}%` }} />
+              </div>
+              <span className="capital-progress-label">{pctPlain(usedPct)} modal terpakai</span>
+            </div>
+          );
+        })()}
+        {entitlement ? (
+          <>
+            <p className="muted small">Paket {entitlement.tier.label} · kuota bot terpisah per environment:</p>
+            <QuotaSplit entitlement={entitlement} compact />
+            {entitlement.live.globalLocked && (
+              <p className="locked-reason small"><LockIcon className="inline-icon" /> {liveLockReason}</p>
+            )}
+          </>
+        ) : data.summary.tier && <p className="muted small">Paket {data.summary.tier.label}: {num(data.summary.tier.usedBots)}/{num(data.summary.tier.maxBots)} bot terpakai.</p>}
         {openBots.length === 0 ? <p className="muted small">Tidak ada posisi terbuka.</p> : (
           <ul className="open-position-list">{openBots.map((bot) => (
-            <li key={bot.id} className="open-position-row">
+            <li key={bot.id} className={`open-position-row ${bot.openPosition?.direction === "long" ? "is-long" : "is-short"}`}>
               <span className="open-position-main">
-                <span className="pair-name">{bot.pair} <span className={`badge ${bot.openPosition?.direction === "long" ? "badge-green" : "badge-red"}`}>{bot.openPosition?.direction}</span></span>
-                <span className="muted small">Masuk {rp(bot.openPosition?.entryPriceIdr ?? 0)} · Kini {bot.openPosition?.currentPriceIdr == null ? "—" : rp(bot.openPosition.currentPriceIdr)}</span>
+                <span className="pair-name">{bot.pair} <span className={`badge ${bot.openPosition?.direction === "long" ? "badge-green" : "badge-red"}`}>{bot.openPosition?.direction === "long" ? "Long" : "Short"}</span></span>
+                <span className="open-position-prices">
+                  <span><small>Masuk</small>{rp(bot.openPosition?.entryPriceIdr ?? 0)}</span>
+                  <span><small>Kini</small>{bot.openPosition?.currentPriceIdr == null ? "—" : rp(bot.openPosition.currentPriceIdr)}</span>
+                </span>
               </span>
-              <strong className={`open-position-pnl ${(bot.openPosition?.unrealizedPnlIdr ?? 0) >= 0 ? "pos" : "neg"}`}>{bot.openPosition?.unrealizedPnlIdr == null ? "—" : rpSigned(bot.openPosition.unrealizedPnlIdr)}</strong>
+              <strong className={`open-position-pnl ${(bot.openPosition?.unrealizedPnlIdr ?? 0) >= 0 ? "pos" : "neg"}`}>
+                {bot.openPosition?.unrealizedPnlIdr == null ? "—" : <>{bot.openPosition.unrealizedPnlIdr >= 0 ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />} {rpSigned(bot.openPosition.unrealizedPnlIdr)}</>}
+              </strong>
             </li>
           ))}</ul>
         )}
       </section>
 
       <section className="card" aria-label="Cari filter sortir bot">
-        <div className="form">
-          <label className="field"><span>Cari bot</span><SearchField ariaLabel="Cari bot" placeholder="Cari pair/strategi, mis. BTC" value={botQuery} onChange={setBotQuery} /></label>
-          <label className="field"><span>Status</span><CustomSelect ariaLabel="Filter status bot" value={statusFilter} onChange={setStatusFilter} options={[{value:"semua",label:"Semua status"},{value:"aktif",label:"Aktif"},{value:"jeda",label:"Jeda"},{value:"terbuka",label:"Posisi terbuka"},{value:"stop",label:"Stop/target"}]} /></label>
-          <label className="field"><span>Strategi</span><CustomSelect ariaLabel="Filter strategi bot" value={strategyFilter} onChange={setStrategyFilter} options={[{value:"semua",label:"Semua strategi"},{value:"scalping",label:"Scalping"},{value:"dca",label:"DCA"},{value:"grid",label:"Grid"}]} /></label>
-          <label className="field"><span>Sortir</span><CustomSelect ariaLabel="Sortir bot" value={botSort} onChange={setBotSort} options={[{value:"terbaru",label:"Terbaru"},{value:"pair",label:"Pair A-Z"},{value:"profit",label:"Profit/Loss terbesar"},{value:"modal",label:"Modal terbesar"}]} /></label>
+        <div className="bot-search-row">
+          <label className="field bot-search-field"><span>Cari bot</span><SearchField ariaLabel="Cari bot" placeholder="Cari pair/strategi, mis. BTC" value={botQuery} onChange={setBotQuery} /></label>
+          <button
+            type="button"
+            className={`icon-btn bot-filter-btn${showBotFilter ? " is-open icon-btn-on" : ""}${statusFilter !== "semua" || strategyFilter !== "semua" || botSort !== "terbaru" ? " has-active" : ""}`}
+            aria-label="Filter bot"
+            aria-expanded={showBotFilter}
+            aria-controls="bot-filter-accordion"
+            onClick={() => setShowBotFilter((v) => !v)}
+          >
+            <SlidersIcon />
+          </button>
         </div>
+        {showBotFilter && (
+          <div id="bot-filter-accordion" className="form bot-filter-accordion">
+            <label className="field"><span>Status</span><CustomSelect ariaLabel="Filter status bot" value={statusFilter} onChange={setStatusFilter} options={[{value:"semua",label:"Semua status"},{value:"aktif",label:"Aktif"},{value:"jeda",label:"Jeda"},{value:"terbuka",label:"Posisi terbuka"},{value:"stop",label:"Stop/target"}]} /></label>
+            <label className="field"><span>Strategi</span><CustomSelect ariaLabel="Filter strategi bot" value={strategyFilter} onChange={setStrategyFilter} options={[{value:"semua",label:"Semua strategi"},{value:"scalping",label:"Scalping"},{value:"dca",label:"DCA"},{value:"grid",label:"Grid"}]} /></label>
+            <label className="field"><span>Sortir</span><CustomSelect ariaLabel="Sortir bot" value={botSort} onChange={setBotSort} options={[{value:"terbaru",label:"Terbaru"},{value:"pair",label:"Pair A-Z"},{value:"profit",label:"Profit/Loss terbesar"},{value:"modal",label:"Modal terbesar"}]} /></label>
+          </div>
+        )}
         <p className="muted small">Menampilkan {num(visibleBots.length)} dari {num(data.bots.length)} bot. Centang kartu untuk aksi massal.</p>
         {selectedBotIds.length > 0 && (
           <div className="btn-row" role="group" aria-label="Aksi massal bot terpilih">
@@ -768,6 +837,41 @@ export default function Bots({
             data={recommendation}
             onApply={applyRecommendation}
           />
+          <fieldset className="field environment-field">
+            <legend>Environment bot</legend>
+            <div className="environment-options" role="radiogroup" aria-label="Environment bot">
+              <button
+                type="button"
+                role="radio"
+                aria-checked="true"
+                className="environment-option is-selected"
+              >
+                <CheckIcon className="inline-icon" />
+                <span>
+                  <strong>Testnet</strong>
+                  <small>Dana uji, aktif untuk bot baru</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked="false"
+                aria-disabled="true"
+                aria-describedby="bot-live-lock-reason"
+                className="environment-option is-locked"
+                disabled
+              >
+                <LockIcon className="inline-icon" />
+                <span>
+                  <strong>Live</strong>
+                  <small>Uang asli, terkunci</small>
+                </span>
+              </button>
+            </div>
+            <p id="bot-live-lock-reason" className="locked-reason small">
+              <LockIcon className="inline-icon" /> {liveLockReason}
+            </p>
+          </fieldset>
           <label className="field">
             <span>Pair</span>
             <CustomSelect
@@ -1153,11 +1257,21 @@ export default function Bots({
         onCancel={() => setConfirmBulkStop(false)}
         onConfirm={() => { setConfirmBulkStop(false); void bulkAction("stop"); }}
       />
-      {showCreateFab && !showForm && (
+      <ConfirmDialog
+        open={confirmKillSwitch}
+        heading="Aktifkan Stop Semua?"
+        message="Semua bot berhenti trading sampai kamu mematikannya lagi lewat tombol Stop Semua."
+        confirmLabel="Aktifkan Stop Semua"
+        danger
+        busy={killBusy}
+        onCancel={() => setConfirmKillSwitch(false)}
+        onConfirm={() => { setConfirmKillSwitch(false); void performKillSwitch(true); }}
+      />
+      {!showForm && !emergencyBotId && !pendingDeleteBot && !confirmBulkStop && !confirmKillSwitch && (
         <button
           type="button"
           className="btn btn-create-bot fab-create-bot"
-          aria-label="Buat Bot Baru"
+          aria-label="Tambah Bot"
           onClick={openCreateForm}
         >
           <PlusIcon className="fab-plus-icon" />

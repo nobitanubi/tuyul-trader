@@ -16,12 +16,21 @@ test("blok foto dan teks edit membuka halaman pengaturan profil", () => {
 test("keamanan akun pindah dari menu Pengaturan ke halaman profil user", () => {
   const src = readFileSync("src/web/pages/Profile.tsx", "utf8");
   assert.doesNotMatch(src, /"security",\s*<ShieldIcon \/>,\s*"Keamanan akun"/);
-  assert.match(src, /profile-security-title">Keamanan akun/);
+  assert.doesNotMatch(src, /profile-security-title">Keamanan akun/);
   assert.match(src, /\{securityPanel\}/);
   assert.match(src, /Ganti kata sandi/);
   assert.doesNotMatch(src, /Keamanan lanjutan/);
-  assert.match(src, /<AccountSecurity username=\{data\.username \?\? data\.name\} onDeleted=\{onLogout\} \/>/);
+  assert.match(src, /<AccountSecurity username=\{data\.username \?\? data\.name\} onDeleted=\{onLogout\} onNotice=\{setNotice\} \/>/);
   const security = readFileSync("src/web/components/AccountSecurity.tsx", "utf8");
+  assert.match(security, /onNotice\(await action\(\)\)/);
+  assert.doesNotMatch(security.split("export function NotificationSettings")[0], /notice ok/);
+  assert.match(security, /className="delete-account"/);
+  const css = readFileSync("src/web/styles.css", "utf8");
+  assert.match(css, /\.btn:disabled \{ opacity: \.55; cursor: not-allowed; \}/);
+  assert.match(css, /\.btn\[aria-busy="true"\]:disabled \{ cursor: wait; \}/);
+  assert.match(css, /\.delete-account p\{margin-bottom:24px\}/);
+  assert.match(css, /\.delete-account \.field\{gap:10px;margin-top:0\}/);
+  assert.match(css, /\.delete-account \.btn\{[^}]*margin-top:20px/);
   for (const label of ["Kode pemulihan", "2FA (TOTP)", "Sesi login", "Riwayat login", "Data pribadi", "Hapus akun"]) {
     assert.match(security, new RegExp(label.replace(/[()]/g, "\\$&")));
   }

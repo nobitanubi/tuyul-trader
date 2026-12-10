@@ -5,6 +5,8 @@ import { CheckIcon, ChevronRightIcon, CloseIcon, EyeIcon, MinusIcon, PlusIcon, S
 export interface CustomSelectOption<T extends string | number> {
   value: T;
   label: string;
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 /** Dropdown custom tema Tuyul Trader (bukan select bawaan browser). */
@@ -49,7 +51,7 @@ export function CustomSelect<T extends string | number>({
 
   const choose = (index: number) => {
     const option = options[index];
-    if (!option) return;
+    if (!option || option.disabled) return;
     onChange(option.value);
     setOpen(false);
     buttonRef.current?.focus();
@@ -71,18 +73,25 @@ export function CustomSelect<T extends string | number>({
       }
       return;
     }
+    const stepEnabled = (from: number, direction: 1 | -1) => {
+      let next = from;
+      do {
+        next += direction;
+      } while (next >= 0 && next < options.length && options[next]?.disabled);
+      return next >= 0 && next < options.length ? next : from;
+    };
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((index) => Math.min(options.length - 1, index + 1));
+      setActiveIndex((index) => stepEnabled(index, 1));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((index) => Math.max(0, index - 1));
+      setActiveIndex((index) => stepEnabled(index, -1));
     } else if (event.key === "Home") {
       event.preventDefault();
-      setActiveIndex(0);
+      setActiveIndex(stepEnabled(-1, 1));
     } else if (event.key === "End") {
       event.preventDefault();
-      setActiveIndex(options.length - 1);
+      setActiveIndex(stepEnabled(options.length, -1));
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       choose(activeIndex);
@@ -121,9 +130,12 @@ export function CustomSelect<T extends string | number>({
               type="button"
               role="option"
               aria-selected={option.value === value}
+              aria-disabled={option.disabled || undefined}
+              disabled={option.disabled}
+              aria-label={option.disabled && option.disabledReason ? `${option.label}. ${option.disabledReason}` : option.label}
               tabIndex={-1}
-              className={`custom-select-option${index === activeIndex ? " is-active" : ""}${option.value === value ? " is-selected" : ""}`}
-              onMouseEnter={() => setActiveIndex(index)}
+              className={`custom-select-option${index === activeIndex ? " is-active" : ""}${option.value === value ? " is-selected" : ""}${option.disabled ? " is-disabled" : ""}`}
+              onMouseEnter={() => { if (!option.disabled) setActiveIndex(index); }}
               onClick={() => choose(index)}
             >
               <span>{option.label}</span>
@@ -231,6 +243,7 @@ export function ConfirmDialog({
             type="button"
             className={`btn ${danger ? "btn-danger" : "btn-primary"}`}
             disabled={busy}
+            aria-busy={busy}
             onClick={onConfirm}
           >
             {confirmLabel}

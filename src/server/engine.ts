@@ -41,6 +41,18 @@ import { assetProfile, computeIndicators, decide, type Direction, type StrategyK
 import { riskPreset, validatePortfolioRisk, validateRisk } from "../shared/risk.js";
 import { paperFill, reconcileTestnetOrder } from "../shared/execution.js";
 import { createNotification, ensureNotificationTables, processPushOutbox } from "./notifications.js";
+import {
+  accountEntitlement,
+  ensureEntitlementSchema,
+  entryGateBlock,
+  normalizeBotEnvironment,
+  type AccountEntitlement,
+  type BotEnvironment,
+  type EngineSource,
+  type EntryGateBlock,
+} from "./entitlement.js";
+
+export type { EngineSource } from "./entitlement.js";
 
 export function ensureEngineTable(db: DatabaseSync): void {
   db.exec(`
@@ -217,12 +229,20 @@ export interface TickSummary {
   orders: number;
   holds: number;
   rejected: number;
+  /** Sumber tick: dashboard (ter-scope akun), cron, atau worker 24 jam. */
+  source: EngineSource;
+  /** Intent membuka posisi yang diblokir gate paket/trial/worker. */
+  entryBlocked: number;
+  /** Bot terpilih yang tick ini exit-only (entry terblokir). */
+  exitOnlyBots: number;
   ts: string;
 }
 
 interface BotRow {
   id: number;
   user_id: number;
+  environment?: string | null;
+  status?: string;
   pair: string;
   strategy: string;
   capital_idr: number;
@@ -727,13 +747,22 @@ function insertTransactionRow(
   );
 }
 
+interface ProcessBotContext {
+  source: EngineSource;
+  nowMs: number;
+  entitlement: AccountEntitlement;
+  botRankInEnvironment: number;
+}
+
 async function processBot(
   db: DatabaseSync,
   bot: BotRow,
   testnet: { credentials: TestnetCredentials; source: "settings" | "env" } | null,
   bucketMs: number,
   summary: TickSummary,
+  ctx: ProcessBotContext,
 ): Promise<void> {
+  const environment: BotEnvironment = normalizeBotEnvironment(bot.environment);
   const state = loadState(db, bot);
   const { price, source, error: priceError } = await getPrice(bot.pair);
   if (price === null) {
@@ -764,7 +793,7 @@ async function processBot(
   // Posisi DCA lama sebelum jadwal waktu ada (last_dca_at kosong):
   // interval pertama mulai sekarang, bukan langsung menambah beli.
   if (strategy === "dca" && state.qty > 0 && state.lastDcaAtMs === null) {
-    state.lastDcaAtMs = Date.now();
+    state.lastDcaAtMs = ctx.nowMs;
   }
 
   state.tickCount += 1;
@@ -790,7 +819,7 @@ async function processBot(
       state.qty > 0
         ? { qty: state.qty, avgPrice: state.avgPriceIdr / rate, direction: state.direction, peakPnlPct: state.peakPnlPct, level: state.level, partialTpDone: state.partialTpDone }
         : null,
-    nowMs: Date.now(),
+    nowMs: ctx.nowMs,
     lastDcaAtMs: state.lastDcaAtMs,
     config: {
       ...exitLevels,
@@ -857,6 +886,68 @@ async function processBot(
   const side = decision.action === "buy" ? "BUY" : "SELL";
   const isOpen = decision.intent === "open";
   const direction = decision.direction;
+
+  // Gate paket/trial/worker HANYA untuk membuka posisi. Menutup
+  // (TP/SL/trailing/partial/reversal) selalu jalan, termasuk bot
+  // Live/trial habis/over-kuota/worker Gratis. Dicek saat intent
+  // open muncul dan dicek ulang tepat sebelum executeOrder.
+  const checkEntryGate = (fresh: boolean): EntryGateBlock | null =>
+    entryGateBlock({
+      entitlement: fresh
+        ? accountEntitlement(db, bot.user_id, ctx.nowMs)
+        : ctx.entitlement,
+      environment,
+      source: ctx.source,
+      botRankInEnvironment: ctx.botRankInEnvironment,
+    });
+  const handleEntryBlocked = (block: EntryGateBlock): void => {
+    summary.entryBlocked += 1;
+    // Audit entry_blocked dengan dedupe 1 jam per bot+alasan agar
+    // tick 2 detik tidak membanjiri audit/snapshot.
+    let duplicate = false;
+    try {
+      duplicate = Boolean(
+        db.prepare(
+          `SELECT id FROM audit_log
+           WHERE user_id = ? AND action = 'entry_blocked' AND json_valid(detail)
+             AND json_extract(detail, '$.botId') = ?
+             AND json_extract(detail, '$.code') = ?
+             AND created_at >= ?
+           ORDER BY id DESC LIMIT 1`,
+        ).get(
+          bot.user_id, bot.id, block.code,
+          new Date(Date.now() - 3_600_000).toISOString(),
+        ),
+      );
+    } catch { /* tabel audit lama: tetap catat */ }
+    if (!duplicate) {
+      audit(db, "entry_blocked", JSON.stringify({
+        botId: bot.id, pair: bot.pair, environment, source: ctx.source,
+        code: block.code, intent: "open", direction, reason: block.reason,
+      }), bot.user_id);
+    }
+    saveState(db, bot.id, state);
+    persistBotPnl(db, bot, state, priceIdr);
+  };
+  if (isOpen) {
+    const block = checkEntryGate(false);
+    if (block) {
+      handleEntryBlocked(block);
+      return;
+    }
+    if (bot.status === "jeda" && !closeOnTarget) {
+      // Bot jeda normal tidak dipilih tick; pengaman bila keadaan
+      // berubah di tengah tick: jeda tidak membuka posisi.
+      summary.holds += 1;
+      auditDecision(db, bot, "hold", {
+        price, priceIdr: Math.round(priceIdr),
+        reason: "bot jeda: tidak membuka posisi baru", indicators,
+      });
+      saveState(db, bot.id, state);
+      persistBotPnl(db, bot, state, priceIdr);
+      return;
+    }
+  }
   const deployedIdr = state.qty * state.avgPriceIdr;
   const orderAmountIdr = isOpen
     ? Math.min(
@@ -914,7 +1005,7 @@ async function processBot(
   // transaksi/hari, circuit breaker rugi beruntun. Hanya membuka
   // posisi yang dibatasi; menutup selalu boleh.
   if (isOpen) {
-    const portfolio = portfolioSnapshot(db, bot.user_id, Date.now());
+    const portfolio = portfolioSnapshot(db, bot.user_id, ctx.nowMs);
     if (portfolio) {
       const portfolioVerdict = validatePortfolioRisk({
         isOpen: true,
@@ -937,7 +1028,7 @@ async function processBot(
     }
   }
 
-  const bucket = Math.floor(Date.now() / bucketMs);
+  const bucket = Math.floor(ctx.nowMs / bucketMs);
   const idempotencyKey = `${bot.id}:${bucket}:${side}:${direction}:${decision.intent}`;
   const dup = db.prepare("SELECT id FROM orders WHERE idempotency_key = ?").get(idempotencyKey) as { id: number } | undefined;
   if (dup) {
@@ -953,6 +1044,15 @@ async function processBot(
   // testnet direkonsiliasi dari respons Binance. Order testnet yang
   // gagal/tidak tereksekusi TIDAK menjadi paper: dicatat failed,
   // posisi tidak berubah.
+  if (isOpen) {
+    // Cek ulang entitlement tepat sebelum order (trial bisa habis /
+    // tier berubah sejak intent dibuat).
+    const block = checkEntryGate(true);
+    if (block) {
+      handleEntryBlocked(block);
+      return;
+    }
+  }
   const executed = await executeOrder({
     bot, side, direction, isOpen,
     requestedQty: qty,
@@ -1009,7 +1109,7 @@ async function processBot(
     state.direction = direction;
     if (wasFlat) { state.peakPnlPct = 0; state.level = 1; state.partialTpDone = false; }
     else if (strategy === "grid") state.level = Math.min(4, state.level + 1);
-    if (strategy === "dca") state.lastDcaAtMs = Date.now();
+    if (strategy === "dca") state.lastDcaAtMs = ctx.nowMs;
   } else {
     realizedDelta = direction === "long"
       ? fill.closeNetProceedsIdr - state.avgPriceIdr * fill.qty
@@ -1128,12 +1228,13 @@ export async function emergencyStopBot(
   userId: number,
   mode: EmergencyStopMode = "now",
 ): Promise<{ closedPosition: EmergencyClose | null; closeOnTarget: CloseOnTarget | null }> {
+  ensureEntitlementSchema(db);
   ensureEngineTable(db);
   ensureBotEmergencyStopColumn(db);
   ensureBotTpSlColumns(db);
   ensureTransactionSides(db);
   const bot = db.prepare(
-    "SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, take_profit_pct, stop_loss_pct FROM bots WHERE id = ? AND user_id = ?",
+    "SELECT id, user_id, environment, status, pair, strategy, capital_idr, risk, pnl_idr, take_profit_pct, stop_loss_pct FROM bots WHERE id = ? AND user_id = ?",
   ).get(botId, userId) as BotRow | undefined;
   if (!bot) throw new EmergencyStopError(404, "Bot tidak ditemukan");
   const position = db.prepare(
@@ -1367,6 +1468,7 @@ export async function manualCloseBotPosition(
   userId: number,
   pct: number,
 ): Promise<{ closedPosition: EmergencyClose }> {
+  ensureEntitlementSchema(db);
   ensureEngineTable(db);
   ensureBotEmergencyStopColumn(db);
   ensureBotTpSlColumns(db);
@@ -1376,7 +1478,7 @@ export async function manualCloseBotPosition(
     throw new EmergencyStopError(400, "pct tutup manual harus angka 1-100");
   }
   const bot = db.prepare(
-    "SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, take_profit_pct, stop_loss_pct FROM bots WHERE id = ? AND user_id = ?",
+    "SELECT id, user_id, environment, status, pair, strategy, capital_idr, risk, pnl_idr, take_profit_pct, stop_loss_pct FROM bots WHERE id = ? AND user_id = ?",
   ).get(botId, userId) as BotRow | undefined;
   if (!bot) throw new EmergencyStopError(404, "Bot tidak ditemukan");
   const position = db.prepare(
@@ -1390,11 +1492,23 @@ export async function manualCloseBotPosition(
  * Jalankan satu siklus engine. Tanpa userId: bot semua akun
  * (cron/worker), kill switch & kredensial per pemilik bot.
  * Dengan userId: hanya bot akun itu (pemicu dashboard).
+ *
+ * `source` menentukan gate worker 24 jam (default dashboard agar
+ * pemanggil lama tidak berubah); `nowMs` untuk tes trial/entitlement.
+ * Bot jeda dengan posisi terbuka hanya dipilih bila entry-nya
+ * terblokir gate (exit-only: TP/SL/trailing/partial/reversal tetap
+ * dikawal); bot jeda normal tetap tidak di-tick.
  */
 export async function runEngineTick(
   db: DatabaseSync,
-  options: { bucketMs?: number; userId?: number } = {},
+  options: {
+    bucketMs?: number;
+    userId?: number;
+    source?: EngineSource;
+    nowMs?: number;
+  } = {},
 ): Promise<TickSummary> {
+  ensureEntitlementSchema(db);
   ensureEngineTable(db);
   ensureOpsTables(db);
   ensureBotEmergencyStopColumn(db);
@@ -1402,6 +1516,14 @@ export async function runEngineTick(
   ensureTransactionSides(db);
   ensureExecutionColumns(db);
   ensureNotificationTables(db);
+  const source: EngineSource =
+    options.source === "worker" || options.source === "cron"
+      ? options.source
+      : "dashboard";
+  const nowMs =
+    typeof options.nowMs === "number" && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
   const scopedKill =
     options.userId !== undefined ? killSwitchOn(db, options.userId) : false;
   const summary: TickSummary = {
@@ -1412,6 +1534,9 @@ export async function runEngineTick(
     orders: 0,
     holds: 0,
     rejected: 0,
+    source,
+    entryBlocked: 0,
+    exitOnlyBots: 0,
     ts: nowIso(),
   };
   if (scopedKill) {
@@ -1419,22 +1544,54 @@ export async function runEngineTick(
     await processPushOutbox(db).catch(() => undefined);
     return summary;
   }
+  const candidateWhere = `(
+      (status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0)
+      OR COALESCE(close_on_target, 0) = 1
+      OR (status = 'jeda' AND COALESCE(emergency_stopped, 0) = 0
+          AND EXISTS (SELECT 1 FROM positions p
+                      WHERE p.bot_id = bots.id AND p.status = 'open'
+                        AND p.quantity > 0))
+    )`;
   const bots = (
     options.userId !== undefined
       ? db
           .prepare(
-            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct
-             FROM bots WHERE ((status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0) OR COALESCE(close_on_target, 0) = 1) AND user_id = ? ORDER BY id`,
+            `SELECT id, user_id, environment, status, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct
+             FROM bots WHERE ${candidateWhere} AND user_id = ? ORDER BY id`,
           )
           .all(options.userId)
       : db
           .prepare(
-            `SELECT id, user_id, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct
-             FROM bots WHERE (status = 'aktif' AND COALESCE(emergency_stopped, 0) = 0) OR COALESCE(close_on_target, 0) = 1 ORDER BY id`,
+            `SELECT id, user_id, environment, status, pair, strategy, capital_idr, risk, pnl_idr, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct
+             FROM bots WHERE ${candidateWhere} ORDER BY id`,
           )
           .all()
   ) as unknown as BotRow[];
   const bucketMs = Math.max(250, options.bucketMs ?? 2_000);
+  // Entitlement + peringkat bot per environment, sekali per akun/tick.
+  const entitlementByUser = new Map<number, AccountEntitlement>();
+  const entitlementFor = (userId: number): AccountEntitlement => {
+    let ent = entitlementByUser.get(userId);
+    if (!ent) {
+      ent = accountEntitlement(db, userId, nowMs);
+      entitlementByUser.set(userId, ent);
+    }
+    return ent;
+  };
+  const rankByBot = new Map<number, number>();
+  {
+    const counters = new Map<string, number>();
+    const all = db
+      .prepare("SELECT id, user_id, environment FROM bots ORDER BY id")
+      .all() as { id: number; user_id: number; environment: string | null }[];
+    for (const row of all) {
+      const env = normalizeBotEnvironment(row.environment);
+      const key = `${row.user_id}:${env}`;
+      const rank = (counters.get(key) ?? 0) + 1;
+      counters.set(key, rank);
+      rankByBot.set(row.id, rank);
+    }
+  }
   // Kredensial per pemilik bot, dibaca sekali per akun per tick.
   const credentialsByUser = new Map<
     number,
@@ -1442,14 +1599,30 @@ export async function runEngineTick(
   >();
   for (const bot of bots) {
     if (killSwitchOn(db, bot.user_id)) continue; // akun ini stop darurat
+    const entitlement = entitlementFor(bot.user_id);
+    const gate = entryGateBlock({
+      entitlement,
+      environment: normalizeBotEnvironment(bot.environment),
+      source,
+      botRankInEnvironment: rankByBot.get(bot.id) ?? 1,
+    });
+    // Bot jeda normal (entry tidak terblokir) tidak di-tick; bot jeda
+    // berposisi yang entry-nya terblokir tetap dipilih exit-only.
+    if (bot.status === "jeda" && !bot.close_on_target && !gate) continue;
     summary.botsChecked += 1;
+    if (gate) summary.exitOnlyBots += 1;
     if (!credentialsByUser.has(bot.user_id)) {
       credentialsByUser.set(bot.user_id, resolveCredentials(db, bot.user_id));
     }
     const testnet = credentialsByUser.get(bot.user_id) ?? null;
     if (testnet) summary.mode = "testnet";
     try {
-      await processBot(db, bot, testnet, bucketMs, summary);
+      await processBot(db, bot, testnet, bucketMs, summary, {
+        source,
+        nowMs,
+        entitlement,
+        botRankInEnvironment: rankByBot.get(bot.id) ?? 1,
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : "error";
       audit(db, "engine_error", `bot ${bot.id}: ${message}`, bot.user_id);

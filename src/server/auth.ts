@@ -21,6 +21,34 @@ import {
 } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { decryptSecret, encryptSecret } from "../shared/credentials.js";
+import {
+  accountEntitlement,
+  environmentQuotaError,
+  maxBotsPerAccount,
+  TIER_LIMITS,
+  type BotEnvironment,
+} from "./entitlement.js";
+
+// Paket/trial/feature-lock: satu sumber di entitlement.ts; re-export
+// nama lama agar pemanggil existing tidak berubah.
+export {
+  accountEntitlement,
+  activateTrialLive,
+  ensureEntitlementSchema,
+  entryGateBlock,
+  environmentQuotaError,
+  isPremium,
+  liveGlobalEnabled,
+  maxBotsPerAccount,
+  normalizeBotEnvironment,
+  normalizeTier,
+  tierLabel,
+  TIER_LIMITS,
+  type AccountEntitlement,
+  type BotEnvironment,
+  type EngineSource,
+  type TierKey,
+} from "./entitlement.js";
 
 export const SESSION_COOKIE = "tuyul_session";
 export const LEGACY_USERNAME = "nobi";
@@ -32,17 +60,6 @@ export const TERMS_VERSION = "2026-12-10-v1";
 /** Kuota anti-abuse (bisa diatur operator lewat env). */
 export const MAX_SESSIONS_PER_ACCOUNT = 10;
 export const RECOVERY_CODE_COUNT = 8;
-export function maxBotsPerAccount(): number {
-  const raw = Number(process.env.TUYUL_MAX_BOTS_PER_ACCOUNT);
-  return Number.isInteger(raw) && raw >= 1 && raw <= 1000 ? raw : 20;
-}
-/** Tier nyata: hanya kuota bot yang berbeda; belum ada pembayaran. */
-export const TIER_LIMITS = { gratis: 5, premium: 20 } as const;
-export type TierKey = keyof typeof TIER_LIMITS;
-export function normalizeTier(value: unknown): TierKey {
-  return typeof value === 'string' && value.trim().toLowerCase() === 'premium' ? 'premium' : 'gratis';
-}
-export function tierLabel(key: TierKey): string { return key === 'premium' ? 'Premium' : 'Gratis'; }
 /** Admin hanya dari env, atau akun legacy pemilik nobi bila env kosong. */
 export function adminUsernames(): string[] {
   const configured = (process.env.TUYUL_ADMIN_USERNAMES ?? '').split(',').map((v) => v.trim().toLowerCase()).filter(Boolean);
@@ -78,14 +95,22 @@ export function markLegacyInitialized(db: DatabaseSync): void {
     ).run(LEGACY_INITIALIZED_KEY);
   } catch { /* tabel settings belum ada; initDb membuatkannya lebih dulu */ }
 }
+/**
+ * Tier kompatibilitas lama (key/label/grantedAt + maxBots Gratis 5 /
+ * Premium 20) diturunkan dari accountEntitlement — satu sumber yang
+ * sama dengan kuota per environment, trial, dan feature-lock.
+ */
 export function accountTier(db: DatabaseSync, accountId: number) {
   ensureAccountColumns(db);
-  const row = db.prepare('SELECT tier, tier_granted_at FROM users WHERE id = ?').get(accountId) as { tier: string; tier_granted_at: string | null } | undefined;
-  // Premium lama tanpa catatan pemberian admin adalah label semu -> Gratis.
-  const key: TierKey = row && normalizeTier(row.tier) === 'premium' && row.tier_granted_at ? 'premium' : 'gratis';
-  const used = (db.prepare('SELECT COUNT(*) AS c FROM bots WHERE user_id = ?').get(accountId) as { c: number }).c;
+  const entitlement = accountEntitlement(db, accountId);
+  const { key, label, grantedAt, expiresAt } = entitlement.tier;
+  const used = entitlement.quotas.testnet.used + entitlement.quotas.live.used;
   const maxBots = Math.min(TIER_LIMITS[key], maxBotsPerAccount());
-  return { key, label: tierLabel(key), maxBots, usedBots: used, remainingBots: Math.max(0, maxBots - used), grantedAt: key === 'premium' ? row?.tier_granted_at ?? null : null };
+  return {
+    key, label, maxBots, usedBots: used,
+    remainingBots: Math.max(0, maxBots - used), grantedAt, expiresAt,
+    quotas: entitlement.quotas, entitlement,
+  };
 }
 export function normalizeLegacyTiers(db: DatabaseSync): void {
   ensureAccountColumns(db);
@@ -1251,18 +1276,17 @@ export function verifySecondFactor(
 
 // ------------------------------------------------------------ kuota bot
 
-/** Pesan error bila kuota bot akun tercapai, atau null bila boleh buat. */
-export function botQuotaError(db: DatabaseSync, accountId: number): string | null {
-  const count = (
-    db.prepare("SELECT COUNT(*) AS c FROM bots WHERE user_id = ?").get(accountId) as {
-      c: number;
-    }
-  ).c;
-  const tier = accountTier(db, accountId);
-  const max = tier.maxBots;
-  return count >= max
-    ? `Kuota bot tier ${tier.label} tercapai (maksimal ${max} bot). Hapus bot lama dulu.`
-    : null;
+/**
+ * Pesan error bila kuota bot environment itu tercapai (Testnet/Live
+ * terpisah), atau null bila boleh buat. Default testnet (jalur lama).
+ */
+export function botQuotaError(
+  db: DatabaseSync,
+  accountId: number,
+  environment: BotEnvironment = "testnet",
+): string | null {
+  ensureAccountColumns(db);
+  return environmentQuotaError(accountEntitlement(db, accountId), environment);
 }
 
 // ------------------------------------------------------------ hapus akun
@@ -1305,6 +1329,7 @@ export function deleteAccountData(db: DatabaseSync, accountId: number): void {
       "push_subscriptions",
       "audit_log",
       "ops_events",
+      "payments",
     ]) {
       if (!hasTable(table)) continue;
       const column = table === "sessions" ? "user_id" : "user_id";

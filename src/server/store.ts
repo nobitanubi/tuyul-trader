@@ -48,6 +48,9 @@ export const SNAPSHOT_TABLES = [
   "notifications",
   "push_subscriptions",
   "push_outbox",
+  "payment_settings",
+  "payment_plans",
+  "payments",
 ] as const;
 
 export type Snapshot = Record<string, Record<string, unknown>[]>;
@@ -114,7 +117,17 @@ export function hydrateDb(db: DatabaseSync, snapshot: Snapshot): void {
       // Prepared statement di-cache per bentuk kolom: menyiapkan ulang
       // per baris membuat hidrasi snapshot besar ratusan ms.
       const statements = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
-      for (const row of rows) {
+      for (const rawRow of rows) {
+        // Snapshot lama/parsial: kolom paket baru yang null/kosong
+        // dinormalkan ke default aman (bot testnet, reset trial 0)
+        // agar hidrasi tidak gagal NOT NULL/CHECK.
+        const row = { ...rawRow };
+        if (table === "bots" && row.environment !== "testnet" && row.environment !== "live") {
+          row.environment = "testnet";
+        }
+        if (table === "users" && (row.trial_live_reset_count === null || row.trial_live_reset_count === undefined)) {
+          row.trial_live_reset_count = 0;
+        }
         const names = Object.keys(row).filter(
           (name) => cols.has(name) && SAFE_IDENT.test(name),
         );

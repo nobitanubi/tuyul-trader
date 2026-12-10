@@ -29,6 +29,7 @@ let baseUrl = '';
 let server: ChildProcess | null = null;
 let serverOutput = '';
 let tempDir = '';
+let dbPath = '';
 let createdBotId: string | number | null = null;
 let seedBotId: string | number | null = null;
 let originalSettings: Record<string, any> | null = null;
@@ -89,7 +90,7 @@ before(async () => {
   const port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
   tempDir = await mkdtemp(join(tmpdir(), 'tuyul-trader-api-test-'));
-  const dbPath = join(tempDir, 'tuyul-test.db');
+  dbPath = join(tempDir, 'tuyul-test.db');
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -293,6 +294,28 @@ describe('API Tuyul Trader', () => {
     assert.ok(loss.body.items.every((tx: any) => tx.amountIdr < 0), 'filter loss hanya amountIdr < 0');
   });
 
+  it('transaksi baru langsung terbaca GET berikutnya + ringkasan ikut naik', async () => {
+    const beforeTx = await api('/api/transactions?filter=all');
+    assert.equal(beforeTx.status, 200);
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(dbPath);
+    try {
+      const user = db.prepare("SELECT id FROM users ORDER BY id LIMIT 1").get() as { id: number };
+      db.prepare(
+        `INSERT INTO transactions (user_id, bot_id, pair, side, amount_idr, price_idr, created_at)
+         VALUES (?, NULL, 'BTC/USDT', 'SELL', 12345, 1500000000, ?)`,
+      ).run(user.id, new Date().toISOString());
+    } finally {
+      db.close();
+    }
+    const afterTx = await api('/api/transactions?filter=all');
+    assert.equal(afterTx.status, 200);
+    assert.equal(afterTx.body.summary.count, beforeTx.body.summary.count + 1);
+    assert.equal(afterTx.body.items[0].pair, 'BTC/USDT');
+    assert.equal(afterTx.body.items[0].amountIdr, 12345);
+    assert.equal(afterTx.headers.get('cache-control'), 'no-store');
+  });
+
   it('GET /api/bots -> daftar + ringkasan', async () => {
     const { status, body } = await api('/api/bots');
     assert.equal(status, 200);
@@ -387,10 +410,19 @@ describe('API Tuyul Trader', () => {
     createdBotId = null;
   });
 
-  it('GET /api/analytics period 7d|1m|3m -> bentuk kontrak lengkap', async () => {
-    for (const period of ['7d', '1m', '3m']) {
+  it('GET /api/analytics Gratis: 7d dasar, 1m/3m Premium 403', async () => {
+    for (const period of ['1m', '3m']) {
+      const locked = await api(`/api/analytics?period=${period}`);
+      assert.equal(locked.status, 403, `period ${period} Gratis harus terkunci`);
+      assert.equal(locked.body.featureLock.feature, 'analyticsAdvanced');
+    }
+    for (const period of ['7d']) {
       const { status, body } = await api(`/api/analytics?period=${period}`);
       assert.equal(status, 200, `period ${period}: ${JSON.stringify(body)}`);
+      assert.equal(body.advanced, null);
+      assert.equal(body.benchmark, null);
+      assert.equal(body.equitySeries, null);
+      assert.equal(body.featureLock.allowed, false);
       assert.equal(body.period, period);
       for (const field of ['totalProfitIdr', 'totalProfitPct', 'winRate', 'totalTrades', 'maxDrawdownPct']) {
         assertNumber(body[field], `analytics.${field}`);

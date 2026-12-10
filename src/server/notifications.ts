@@ -20,6 +20,7 @@ import {
   sign as cryptoSign,
 } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { accountEntitlement, isPremium } from "./entitlement.js";
 
 export const NOTIFICATION_KINDS = [
   "take_profit",
@@ -215,7 +216,12 @@ export function createNotification(
       `DELETE FROM notifications WHERE user_id = ? AND id NOT IN
          (SELECT id FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT ?)`,
     ).run(input.userId, input.userId, MAX_NOTIFICATIONS_PER_USER);
-    if (vapidConfig()) {
+    // Web Push = fitur Premium; notifikasi keamanan (kind security)
+    // selalu bebas. In-app tidak pernah digate.
+    const pushAllowed =
+      input.kind === "security" ||
+      isPremium(accountEntitlement(db, input.userId));
+    if (vapidConfig() && pushAllowed) {
       const subs = db
         .prepare("SELECT id FROM push_subscriptions WHERE user_id = ?")
         .all(input.userId) as { id: number }[];
@@ -316,6 +322,7 @@ export function pushStatus(db: DatabaseSync, userId: number): {
   publicKey: string | null;
   subscriptions: number;
   message: string;
+  feature: { allowed: boolean; reason: string | null };
 } {
   ensureNotificationTables(db);
   const cfg = vapidConfig();
@@ -331,6 +338,9 @@ export function pushStatus(db: DatabaseSync, userId: number): {
     message: cfg
       ? "Web Push terkonfigurasi di server."
       : "Web Push belum dikonfigurasi di server (VAPID env kosong). Notifikasi in-app tetap berjalan.",
+    // Status/unsubscribe bebas dibaca; subscribe + kirim push Premium
+    // (kecuali kind security).
+    feature: accountEntitlement(db, userId).features.webPush,
   };
 }
 
@@ -546,7 +556,7 @@ export async function processPushOutbox(
   const fetchFn = options.fetchFn ?? fetch;
   const rows = db
     .prepare(
-      `SELECT o.id AS outbox_id, o.attempts, n.title, n.body, n.kind,
+      `SELECT o.id AS outbox_id, o.attempts, n.title, n.body, n.kind, n.user_id,
               s.id AS subscription_id, s.endpoint, s.p256dh, s.auth
        FROM push_outbox o
        JOIN notifications n ON n.id = o.notification_id
@@ -560,12 +570,32 @@ export async function processPushOutbox(
     title: string;
     body: string;
     kind: string;
+    user_id: number;
     subscription_id: number;
     endpoint: string;
     p256dh: string;
     auth: string;
   }[];
-  await Promise.all(rows.map(async (row) => {
+  // Gate saat kirim juga (akun bisa downgrade setelah antre): push
+  // non-security hanya Premium; sisanya ditandai skipped (terminal,
+  // tidak dikirim basi bila nanti upgrade lagi). Security bebas.
+  const premiumByUser = new Map<number, boolean>();
+  const deliverable = rows.filter((row) => {
+    if (row.kind === "security") return true;
+    if (!premiumByUser.has(row.user_id)) {
+      premiumByUser.set(
+        row.user_id,
+        isPremium(accountEntitlement(db, row.user_id)),
+      );
+    }
+    if (premiumByUser.get(row.user_id)) return true;
+    db.prepare(
+      "UPDATE push_outbox SET status = 'skipped', last_error = ? WHERE id = ?",
+    ).run("Web Push hanya untuk Premium (selain notifikasi keamanan).", row.outbox_id);
+    result.skipped += 1;
+    return false;
+  });
+  await Promise.all(deliverable.map(async (row) => {
     try {
       const payload = JSON.stringify({
         title: row.title,

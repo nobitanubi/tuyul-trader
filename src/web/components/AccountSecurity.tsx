@@ -2,7 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import type { NotificationKind, NotificationsData } from "../types";
 import { PasswordField } from "./controls";
+import { QrCode } from "./QrCode";
 import { Toggle } from "./ui";
+import { featureReason, useProfileEntitlement } from "./entitlement";
+import { LockIcon } from "./icons";
 
 interface SecurityData {
   totp: { enabled: boolean; enabledAt: string | null };
@@ -35,18 +38,20 @@ const fmtDate = (iso: string | null) =>
 export function AccountSecurity({
   username,
   onDeleted,
+  onNotice,
 }: {
   username: string;
   onDeleted: () => void;
+  onNotice: (message: string) => void;
 }) {
   const [data, setData] = useState<SecurityData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [password, setPassword] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
   const [totpCode, setTotpCode] = useState("");
+  const [showManualKey, setShowManualKey] = useState(false);
   const [confirmUsername, setConfirmUsername] = useState("");
 
   const load = useCallback(async () => {
@@ -64,9 +69,8 @@ export function AccountSecurity({
   async function run(action: () => Promise<string>) {
     setBusy(true);
     setError(null);
-    setNotice(null);
     try {
-      setNotice(await action());
+      onNotice(await action());
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Aksi gagal. Coba lagi.");
@@ -79,7 +83,6 @@ export function AccountSecurity({
 
   return (
     <div className="account-security">
-      {notice && <p className="notice ok" role="status">{notice}</p>}
       {error && <p className="notice err" role="alert">{error}</p>}
 
       <h3>Kode pemulihan</h3>
@@ -109,13 +112,30 @@ export function AccountSecurity({
           : "Belum aktif. Aktifkan agar login butuh kode dari aplikasi authenticator selain kata sandi."}
       </p>
       {totpSetup && (
-        <div className="recovery-codes">
+        <div className="recovery-codes totp-setup">
           <p className="small">
-            Tambahkan ke aplikasi authenticator (Google Authenticator/Authy) dengan
-            kunci manual ini, lalu masukkan kode 6 digitnya:
+            Scan QR code ini dengan aplikasi authenticator (Google
+            Authenticator/Authy), lalu masukkan kode 6 digit yang muncul:
           </p>
-          <p><code className="totp-secret">{totpSetup.secret}</code></p>
-          <p className="muted small break-all">{totpSetup.otpauthUri}</p>
+          <div className="totp-qr-wrap">
+            <QrCode
+              value={totpSetup.otpauthUri}
+              label="QR code aktivasi 2FA Tuyul Trader"
+            />
+          </div>
+          <button
+            type="button"
+            className="totp-manual-toggle"
+            aria-expanded={showManualKey}
+            onClick={() => setShowManualKey((shown) => !shown)}
+          >
+            {showManualKey ? "Sembunyikan kunci manual" : "Tidak bisa scan? Pakai kunci manual"}
+          </button>
+          {showManualKey && (
+            <p className="totp-manual-key">
+              <code className="totp-secret">{totpSetup.secret}</code>
+            </p>
+          )}
         </div>
       )}
 
@@ -164,8 +184,9 @@ export function AccountSecurity({
                 "/api/auth/totp/setup", { password },
               );
               setTotpSetup(res);
+              setShowManualKey(false);
               setPassword("");
-              return "Secret 2FA dibuat. Masukkan kode dari aplikasi authenticator.";
+              return "QR 2FA dibuat. Scan dengan aplikasi authenticator, lalu masukkan kodenya.";
             })}
           >
             Aktifkan 2FA
@@ -177,6 +198,7 @@ export function AccountSecurity({
             onClick={() => void run(async () => {
               await api.post("/api/auth/totp/confirm", { code: totpCode });
               setTotpSetup(null);
+              setShowManualKey(false);
               setTotpCode("");
               return "2FA aktif.";
             })}
@@ -277,33 +299,36 @@ export function AccountSecurity({
         </button>
       </div>
 
-      <h3>Hapus akun</h3>
-      <p className="muted small">
-        Menghapus akun <strong>{username}</strong> beserta bot, transaksi, pengaturan,
-        key testnet, dan notifikasinya secara permanen. Ditolak bila masih ada posisi
-        terbuka. Isi kata sandi di atas dan ketik username untuk konfirmasi.
-      </p>
-      <label className="field">
-        <span>Ketik username untuk konfirmasi</span>
-        <input
-          type="text"
-          autoCapitalize="none"
-          autoCorrect="off"
-          placeholder={username}
-          value={confirmUsername}
-          onChange={(e) => setConfirmUsername(e.target.value)}
-        />
-      </label>
-      <button
-        type="button" className="btn btn-danger" disabled={busy || !password || !confirmUsername}
-        onClick={() => void run(async () => {
-          await api.post("/api/account/delete", { password, confirmUsername });
-          onDeleted();
-          return "Akun dihapus.";
-        })}
-      >
-        Hapus akun permanen
-      </button>
+      <div className="delete-account">
+        <h3>Hapus akun</h3>
+        <p className="muted small">
+          Menghapus akun <strong>{username}</strong> beserta bot, transaksi, pengaturan,
+          key testnet, dan notifikasinya secara permanen. Ditolak bila masih ada posisi
+          terbuka. Isi kata sandi di atas dan ketik username untuk konfirmasi.
+        </p>
+        <label className="field">
+          <span>Ketik username untuk konfirmasi</span>
+          <input
+            type="text"
+            autoCapitalize="none"
+            autoCorrect="off"
+            placeholder={username}
+            value={confirmUsername}
+            onChange={(e) => setConfirmUsername(e.target.value)}
+          />
+        </label>
+        <button
+          type="button" className="btn btn-danger" aria-busy={busy}
+          disabled={busy || !password || !confirmUsername}
+          onClick={() => void run(async () => {
+            await api.post("/api/account/delete", { password, confirmUsername });
+            onDeleted();
+            return "Akun dihapus.";
+          })}
+        >
+          Hapus akun permanen
+        </button>
+      </div>
     </div>
   );
 }
@@ -329,6 +354,18 @@ export function NotificationSettings() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const pushFeatureFromData = data?.push.feature ?? data?.push.webPush
+    ?? data?.push.entitlement?.features.webPush
+    ?? data?.entitlement?.features.webPush;
+  // Fallback entitlement profil hanya bila payload notifikasi
+  // tidak membawa info fitur Web Push.
+  const { entitlement: profileEntitlement, loading: entitlementLoading } =
+    useProfileEntitlement(Boolean(data) && !pushFeatureFromData);
+  const pushAccess = pushFeatureFromData ?? profileEntitlement?.features.webPush;
+  const pushAllowed = Boolean(pushAccess?.allowed);
+  const pushLockReason = entitlementLoading && !pushFeatureFromData
+    ? "Memeriksa paket akun…"
+    : featureReason(pushAccess, "Aktivasi Web Push khusus Premium. Notifikasi in-app dan preferensi di atas tetap bebas.");
 
   const load = useCallback(async () => {
     try {
@@ -364,6 +401,9 @@ export function NotificationSettings() {
     setError(null);
     setNotice(null);
     try {
+      if (!pushAllowed) {
+        throw new Error(pushLockReason);
+      }
       if (!data?.push.configured || !data.push.publicKey) {
         throw new Error(data?.push.message ?? "Web Push belum dikonfigurasi di server.");
       }
@@ -433,15 +473,22 @@ export function NotificationSettings() {
       <p className="muted small">
         {data.push.configured
           ? `Server siap mengirim push. Perangkat terdaftar: ${data.push.subscriptions}.`
-          : data.push.message}
+          : `Server belum mengkonfigurasi Web Push. ${data.push.message}`}
       </p>
+      {!pushAllowed && (
+        <p id="web-push-lock-reason" className="locked-reason small">
+          <LockIcon className="inline-icon" /> {pushLockReason}
+        </p>
+      )}
       <div className="btn-row">
         <button
           type="button" className="btn btn-ghost"
-          disabled={busy || !data.push.configured}
+          disabled={busy || !pushAllowed || !data.push.configured}
+          aria-disabled={(!pushAllowed || !data.push.configured) || undefined}
+          aria-describedby={!pushAllowed ? "web-push-lock-reason" : undefined}
           onClick={() => void enablePush()}
         >
-          Aktifkan push di perangkat ini
+          {!pushAllowed && <LockIcon className="inline-icon" />} Aktifkan push di perangkat ini{!pushAllowed ? " · Premium" : ""}
         </button>
         <button
           type="button" className="btn btn-ghost" disabled={busy}
@@ -450,6 +497,7 @@ export function NotificationSettings() {
           Matikan push perangkat ini
         </button>
       </div>
+      <p className="muted small">Mematikan push di perangkat ini tetap bisa kapan saja, termasuk untuk paket Gratis.</p>
     </div>
   );
 }

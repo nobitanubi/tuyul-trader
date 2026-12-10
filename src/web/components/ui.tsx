@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Bot } from "../types";
 import { balanceToneClass, balanceVsCapitalToneClass, pct, rp, rpSigned, riskLabel, strategyLabel } from "../format";
-import { CheckIcon, ChevronRightIcon, CloseIcon, PauseIcon, PlayIcon, RobotIcon, ShieldIcon, SlidersIcon, StopIcon, SwapIcon, TargetIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
+import { CheckIcon, ChevronRightIcon, CloseIcon, LockIcon, PauseIcon, PlayIcon, RobotIcon, ShieldIcon, SlidersIcon, StopIcon, SwapIcon, TargetIcon, TrendDownIcon, TrendUpIcon, WarningIcon } from "./icons";
 import { useTradeMode } from "./trade-mode";
 import { CustomCheckbox } from "./controls";
 import { NotificationBell } from "./NotificationBell";
@@ -253,9 +253,9 @@ export function LineChart({
   const range = max - min || 1;
   const x = (i: number) =>
     series.length === 1 ? w / 2 : pad + (i * (w - pad * 2)) / (series.length - 1);
-  const y = (v: number) => h - 26 - ((v - min) / range) * (h - 48);
+  const y = (v: number) => h - 14 - ((v - min) / range) * (h - 34);
   const points = series.map((s, i) => `${x(i)},${y(s.valueIdr)}`).join(" ");
-  const area = `${pad},${h - 22} ${points} ${w - pad},${h - 22}`;
+  const area = `${pad},${h - 8} ${points} ${w - pad},${h - 8}`;
   const last = series[series.length - 1];
   const positive = last.valueIdr >= 0;
   // Label sumbu X dibuat jarang (maksimal 5) agar periode 1–3 bulan
@@ -264,6 +264,7 @@ export function LineChart({
   const showLabel = (i: number) => i === 0 || i === series.length - 1 || i % labelStep === 0;
   return (
     <figure className="chart" aria-label={`Grafik performa, titik terakhir ${rp(last.valueIdr)}`}>
+      <div className="chart-plot">
       <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img">
         <defs>
           <linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1">
@@ -279,26 +280,27 @@ export function LineChart({
           <line key={f} x1={pad} x2={w - pad} y1={h * f} y2={h * f} className="chart-grid" />
         ))}
         {series.map((s, i) => (
-          <line key={`v-${i}`} x1={x(i)} x2={x(i)} y1={8} y2={h - 22} className="chart-grid" />
+          <line key={`v-${i}`} x1={x(i)} x2={x(i)} y1={8} y2={h - 8} className="chart-grid" />
         ))}
         <polygon points={area} fill="url(#chartFill)" />
         <polyline points={points} fill="none" stroke="url(#chartLine)" strokeWidth="1.4" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />
-        {series.map((s, i) => (
-          <g key={`${s.label}-${i}`}>
-            <circle cx={x(i)} cy={y(s.valueIdr)} r={i === series.length - 1 ? 3.2 : 2} className={positive ? "chart-dot" : "chart-dot neg"} />
-            {showLabel(i) && (
-              <text
-                x={x(i)}
-                y={h - 6}
-                textAnchor={i === 0 ? "start" : i === series.length - 1 ? "end" : "middle"}
-                className="chart-label"
-              >
-                {s.label}
-              </text>
-            )}
-          </g>
-        ))}
       </svg>
+      {/* Titik = overlay HTML 1:1 (bukan circle SVG) agar tidak
+          gepeng oleh skala SVG non-uniform;
+          posisi persen mengikuti koordinat data persis. */}
+      <div className="chart-marker-layer" aria-hidden="true">
+        {series.map((s, i) => (
+          <span
+            key={`${s.label}-${i}`}
+            className={`chart-html-dot${positive ? "" : " neg"}${i === series.length - 1 ? " is-endpoint" : ""}`}
+            style={{ left: `${(x(i) / w) * 100}%`, top: `${(y(s.valueIdr) / h) * 100}%` }}
+          />
+        ))}
+      </div>
+      </div>
+      <div className="chart-axis-labels" aria-hidden="true">
+        {series.map((s, i) => showLabel(i) ? <span key={`${s.label}-${i}`}>{s.label}</span> : null)}
+      </div>
     </figure>
   );
 }
@@ -347,10 +349,10 @@ export function Performance24Chart({
     return <p className="muted center">Belum ada data grafik.</p>;
   const w = 340;
   const h = height;
-  const padL = 16;
+  const padL = 24;
   const padR = 10;
-  const top = 16;
-  const bottom = h - 20;
+  const top = 12;
+  const bottom = h - 12;
   // Garis yang digambar = per bot; tanpa bot, garis total (nol).
   const lines = summary.bots.length
     ? summary.bots.map((b, i) => ({
@@ -385,6 +387,10 @@ export function Performance24Chart({
   const totalTone =
     summary.totalIdr > 0 ? "pos" : summary.totalIdr < 0 ? "neg" : "balance-zero";
   const hourOf = (label: string) => Number.parseInt(label, 10);
+  // Label sumbu X sebagai teks HTML (bukan teks SVG yang menyusut
+  // mengikuti viewBox): ukuran tetap terbaca di 320px maupun desktop.
+  // Maksimal 5 label (awal, tiap 6 jam, terakhir) agar tidak rapat.
+  const axisIdx = [...new Set([0, ...series.map((pt, i) => hourOf(pt.label) % 6 === 0 ? i : -1).filter((i) => i >= 0), lastIdx])].sort((a, b) => a - b);
   return (
     <div className="perf24">
       <div className="perf24-head">
@@ -404,6 +410,7 @@ export function Performance24Chart({
         className="chart"
         aria-label={`Grafik performa 24 jam per bot, total ${rpSigned(summary.totalIdr)}. ${lines.map((l) => `${l.pair} ${rpSigned(l.totalIdr)}`).join(", ")}`}
       >
+        <div className="chart-plot">
         <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img">
           {[0.25, 0.75].map((f) => (
             <line key={f} x1={padL} x2={w - padR} y1={top + (bottom - top) * f} y2={top + (bottom - top) * f} className="chart-grid" />
@@ -415,7 +422,6 @@ export function Performance24Chart({
           )}
           {/* Penanda jam sekarang (bucket terakhir). */}
           <line x1={x(lastIdx)} x2={x(lastIdx)} y1={top} y2={bottom} className="chart-now-line" />
-          <text x={x(lastIdx)} y={top - 5} textAnchor="end" className="chart-now-label">Sekarang</text>
           {lines.map((line) => (
             <g key={line.key}>
               <polyline
@@ -427,24 +433,46 @@ export function Performance24Chart({
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
-              {line.values.map((v, i) =>
-                v !== 0 || i === lastIdx ? (
-                  <circle key={`d-${i}`} cx={x(i)} cy={y(v)} r={i === lastIdx ? 2.6 : 1.7} fill={line.color} />
-                ) : null,
-              )}
             </g>
           ))}
-          {/* Garis nol tegas berlabel 0: plus di atas, minus di bawah. */}
+          {/* Garis nol tegas: plus di atas, minus di bawah. Label 0
+              berupa overlay HTML di bawah agar tidak ikut teregang
+              non-uniform oleh skala SVG responsif (gepeng). */}
           <line x1={padL} x2={w - padR} y1={zeroY} y2={zeroY} className="chart-zero" />
-          <text x={padL - 3} y={zeroY + 2.5} textAnchor="end" className="chart-zero-label">0</text>
-          {series.map((pt, i) =>
-            hourOf(pt.label) % 3 === 0 ? (
-              <text key={`l-${i}`} x={x(i)} y={h - 6} textAnchor="middle" className="chart-label chart-label-hour">
-                {pt.label}
-              </text>
-            ) : null,
-          )}
         </svg>
+        <span
+          className="chart-zero-label"
+          style={{ top: `${(zeroY / h) * 100}%` }}
+          aria-hidden="true"
+        >0</span>
+        {/* Titik per bot = overlay HTML 1:1 anti-gepeng, posisi
+            persen dari koordinat data yang sama dengan garisnya. */}
+        <div className="chart-marker-layer" aria-hidden="true">
+          {lines.flatMap((line) =>
+            line.values.map((v, i) =>
+              v !== 0 || i === lastIdx ? (
+                <span
+                  key={`${line.key}-d-${i}`}
+                  className={`chart-html-dot${i === lastIdx ? " is-endpoint" : ""}`}
+                  style={{
+                    left: `${(x(i) / w) * 100}%`,
+                    top: `${(y(v) / h) * 100}%`,
+                    background: line.color,
+                  }}
+                />
+              ) : null,
+            ),
+          )}
+        </div>
+        </div>
+        <div className="chart-axis-labels perf24-axis" aria-hidden="true">
+          {axisIdx.map((i) => (
+            <span key={`axis-${i}`} className={i === lastIdx ? "chart-axis-now" : undefined}>
+              {series[i].label}
+              {i === lastIdx && <small>Sekarang</small>}
+            </span>
+          ))}
+        </div>
       </figure>
       <ul className="perf24-legend" aria-label="Legenda bot">
         {lines.map((line) => (
@@ -525,13 +553,14 @@ export function AppHeader() {
           <button type="button" className={`mode-btn ${tradeMode === "testnet" ? "mode-btn-on-testnet" : ""}`} aria-pressed={tradeMode === "testnet"} onClick={() => applyTradeMode("testnet")}>
             <span className="online-dot" aria-hidden />Testnet
           </button>
-          <button type="button" className={`mode-btn ${tradeMode === "live" ? "mode-btn-on-live" : ""}`} aria-pressed={tradeMode === "live"} onClick={() => { if (tradeMode !== "live") { setLiveAgree(false); setLiveConfirmText(""); setLiveModalOpen(true); } }}>
-            Live
+          <button type="button" className={`mode-btn ${tradeMode === "live" ? "mode-btn-on-live" : ""}`} aria-pressed={tradeMode === "live"} aria-label="Live, eksekusi terkunci" onClick={() => { if (tradeMode !== "live") { setLiveAgree(false); setLiveConfirmText(""); setLiveModalOpen(true); } }}>
+            <LockIcon className="mode-lock-icon" /> Live
+            <span className="mode-locked-badge">Terkunci</span>
           </button>
         </div>
       </div>
       <p className={`mode-strip header-mode-strip ${isLive ? "mode-strip-live" : "mode-strip-testnet"}`} role="status">
-        {isLive && <WarningIcon className="inline-icon" />} {label.strip}
+        {isLive && <><WarningIcon className="inline-icon" /> <LockIcon className="inline-icon" /></>} {label.strip}
         {isLive ? " Order uang asli belum berjalan." : ""}
       </p>
       {/* Portal ke body: header sticky memakai backdrop-filter yang
@@ -644,8 +673,14 @@ export function BotCard({
       <div className="bot-head">
         <div className="bot-title">
           <span className="bot-pair">{bot.pair}</span>
+          {bot.environment && (
+            <span className={`badge ${bot.environment === "live" ? "badge-live-env" : "badge-muted"}`}>
+              {bot.environment === "live" && <LockIcon className="inline-icon" />}
+              {bot.environment === "live" ? "Live" : "Testnet"}
+            </span>
+          )}
           {!simple && <span className="badge badge-strategy">{strategy}</span>}
-          {stopped && <span className="badge badge-red badge-stopped">Stop Darurat · Ditutup</span>}
+          {stopped && <span className="badge badge-amber badge-stopped">Stop Darurat · Ditutup</span>}
           {closeOnTarget && !stopped && <span className="badge badge-amber badge-stopped">Tutup saat target</span>}
           {bot.positionDirection && (
             <span className={`badge ${bot.positionDirection === "long" ? "badge-green" : "badge-red"}`}>

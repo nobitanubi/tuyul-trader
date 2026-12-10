@@ -27,12 +27,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(path, {
       ...init,
+      // Timeout wajib: request polling yang menggantung tanpa batas
+      // membuat inFlight polling tidak pernah lepas, sehingga daftar
+      // (mis. Riwayat Transaksi) berhenti terupdate sampai refresh.
+      signal: init?.signal ?? AbortSignal.timeout(15_000),
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     });
-  } catch {
+  } catch (e) {
     throw new Error(
-      "Tidak bisa terhubung ke server Tuyul Trader. Periksa koneksi internet, lalu coba lagi.",
+      e instanceof DOMException && e.name === "TimeoutError"
+        ? "Server terlalu lama menjawab. Data akan dicoba dimuat ulang otomatis."
+        : "Tidak bisa terhubung ke server Tuyul Trader. Periksa koneksi internet, lalu coba lagi.",
     );
   }
   const data = (await res.json().catch(() => null)) as

@@ -2,19 +2,23 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
 import { balanceToneClass, rp } from "../format";
-import { ErrorBox, Loading, Toast, Toggle, useLivePolling, useToast, useLoad } from "../components/ui";
+import { ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { useTradeMode } from "../components/trade-mode";
 import { ConfirmDialog, PasswordField } from "../components/controls";
 import { AccountSecurity, NotificationSettings } from "../components/AccountSecurity";
 import { LegalText } from "../components/Legal";
-import { BellIcon, ChevronLeftIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
+import { BellIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, LockIcon, LogoutIcon, ProfileIcon, RobotIcon, ShieldIcon, StatusDotIcon, TrashIcon } from "../components/icons";
+import { QuotaSplit, RequirementIcon, quotaText, trialStatusLabel } from "../components/entitlement";
+import PaymentCheckout from "../components/PaymentCheckout";
+import TutorialPage from "../components/Tutorial";
+
+const fmtEntitlementDate = (iso: string | null | undefined) =>
+  iso ? new Date(iso).toLocaleString("id-ID", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : null;
 
 export default function Profile({
-  onKillSwitchChange,
   authRequired,
   onLogout,
 }: {
-  onKillSwitchChange: (enabled: boolean) => void;
   authRequired: boolean;
   onLogout: () => void;
 }) {
@@ -24,8 +28,7 @@ export default function Profile({
   // Ekuitas profil mengikuti pergerakan realtime.
   useLivePolling(reload, 5_000);
   const health = useLoad<Health>(() => api.get("/api/health"));
-  const { isLive, label } = useTradeMode();
-  const [killSwitch, setKillSwitch] = useState<boolean | null>(null);
+  const { accountName, isLive, label } = useTradeMode();
   const [notice, setNotice] = useToast();
   const [actionError, setActionError] = useToast();
   const [busy, setBusy] = useState(false);
@@ -40,11 +43,12 @@ export default function Profile({
   const [openPanels, setOpenPanels] = useState<ReadonlySet<string>>(() => new Set());
   const [showTier, setShowTier] = useState(false);
   const [showProfileSettings, setShowProfileSettings] = useState(false);
+  const [showTutorial, setShowTutorial] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [identityName, setIdentityName] = useState<string | null>(null);
   const [identityBusy, setIdentityBusy] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
-  const [confirmAction, setConfirmAction] = useState<"kill" | "deleteKey" | "logout" | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"deleteKey" | "logout" | null>(null);
   const togglePanel = (key: string) =>
     setOpenPanels((prev) => {
       const next = new Set(prev);
@@ -52,10 +56,6 @@ export default function Profile({
       else next.add(key);
       return next;
     });
-
-  useEffect(() => {
-    if (health.data) setKillSwitch(health.data.killSwitch);
-  }, [health.data]);
 
 
   useEffect(() => {
@@ -77,36 +77,6 @@ export default function Profile({
       setNotice("Pengaturan disimpan.");
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Gagal menyimpan pengaturan.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function toggleKillSwitch(next: boolean) {
-    if (next) {
-      setConfirmAction("kill");
-      return;
-    }
-    void performKillSwitch(false);
-  }
-
-  async function performKillSwitch(next: boolean) {
-    setBusy(true);
-    setActionError(null);
-    setNotice(null);
-    try {
-      const res = await api.post<{ killSwitch: boolean }>("/api/kill-switch", {
-        enabled: next,
-      });
-      setKillSwitch(res.killSwitch);
-      onKillSwitchChange(res.killSwitch);
-      setNotice(
-        res.killSwitch
-          ? "Stop darurat AKTIF — bot berhenti trading."
-          : "Stop darurat dimatikan — bot bisa trading lagi.",
-      );
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Gagal mengubah stop darurat.");
     } finally {
       setBusy(false);
     }
@@ -265,6 +235,141 @@ export default function Profile({
   if (!data) return null;
 
   const mode = health.data?.mode ?? data.mode;
+  const entitlement = data.entitlement ?? null;
+  const tierKey = entitlement?.tier.key ?? data.tierInfo?.key ?? (data.tier === "Premium" ? "premium" : "gratis");
+  const tierLabel = entitlement?.tier.label ?? data.tier;
+  const testnetQuota = entitlement?.quotas.testnet;
+  const tierUsagePct = testnetQuota && testnetQuota.max > 0
+    ? Math.min(100, Math.round((testnetQuota.used / testnetQuota.max) * 100))
+    : data.tierInfo && data.tierInfo.maxBots > 0
+      ? Math.min(100, Math.round((data.tierInfo.usedBots / data.tierInfo.maxBots) * 100))
+      : 0;
+  const trial = entitlement?.trial;
+  const trialReasonId = "trial-activation-reason";
+  const trialLockReason = trial?.lockReason?.trim()
+    || (entitlement?.live.globalLocked
+      ? entitlement.live.reason?.trim() || "Live global masih terkunci, jadi Trial Live belum bisa diaktifkan."
+      : "Aktivasi Trial Live belum dibuka.");
+  const liveLockedReason = entitlement?.live.reason?.trim()
+    || "Eksekusi Live global masih terkunci untuk semua paket, termasuk Premium.";
+  const tierModal = showTier ? (
+    <div className="asset-modal-backdrop" role="presentation" onClick={() => setShowTier(false)}>
+      <div className="asset-modal tier-modal subscription-modal" role="dialog" aria-modal="true" aria-label="Detail paket" onClick={(e) => e.stopPropagation()}>
+        <div className="section-head">
+          <div>
+            <h2 className="card-title">Paket langganan</h2>
+            <p className="muted small subscription-modal-sub">Kuota Testnet dan Live terpisah. Premium dibayar manual via QRIS/transfer bank, diverifikasi pemilik platform.</p>
+          </div>
+          <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setShowTier(false)}><span aria-hidden>×</span></button>
+        </div>
+        {entitlement && <QuotaSplit entitlement={entitlement} />}
+        <div className="subscription-options">
+          <section className={`subscription-option${tierKey === "gratis" ? " is-active" : ""}`} aria-label="Paket Gratis">
+            <div className="subscription-option-head">
+              <span className="subscription-option-icon" aria-hidden><RobotIcon /></span>
+              <div>
+                <h3>Gratis</h3>
+                <p>Untuk mulai menjalankan bot Testnet.</p>
+              </div>
+              {tierKey === "gratis" && <span className="subscription-active-badge"><CheckIcon /> Aktif</span>}
+            </div>
+            <ul className="subscription-features">
+              <li><CheckIcon /> Maksimal 5 bot Testnet{testnetQuota && tierKey === "gratis" ? ` (${quotaText(testnetQuota)})` : ""}</li>
+              <li><CheckIcon /> Fitur dasar: backtest sampai 500 candle</li>
+              <li><CheckIcon /> Analitik dasar 7 hari</li>
+              <li><CheckIcon /> Ekspor transaksi CSV</li>
+              <li><CheckIcon /> Notifikasi in-app</li>
+            </ul>
+          </section>
+          <section className="subscription-option subscription-option-trial" aria-label="Trial Live">
+            <div className="subscription-option-head">
+              <span className="subscription-option-icon" aria-hidden><LockIcon /></span>
+              <div>
+                <h3>Trial Live</h3>
+                <p>1 bot Live selama 3 hari, sekali per akun.</p>
+              </div>
+              {trial && <span className="subscription-active-badge">{trialStatusLabel(trial)}</span>}
+            </div>
+            <ul className="subscription-features">
+              <li><CheckIcon /> Kuota 1 bot Live selama masa trial</li>
+              <li><CheckIcon /> Setelah habis, bot berhenti membuka transaksi baru; posisi lama tidak dipaksa tutup dan tetap dikawal TP/SL atau ditutup manual</li>
+            </ul>
+            {trial ? (
+              <div className="trial-detail">
+                {(trial.startedAt || trial.expiresAt) && (
+                  <p className="muted small">
+                    {trial.startedAt && <>Mulai {fmtEntitlementDate(trial.startedAt)}. </>}
+                    {trial.expiresAt && <>Berakhir {fmtEntitlementDate(trial.expiresAt)}.</>}
+                  </p>
+                )}
+                {(trial.resetAt || trial.resetCount > 0) && (
+                  <p className="muted small">
+                    Reset trial: {trial.resetCount}×{trial.resetAt ? ` · terakhir ${fmtEntitlementDate(trial.resetAt)}` : ""}
+                  </p>
+                )}
+                {trial.requirements.length > 0 && (
+                  <>
+                    <p className="trial-requirements-title">Syarat aktivasi</p>
+                    <ul className="trial-requirements">
+                      {trial.requirements.map((req) => (
+                        <li key={req.key}>
+                          <RequirementIcon status={req.status} />
+                          <span>{req.label}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            ) : (
+              <p className="muted small trial-detail">Status trial belum terbaca dari server.</p>
+            )}
+            <p id={trialReasonId} className="locked-reason small">
+              <LockIcon className="inline-icon" /> {trialLockReason}
+            </p>
+            <button
+              type="button"
+              className="btn btn-ghost btn-block"
+              disabled
+              aria-disabled="true"
+              aria-describedby={trialReasonId}
+            >
+              <LockIcon className="inline-icon" /> Aktifkan Trial Live
+            </button>
+          </section>
+          <section className={`subscription-option subscription-option-premium${tierKey === "premium" ? " is-active" : ""}`} aria-label="Paket Premium">
+            <div className="subscription-option-head">
+              <span className="subscription-option-icon" aria-hidden><CrownIcon /></span>
+              <div>
+                <h3>Premium</h3>
+                <p>Bayar manual QRIS/transfer bank, aktif setelah diverifikasi.</p>
+              </div>
+              {tierKey === "premium" && <span className="subscription-active-badge"><CheckIcon /> Aktif</span>}
+            </div>
+            <ul className="subscription-features">
+              <li><CheckIcon /> Maksimal 20 bot Live + 5 bot Testnet</li>
+              {entitlement && tierKey === "premium" && (
+                <li><CheckIcon /> Testnet {quotaText(entitlement.quotas.testnet)} · Live {quotaText(entitlement.quotas.live)}</li>
+              )}
+              <li><CheckIcon /> Worker 24 jam</li>
+              <li><CheckIcon /> Backtest lanjutan dan walk-forward</li>
+              <li><CheckIcon /> Analitik lanjutan</li>
+              <li><CheckIcon /> Ekspor JSON dan Web Push</li>
+            </ul>
+            <p className="locked-reason small">
+              <LockIcon className="inline-icon" /> Live global tetap terkunci walau Premium. {liveLockedReason}
+            </p>
+          </section>
+        </div>
+        <PaymentCheckout
+          onNotice={setNotice}
+          onError={setActionError}
+          onChanged={() => void reload({ silent: true })}
+        />
+        <button type="button" className="btn btn-primary btn-block" onClick={() => setShowTier(false)}>Mengerti</button>
+      </div>
+    </div>
+  ) : null;
 
   const menuRow = (
     key: string,
@@ -292,14 +397,14 @@ authRequired ? (
   <>
     <h2 className="card-title">Ganti kata sandi</h2>
     <form
-      className="form"
+      className="form password-change-form"
       autoComplete="off"
       onSubmit={(e) => {
         e.preventDefault();
         void changePassword();
       }}
     >
-      <label className="field">
+      <label className="field password-current-field">
         <span>Kata sandi sekarang</span>
         <PasswordField
           ariaLabel="Kata sandi sekarang"
@@ -351,6 +456,19 @@ authRequired ? (
     <input ref={avatarInputRef} className="sr-only" type="file" accept="image/*" aria-label="Pilih foto profil" onChange={(e) => void changeAvatar(e.target.files?.[0])} />
   );
 
+  if (showTutorial) {
+    return (
+      <TutorialPage
+        accountKey={accountName}
+        persistProgress={authRequired && accountName !== "akun"}
+        onBack={() => {
+          setShowTutorial(false);
+          window.requestAnimationFrame(() => document.getElementById("profile-help-row")?.focus());
+        }}
+      />
+    );
+  }
+
   if (showProfileSettings) {
     return (
       <div className="page profile-page profile-settings-page">
@@ -364,42 +482,71 @@ authRequired ? (
             <h1 className="page-title-big profile-settings-title">Pengaturan Profil</h1>
             <p className="muted small">Foto, identitas, dan keamanan akun.</p>
           </div>
-          <div className="profile-settings-photo">
-            <button type="button" className="avatar avatar-button profile-settings-avatar" aria-label="Ganti foto profil" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}>
-              {data.settings.avatarDataUrl ? <img className="avatar-img" src={data.settings.avatarDataUrl} alt="Foto profil" /> : <ProfileIcon />}
-            </button>
-            <button type="button" className="profile-edit-text" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}>{avatarBusy ? "…" : "edit"}</button>
-            {avatarFileInput}
-          </div>
-          <section className="profile-settings-section" aria-labelledby="profile-identity-title">
+          <section className="profile-settings-section profile-identity-section" aria-labelledby="profile-identity-title">
             <h2 id="profile-identity-title" className="card-title">Identitas user</h2>
             <form className="form profile-identity-form" onSubmit={(e) => { e.preventDefault(); void saveIdentity(); }}>
-              <label className="field">
+              <div className="profile-settings-photo">
+                <button type="button" className="avatar avatar-button profile-settings-avatar" aria-label="Ganti foto profil" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}>
+                  {data.settings.avatarDataUrl ? <img className="avatar-img" src={data.settings.avatarDataUrl} alt="Foto profil" /> : <ProfileIcon />}
+                </button>
+                <button type="button" className="profile-edit-text" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}>{avatarBusy ? "…" : "edit"}</button>
+                {avatarFileInput}
+              </div>
+              <label className="field profile-username-field">
                 <span>Username</span>
-                <input value={data.username ?? data.name} readOnly aria-readonly="true" autoComplete="username" />
+                <input value={data.username ?? data.name} disabled aria-disabled="true" autoComplete="username" />
                 <small>Username adalah identitas login dan tidak diubah di sini.</small>
               </label>
-              <label className="field">
+              <label className="field profile-name-field">
                 <span>Nama</span>
                 <input value={identityName ?? data.name} maxLength={60} autoComplete="name" onChange={(e) => setIdentityName(e.target.value)} />
               </label>
-              <div className="profile-identity-info">
-                <div><span>Paket</span><strong>{data.tier}</strong></div>
-                <div><span>Status exchange</span><strong>{data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"} · Mode {label.modeName}{isLive ? " (terkunci)" : ""}</strong></div>
-              </div>
+              <button
+                type="button"
+                className={`profile-package-card${tierKey === "premium" ? " is-premium" : ""}`}
+                aria-haspopup="dialog"
+                aria-label={`Paket langganan ${tierLabel}. Lihat opsi langganan`}
+                onClick={() => setShowTier(true)}
+              >
+                <span className="profile-package-icon" aria-hidden>{tierKey === "premium" ? <CrownIcon /> : <RobotIcon />}</span>
+                <span className="profile-package-main">
+                  <span className="profile-package-label">Paket langganan</span>
+                  <strong className="profile-package-name">{tierLabel}</strong>
+                  <span className="profile-package-detail">
+                    {entitlement
+                      ? `Testnet ${quotaText(entitlement.quotas.testnet)} · Live ${quotaText(entitlement.quotas.live)}`
+                      : data.tierInfo
+                        ? `${data.tierInfo.usedBots}/${data.tierInfo.maxBots} bot terpakai · sisa ${data.tierInfo.remainingBots}`
+                        : "Lihat kapasitas bot paketmu"}
+                  </span>
+                  {entitlement && (
+                    <span className="profile-package-detail">
+                      {trialStatusLabel(entitlement.trial)}
+                      {entitlement.tier.expiresAt ? ` · Premium s.d. ${fmtEntitlementDate(entitlement.tier.expiresAt)}` : ""}
+                      {entitlement.live.globalLocked ? " · Live global terkunci" : ""}
+                    </span>
+                  )}
+                  {(entitlement || data.tierInfo) && (
+                    <span className="profile-package-progress" aria-hidden>
+                      <span style={{ width: `${tierUsagePct}%` }} />
+                    </span>
+                  )}
+                </span>
+                <span className="profile-package-action">Lihat opsi <ChevronRightIcon /></span>
+              </button>
               <button type="submit" className="btn btn-primary btn-block" disabled={identityBusy || !(identityName ?? data.name).trim() || (identityName ?? data.name).trim() === data.name}>
                 {identityBusy ? "Menyimpan…" : "Simpan identitas"}
               </button>
             </form>
           </section>
-          <section className="profile-settings-section" aria-labelledby="profile-security-title">
-            <h2 id="profile-security-title" className="card-title profile-security-title">Keamanan akun</h2>
+          <section className="profile-settings-section" aria-label="Keamanan akun">
             {securityPanel}
             {authRequired && (
-              <AccountSecurity username={data.username ?? data.name} onDeleted={onLogout} />
+              <AccountSecurity username={data.username ?? data.name} onDeleted={onLogout} onNotice={setNotice} />
             )}
           </section>
         </section>
+        {tierModal}
         <div className="toast-stack">
           <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
           <Toast message={actionError} tone="err" onDismiss={() => setActionError(null)} />
@@ -420,7 +567,7 @@ authRequired ? (
         <div className="profile-info">
           <div className="profile-name-row">
             <strong className="profile-name">{data.name || data.username}</strong>
-            <button type="button" className="tier-pill tier-pill-button" aria-haspopup="dialog" onClick={() => setShowTier(true)}><CrownIcon className="inline-icon" /> {data.tier}</button>
+            <button type="button" className="tier-pill tier-pill-button" aria-haspopup="dialog" onClick={() => setShowTier(true)}><CrownIcon className="inline-icon" /> {tierLabel}</button>
           </div>
           <p className="profile-balance-label">{label.equity}</p>
           <p className={`profile-balance ${balanceToneClass(data.balanceIdr)}`}>{rp(data.balanceIdr)}</p>
@@ -428,26 +575,12 @@ authRequired ? (
             <StatusDotIcon className="inline-icon status-dot-icon" /> {data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"}
             {" · "}Mode {label.modeName}{isLive ? " (terkunci)" : ""}
           </p>
+          {entitlement && <QuotaSplit entitlement={entitlement} compact />}
         </div>
       </section>
 
 
-      {showTier && (
-        <div className="asset-modal-backdrop" role="presentation" onClick={() => setShowTier(false)}>
-          <div className="asset-modal tier-modal" role="dialog" aria-modal="true" aria-label="Detail paket" onClick={(e) => e.stopPropagation()}>
-            <div className="section-head">
-              <h2 className="card-title">Paket {data.tier}</h2>
-              <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setShowTier(false)}><span aria-hidden>×</span></button>
-            </div>
-            <p className="muted small">
-              {data.tierInfo
-                ? `Kuota bot ${data.tierInfo.usedBots}/${data.tierInfo.maxBots} terpakai, sisa ${data.tierInfo.remainingBots}. Gratis maks 5 bot, Premium maks 20 bot.`
-                : "Kuota bot mengikuti tier akun."}
-              {" "}Belum ada pembayaran/upgrade berbayar; Premium hanya diberikan manual oleh pemilik platform.
-            </p>
-          </div>
-        </div>
-      )}
+      {tierModal}
       <div className="toast-stack">
 
 
@@ -468,14 +601,10 @@ authRequired ? (
           <>
             <p className="muted small">
               {isLive
-                ? "Binance Live belum terhubung. Eksekusi uang asli masih terkunci."
+                ? "Binance Live belum terhubung • eksekusi uang asli terkunci."
                 : data.exchangeConnected
-                  ? "Terhubung ke Binance Testnet."
-                  : "Belum terhubung — trading paper/simulasi."}
-            </p>
-            <p className="muted small">
-              Mode saat ini: <strong>{label.modeName}</strong>.{" "}
-              {isLive ? "Saldo Live tampil setelah aktivasi final." : "Saldo testnet asli tampil di kartu saldo Dashboard."}
+                  ? "Terhubung ke Binance Testnet • saldo testnet tampil di Dashboard."
+                  : "Belum terhubung • bot berjalan paper/simulasi."}
             </p>
             <div className="exchange-apikey">
             <h2 className="card-title">{label.apiKey}</h2>
@@ -483,15 +612,15 @@ authRequired ? (
               {isLive
                 ? "Belum ada API key Live yang aktif. Eksekusi uang asli terkunci."
                 : credStatus?.configured
-                ? `Tersimpan (${credStatus.source === "settings" ? "dari pengaturan" : "dari env server"})${
-                    credStatus.apiKeyLast4 ? ` • key berakhiran …${credStatus.apiKeyLast4}` : ""
-                  }. Secret tidak pernah ditampilkan lagi.`
-                : "Belum ada key testnet — bot jalan mode paper."}
+                ? `Key tersimpan ${credStatus.source === "settings" ? "dari pengaturan" : "dari env server"}${
+                    credStatus.apiKeyLast4 ? ` • berakhiran …${credStatus.apiKeyLast4}` : ""
+                  }. Secret tidak ditampilkan lagi.`
+                : "Belum ada key testnet — bot berjalan paper."}
             </p>
             <p className="muted small">
               {isLive
-                ? "Pengisian API key Live masih terkunci. Nanti hanya key trade-only tanpa withdrawal yang boleh dipakai."
-                : "Hanya key testnet (testnet.binance.vision), jangan key akun live. Key dikirim ke server dan disimpan terenkripsi; tidak disimpan di browser."}
+                ? "Isi key Live masih terkunci. Nanti hanya key trade-only tanpa withdrawal."
+                : "Gunakan hanya key testnet dari testnet.binance.vision — jangan key Live. Key tersimpan terenkripsi di server, bukan di browser."}
             </p>
             <form
               className="form"
@@ -521,32 +650,33 @@ authRequired ? (
                   onChange={setSecretInput}
                 />
               </label>
-              <button
-                type="submit"
-                className="btn btn-primary btn-block"
-                disabled={isLive || credBusy || !apiKeyInput.trim() || !secretInput.trim()}
-              >
-                {isLive ? "Key Live terkunci" : "Simpan key testnet"}
-              </button>
+              <div className="exchange-key-actions">
+                <button
+                  type="button"
+                  className="btn btn-danger-ghost exchange-key-delete"
+                  aria-label="Hapus key"
+                  disabled={credBusy || credStatus?.source !== "settings"}
+                  onClick={deleteCredentials}
+                >
+                  <TrashIcon />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={credBusy || !credStatus?.configured}
+                  onClick={() => void testCredentials()}
+                >
+                  Tes koneksi
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={isLive || credBusy || !apiKeyInput.trim() || !secretInput.trim()}
+                >
+                  {isLive ? "Key terkunci" : "Simpan key"}
+                </button>
+              </div>
             </form>
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn btn-ghost"
-                disabled={credBusy || !credStatus?.configured}
-                onClick={() => void testCredentials()}
-              >
-                Tes koneksi
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger-ghost"
-                disabled={credBusy || credStatus?.source !== "settings"}
-                onClick={deleteCredentials}
-              >
-                Hapus key
-              </button>
-            </div>
             </div>
           </>,
         )}
@@ -557,36 +687,6 @@ authRequired ? (
           <NotificationSettings />,
         )}
         {menuRow(
-          "risk",
-          <WarningIcon />,
-          "Stop Darurat",
-          <>
-            <div className={`kill-box ${killSwitch ? "kill-on" : ""}`}>
-              <div>
-                <strong>Stop darurat</strong>
-                <p className="muted small">
-                  {killSwitch === null
-                    ? "Memeriksa status…"
-                    : killSwitch
-                      ? "AKTIF — semua bot kamu berhenti trading."
-                      : "Mati — bot trading normal."}
-                </p>
-              </div>
-              <Toggle
-                checked={killSwitch ?? false}
-                disabled={busy || killSwitch === null}
-                label="Stop darurat (kill switch)"
-                onChange={(next) => void toggleKillSwitch(next)}
-              />
-            </div>
-            {health.error && (
-              <p className="notice err" role="alert">
-                Status stop darurat tidak terbaca: {health.error}
-              </p>
-            )}
-          </>,
-        )}
-        {menuRow(
           "language",
           <GlobeIcon />,
           "Bahasa",
@@ -595,18 +695,20 @@ authRequired ? (
             lain belum tersedia.
           </p>,
         )}
-        {menuRow(
-          "help",
-          <HelpIcon />,
-          "Bantuan",
-          <ul className="help-text help-list muted small">
-            {isLive ? <li>Mode Live memakai uang asli dan berisiko rugi. Eksekusi trading Live masih terkunci.</li> : <li>Modal &amp; profit dashboard adalah simulasi/paper (bukan uang asli), terpisah dari saldo Binance Testnet asli.</li>}
-            {isLive ? <li>API key Live belum bisa diisi sampai aktivasi final. Nanti wajib trade-only tanpa withdrawal.</li> : <li>Isi API key testnet di kartu Akun Exchange, lalu Tes koneksi untuk melihat saldo testnet asli.</li>}
-            <li>Tiap kartu bot punya Pause/Lanjut dan Stop Darurat per bot. Pause hanya menjeda; Stop Darurat menampilkan peringatan status transaksi berjalan dengan pilihan batal, tutup saat target TP/SL (bot tidak membuka posisi baru), atau tutup sekarang; setelah posisi tertutup bot terkunci sampai tombol Aktifkan lagi ditekan.</li>
-            <li>Stop darurat global di menu Stop Darurat menghentikan semua bot akun kamu.</li>
-            {isLive ? <li>Mode Live dipilih, tetapi order uang asli belum berjalan.</li> : <li>Mode Testnet aktif: dana uji, bukan uang asli.</li>}
-          </ul>,
-        )}
+        <button
+          id="profile-help-row"
+          type="button"
+          className="menu-row"
+          onClick={() => {
+            setShowProfileSettings(false);
+            setShowTutorial(true);
+            window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+          }}
+        >
+          <span className="menu-icon" aria-hidden><HelpIcon /></span>
+          <span className="menu-label">Bantuan</span>
+          <span className="menu-chevron" aria-hidden><ChevronRightIcon /></span>
+        </button>
         {menuRow(
           "legal",
           <ShieldIcon />,
@@ -639,34 +741,23 @@ authRequired ? (
       <ConfirmDialog
         open={confirmAction !== null}
         heading={
-          confirmAction === "kill"
-            ? "Aktifkan stop darurat?"
-            : confirmAction === "deleteKey"
-              ? "Hapus key testnet?"
-              : "Keluar dari Tuyul Trader?"
+          confirmAction === "deleteKey"
+            ? "Hapus key testnet?"
+            : "Keluar dari Tuyul Trader?"
         }
         message={
-          confirmAction === "kill"
-            ? "Semua bot berhenti trading sampai kamu mematikannya lagi."
-            : confirmAction === "deleteKey"
-              ? "Bot kembali paper, kecuali ada key di env server."
-              : "Kamu akan keluar dari akun ini di perangkat ini."
+          confirmAction === "deleteKey"
+            ? "Bot kembali paper, kecuali ada key di env server."
+            : "Kamu akan keluar dari akun ini di perangkat ini."
         }
-        confirmLabel={
-          confirmAction === "kill"
-            ? "Aktifkan stop darurat"
-            : confirmAction === "deleteKey"
-              ? "Hapus key"
-              : "Keluar"
-        }
+        confirmLabel={confirmAction === "deleteKey" ? "Hapus key" : "Keluar"}
         danger={confirmAction !== "logout"}
         busy={busy || credBusy || authBusy}
         onCancel={() => setConfirmAction(null)}
         onConfirm={() => {
           const action = confirmAction;
           setConfirmAction(null);
-          if (action === "kill") void performKillSwitch(true);
-          else if (action === "deleteKey") void performDeleteCredentials();
+          if (action === "deleteKey") void performDeleteCredentials();
           else if (action === "logout") void performLogout();
         }}
       />

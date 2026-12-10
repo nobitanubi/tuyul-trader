@@ -2,9 +2,65 @@ export type Strategy = "scalping" | "dca" | "grid";
 export type Risk = "rendah" | "sedang" | "tinggi";
 export type BotStatus = "aktif" | "jeda";
 export type Mode = "paper" | "testnet";
+export type BotEnvironment = "testnet" | "live";
+export type TierKey = "gratis" | "premium";
+export type TrialStatus = "available" | "active" | "expired" | "not_applicable";
+
+export interface EntitlementQuota {
+  max: number;
+  used: number;
+  remaining: number;
+  overQuota: boolean;
+}
+
+export interface FeatureAccess {
+  allowed: boolean;
+  reason: string | null;
+}
+
+export interface EntitlementFeatures {
+  worker24: FeatureAccess;
+  backtestAdvanced: FeatureAccess;
+  analyticsAdvanced: FeatureAccess;
+  exportAdvanced: FeatureAccess;
+  webPush: FeatureAccess;
+}
+
+export interface TrialRequirement {
+  key: string;
+  label: string;
+  /** Nilai status dari backend (mis. met/unmet/pending); boolean juga diterima defensif. */
+  status: string | boolean;
+}
+
+export interface TrialEntitlement {
+  status: TrialStatus;
+  startedAt: string | null;
+  expiresAt: string | null;
+  resetAt: string | null;
+  resetCount: number;
+  canActivate: boolean;
+  lockReason: string | null;
+  requirements: TrialRequirement[];
+}
+
+export interface Entitlement {
+  tier: { key: TierKey; label: string; grantedAt: string | null; expiresAt?: string | null; expired?: boolean };
+  quotas: { testnet: EntitlementQuota; live: EntitlementQuota };
+  trial: TrialEntitlement;
+  live: {
+    globalEnabled: boolean;
+    globalLocked: boolean;
+    canCreateLive: boolean;
+    canExecute: boolean;
+    reason: string | null;
+  };
+  features: EntitlementFeatures;
+}
 
 export interface Bot {
   id: number | string;
+  environment?: BotEnvironment;
   pair: string;
   strategy: Strategy;
   capitalIdr: number;
@@ -111,6 +167,10 @@ export interface PushStatus {
   publicKey: string | null;
   subscriptions: number;
   message: string;
+  /** Info fitur Web Push bila backend menyertakannya di payload notifikasi. */
+  feature?: FeatureAccess;
+  webPush?: FeatureAccess;
+  entitlement?: Entitlement;
 }
 
 export interface NotificationsData {
@@ -118,6 +178,7 @@ export interface NotificationsData {
   unread: number;
   preferences: NotificationPreferences;
   push: PushStatus;
+  entitlement?: Entitlement;
 }
 
 export interface Health {
@@ -158,11 +219,12 @@ export interface DashboardData {
   };
   bots: Bot[];
   activity: Activity[];
+  entitlement?: Entitlement;
 }
 
 export type TxFilter = "all" | "buy" | "sell" | "stop_loss" | "profit" | "loss";
 
-export interface TierInfo { key: "gratis" | "premium"; label: string; maxBots: number; usedBots: number; remainingBots: number; grantedAt: string | null }
+export interface TierInfo { key: "gratis" | "premium"; label: string; maxBots: number; usedBots: number; remainingBots: number; grantedAt: string | null; expiresAt?: string | null }
 export interface TransactionsData {
   summary: {
     profitTodayIdr: number;
@@ -181,9 +243,11 @@ export interface TransactionsData {
 
 export interface BotsData {
   bots: Bot[];
+  entitlement?: Entitlement;
   summary: {
     total: number; active: number; totalPnlIdr: number;
     reservedCapitalIdr?: number; availableCapitalIdr?: number; accountEquityIdr?: number; tier?: TierInfo;
+    entitlement?: Entitlement;
   };
 }
 
@@ -220,9 +284,9 @@ export interface AnalyticsData {
   totalProfitIdr: number;
   totalProfitPct: number;
   series: { label: string; valueIdr: number }[];
-  equitySeries?: { label: string; equityIdr: number; contributedIdr: number; realizedCumulativeIdr: number; topupIdr: number; unrealizedIdr: number }[];
-  equity?: { contributedIdr: number; realizedIdr: number; unrealizedIdr: number; balanceIdr: number; realtime: boolean; topupCount: number; note: string };
-  benchmark?: { available: boolean; pair: string; source: string; from?: string; to?: string; returnPct?: number; hypotheticalProfitIdr?: number; note: string };
+  equitySeries?: { label: string; equityIdr: number; contributedIdr: number; realizedCumulativeIdr: number; topupIdr: number; unrealizedIdr: number }[] | null;
+  equity?: { contributedIdr: number; realizedIdr: number; unrealizedIdr: number; balanceIdr: number; realtime: boolean; topupCount: number; note: string } | null;
+  benchmark?: { available: boolean; pair: string; source: string; from?: string; to?: string; returnPct?: number; hypotheticalProfitIdr?: number; note: string } | null;
   advanced?: {
     expectancyIdr: number | null; averageWinIdr: number | null; averageLossIdr: number | null;
     medianClosedIdr: number | null; bestClosedIdr: number | null; worstClosedIdr: number | null;
@@ -230,7 +294,8 @@ export interface AnalyticsData {
     byStrategy: { key: string; label: string; closedTrades: number; profitIdr: number; winRate: number; expectancyIdr: number }[];
     byBot: { key: string; label: string; closedTrades: number; profitIdr: number; winRate: number; expectancyIdr: number }[];
     distribution: { label: string; count: number }[];
-  };
+  } | null;
+  entitlement?: Entitlement;
   openPositions?: { botId: number | string; pair: string; strategy: string; direction: string; entryPriceIdr: number; currentPriceIdr: number | null; unrealizedProfitLossIdr: number | null; unrealizedProfitLossPct: number | null }[];
   winRate: number;
   totalTrades: number;
@@ -299,7 +364,9 @@ export interface BacktestResult {
     profitableFoldPct: number;
     worstFoldReturnPct: number | null;
     meanFoldReturnPct: number | null;
-  };
+  } | null;
+  walkForwardLocked?: boolean | { locked?: boolean; reason?: string | null };
+  entitlement?: Entitlement;
   assumptions: string[];
 }
 
@@ -338,6 +405,7 @@ export interface ProfileData {
   username?: string;
   tier: string;
   tierInfo?: TierInfo;
+  entitlement?: Entitlement;
   balanceIdr: number;
   exchangeConnected: boolean;
   exchangeCredentials?: ExchangeCredentialStatus;
@@ -404,10 +472,47 @@ export interface BotActionChartData {
   actionsTotalPages: number;
 }
 
+export interface ControlUser {
+  username: string;
+  isAdmin: boolean;
+  createdAt: string;
+  tier: string;
+  tierKey: string;
+  trial?: TrialEntitlement;
+  quotas?: Entitlement["quotas"];
+  features?: EntitlementFeatures;
+  testnetConnected?: boolean;
+  liveConnected?: boolean;
+  /** Legacy, bila backend lama masih mengirimnya. */
+  maxBots?: number;
+  botCount?: number;
+}
+
+export interface ControlAuditEntry {
+  id: number | string;
+  action: string;
+  actor: string;
+  target: string;
+  createdAt: string;
+  detail?: string | Record<string, unknown> | null;
+}
+
 export interface ControlOverview {
-  totals: { users: number; premium: number; bots: number; activeBots: number };
-  users: { username: string; tier: string; tierKey: string; maxBots: number; botCount: number; createdAt: string; isAdmin: boolean }[];
+  totals: {
+    users: number;
+    gratis?: number;
+    premium: number;
+    trialAvailable?: number;
+    trialActive?: number;
+    trialExpired?: number;
+    bots?: number;
+    botsTestnet?: number;
+    botsLive?: number;
+    activeBots: number;
+  };
+  users: ControlUser[];
   ops: OpsStatus;
-  system: { mode: Mode; liveLocked: boolean; checkedAt: string };
+  system: { mode?: Mode; liveGlobalEnabled?: boolean; liveLocked: boolean; checkedAt: string };
+  audit?: ControlAuditEntry[];
   note: string;
 }

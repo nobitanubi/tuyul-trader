@@ -14,6 +14,7 @@ export const PAGE_SWIPE_HORIZONTAL_RATIO = 1.8;
  * deret chip yang bisa digeser horizontal, FAB, prompt install, dan toast.
  */
 export const PAGE_SWIPE_EXCLUDED_SELECTOR = [
+  ".tutorial-page",
   ".bot-swap-wrap",
   ".bot-swap",
   ".bot-swap-dots",

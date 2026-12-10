@@ -11,7 +11,7 @@ describe("koreksi akordeon dan profil", () => {
     assert.match(read("src/web/pages/Analytics.tsx"), /Saldo dari Waktu ke Waktu/);
     const bots = read("src/web/pages/Bots.tsx");
     assert.doesNotMatch(bots, /Mode Pemula|Detail modal & pencarian|heading="Uji strategi"/);
-    assert.match(bots, /btn-backtest-open[\s\S]*?Uji strategi[\s\S]*?Tambah Bot/);
+    assert.match(bots, /btn-backtest-open[\s\S]*?Uji strategi[\s\S]*?Stop Semua/);
     assert.doesNotMatch(bots, /backtest-modal|aria-haspopup="dialog" onClick=\{\(\) => setShowBacktest/);
     assert.match(bots, /showBacktestPage[\s\S]*?<Backtest onBack=/);
     const backtestPage = read("src/web/pages/Backtest.tsx");
@@ -41,5 +41,9 @@ describe("koreksi akordeon dan profil", () => {
     assert.match(p, /aria-label="Detail paket"/);
     assert.match(p, /Ganti foto profil/); assert.match(p, /accept="image\/\*"/);
     assert.match(read("src/server/index.ts"), /avatarDataUrl/);
+    assert.match(p, /password-change-form[\s\S]*?password-current-field[\s\S]*?Kata sandi baru[\s\S]*?Konfirmasi kata sandi baru/);
+    assert.match(read("src/web/styles.css"), /\.password-current-field\{grid-column:1\/-1\}/);
+    assert.match(p, /profile-package-card[\s\S]*?Lihat opsi/);
+    assert.match(p, /Maksimal 5 bot[\s\S]*?Maksimal 20 bot[\s\S]*?<PaymentCheckout/);
   });
 });

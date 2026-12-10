@@ -144,7 +144,11 @@ describe('integrasi QA tahap 5', () => {
   it('simpan snapshot: ekspor GET + migrasi snapshot lama menetap, GET biasa tidak', () => {
     const full: Record<string, Record<string, unknown>[]> = {};
     for (const table of SNAPSHOT_TABLES) full[table] = [];
-    full.users = [{ id: 1, username: 'nobi' }];
+    full.users = [{
+      id: 1, username: 'nobi',
+      trial_live_started_at: null, trial_live_expires_at: null,
+      trial_live_reset_at: null, trial_live_reset_count: 0, tier_expires_at: null,
+    }];
     full.settings = [{ user_id: 0, key: 'legacyInitializedV1', value: 'true' }];
     assert.equal(requestMutatesSnapshot('GET', '/api/dashboard', full), false);
     assert.equal(requestMutatesSnapshot('GET', '/api/account/export', full), true, 'audit ekspor tersimpan');
@@ -154,6 +158,8 @@ describe('integrasi QA tahap 5', () => {
     assert.equal(requestMutatesSnapshot('GET', '/api/cron/tick', full), true);
     const old = { users: [{ id: 1, username: 'nobi' }], settings: [] };
     assert.equal(requestMutatesSnapshot('GET', '/api/dashboard', old), true, 'migrasi tabel baru disimpan');
+    const oldColumns = { ...full, users: [{ id: 1, username: 'nobi' }] };
+    assert.equal(requestMutatesSnapshot('GET', '/api/dashboard', oldColumns), true, 'migrasi kolom trial/environment disimpan');
     const noMarker = { ...full, settings: [] };
     assert.equal(requestMutatesSnapshot('GET', '/api/dashboard', noMarker), true, 'penanda legacy disimpan');
   });

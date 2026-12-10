@@ -241,6 +241,8 @@ describe('TP/SL per bot', () => {
     assert.match(bots, /takeProfitPct,\s*\n\s*stopLossPct,/);
     const profile = readFileSync(join(root, 'src/web/pages/Profile.tsx'), 'utf8');
     assert.doesNotMatch(profile, /Batas risiko|Batas drawdown|maxRiskPct|maxDrawdownPct|Simpan batas risiko/);
-    assert.match(profile, /"Stop Darurat"/);
+    // Stop global pindah ke header Bot sebagai Stop Semua, bukan Profil.
+    assert.doesNotMatch(profile, /"Stop Darurat"|killSwitch/);
+    assert.match(bots, /Stop Semua/);
   });
 });

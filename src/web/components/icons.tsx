@@ -103,6 +103,9 @@ export function ExchangeIcon(p: IconProps) {
 export function KeyIcon(p: IconProps) {
   return <Base {...p}><circle cx="8" cy="15.5" r="4.5" /><path d="m11.2 12.3 8-8M16.5 7l3 3M13.8 9.7l2.4 2.4" /><circle cx="8" cy="15.5" r="1.1" fill="#2ee6a8" stroke="none" /></Base>;
 }
+export function LockIcon(p: IconProps) {
+  return <Base {...p}><rect x="5" y="10.5" width="14" height="9.5" rx="2.4" /><path d="M8.2 10.5V7.8a3.8 3.8 0 0 1 7.6 0v2.7" /><circle cx="12" cy="15.2" r="1.35" fill="#2ee6a8" stroke="none" /><path d="M12 16.4v1.4" stroke="#2ee6a8" /></Base>;
+}
 export function ShieldIcon(p: IconProps) {
   return <Base {...p}><path d="M12 3.5 19 6v5.5c0 4.4-2.9 7.6-7 9-4.1-1.4-7-4.6-7-9V6Z" /><path d="m9 11.8 2.1 2.1L15.4 9.6" stroke="#2ee6a8" /></Base>;
 }
@@ -120,6 +123,9 @@ export function HelpIcon(p: IconProps) {
 }
 export function InfoIcon(p: IconProps) {
   return <Base {...p}><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5.2" /><circle cx="12" cy="7.8" r="1.1" fill="#2ee6a8" stroke="none" /></Base>;
+}
+export function TrashIcon(p: IconProps) {
+  return <Base {...p}><path d="M4.5 6.5h15M9.5 6.5V4.8A1.3 1.3 0 0 1 10.8 3.5h2.4a1.3 1.3 0 0 1 1.3 1.3v1.7M6.5 6.5l.8 12A2 2 0 0 0 9.3 20.4h5.4a2 2 0 0 0 2-1.9l.8-12" /><path d="M10 10.5v6M14 10.5v6" /></Base>;
 }
 export function LogoutIcon(p: IconProps) {
   return <Base {...p}><path d="M14 4.5H7A2.5 2.5 0 0 0 4.5 7v10A2.5 2.5 0 0 0 7 19.5h7" /><path d="M10.5 12h9M16.8 8.8 20 12l-3.2 3.2" /></Base>;
@@ -183,14 +189,4 @@ export function ChartMarkerIcon({ action, className }: { action: ChartAction; cl
   if (action === "hold") return <svg viewBox="0 0 24 24" className={cls} aria-hidden="true"><circle cx="12" cy="12" r="6.5" fill="currentColor" /></svg>;
   if (action === "pause") return <svg viewBox="0 0 24 24" className={cls} aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.4" fill="currentColor" /><rect x="14" y="5" width="4" height="14" rx="1.4" fill="currentColor" /></svg>;
   return <svg viewBox="0 0 24 24" className={cls} aria-hidden="true"><rect x="5.5" y="5.5" width="13" height="13" rx="2.5" fill="currentColor" /></svg>;
-}
-
-/** Bentuk penanda di dalam SVG grafik (koordinat pusat x,y). */
-export function ChartMarkerShape({ action, x, y, className }: { action: ChartAction; x: number; y: number; className?: string }) {
-  const cls = `chart-marker${className ? ` ${className}` : ""}`;
-  if (action === "buy") return <path d={`M${x} ${y - 5} L${x + 4.6} ${y + 3.6} H${x - 4.6} Z`} className={cls} />;
-  if (action === "sell") return <path d={`M${x} ${y + 5} L${x - 4.6} ${y - 3.6} H${x + 4.6} Z`} className={cls} />;
-  if (action === "hold") return <circle cx={x} cy={y} r="3.4" className={cls} />;
-  if (action === "pause") return (<g className={cls}><rect x={x - 4.2} y={y - 4.6} width="3" height="9.2" rx="1.2" /><rect x={x + 1.2} y={y - 4.6} width="3" height="9.2" rx="1.2" /></g>);
-  return <rect x={x - 4} y={y - 4} width="8" height="8" rx="1.8" className={cls} />;
 }

@@ -84,7 +84,15 @@ describe('unit notifikasi + web push + totp', () => {
     process.env.VAPID_PRIVATE_KEY = privJwk.d;
     process.env.VAPID_SUBJECT = 'mailto:tes@example.com';
     try {
-      const receiver = createECDH('prime256v1');
+      // Web Push fitur Premium: beri Premium dulu (kuota testnet tetap
+    // dibatasi env TUYUL_MAX_BOTS_PER_ACCOUNT=2 untuk tes kuota).
+    {
+      const db = new DatabaseSync(dbPath);
+      db.prepare("UPDATE users SET tier = 'Premium', tier_granted_at = ? WHERE username = 'utama'")
+        .run(new Date().toISOString());
+      db.close();
+    }
+    const receiver = createECDH('prime256v1');
       const receiverPublic = receiver.generateKeys();
       const authSecret = Buffer.from('0123456789abcdef');
       const p256dh = receiverPublic.toString('base64url');
@@ -130,6 +138,9 @@ describe('unit notifikasi + web push + totp', () => {
       const reg = registerAccount(db, 'pushuser', PW, PW, true);
       assert.equal(reg.ok, true);
       if (!reg.ok) return;
+      // Web Push fitur Premium (selain kind security).
+      db.prepare("UPDATE users SET tier = 'Premium', tier_granted_at = ? WHERE id = ?")
+        .run(new Date().toISOString(), reg.account.id);
       const saved = savePushSubscription(db, reg.account.id, {
         endpoint: 'https://push.example.com/sub/1', keys: { p256dh, auth },
       });
@@ -335,6 +346,14 @@ describe('API akun/keamanan/notifikasi tahap 3', () => {
     const readAll = await post('/api/notifications/read-all', {}, cookie);
     assert.equal(readAll.body.unread, 0);
 
+    // Web Push fitur Premium: beri Premium dulu (kuota testnet tetap
+    // dibatasi env TUYUL_MAX_BOTS_PER_ACCOUNT=2 untuk tes kuota).
+    {
+      const db = new DatabaseSync(dbPath);
+      db.prepare("UPDATE users SET tier = 'Premium', tier_granted_at = ? WHERE username = 'utama'")
+        .run(new Date().toISOString());
+      db.close();
+    }
     const receiver = createECDH('prime256v1');
     const keys = {
       p256dh: receiver.generateKeys().toString('base64url'),

@@ -21,7 +21,7 @@ describe("komponen custom pengganti bawaan browser", () => {
     assert.doesNotMatch(all, /type="(?:checkbox|radio|search|number|date|time|range|color)"/);
     assert.doesNotMatch(all, /window\.(?:confirm|alert|prompt)\s*\(/);
     assert.doesNotMatch(all, /\stitle=/);
-    assert.equal((all.match(/type="file"/g) ?? []).length, 1, "hanya picker foto profil tersembunyi");
+    assert.equal((all.match(/type="file"/g) ?? []).length, 3, "picker foto profil + QRIS owner + bukti pembayaran");
   });
 
   it("dropdown, checkbox, dialog, angka, pencarian, kata sandi custom aksesibel", () => {

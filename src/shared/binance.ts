@@ -342,7 +342,9 @@ export async function getHistoricalKlines(
       lastError = batch.error ?? null;
       break;
     }
+    const sizeBefore = byTs.size;
     for (const candle of batch.candles) byTs.set(candle.ts, candle);
+    if (byTs.size === sizeBefore) break; // batch tidak menambah candle baru: berhenti, jangan loop
     if (batch.candles.length < batchLimit) break; // riwayat testnet habis
     const oldestMs = Date.parse(batch.candles[0].ts);
     if (!Number.isFinite(oldestMs)) break;

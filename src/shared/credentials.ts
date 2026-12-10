@@ -188,11 +188,21 @@ export function ensureCredentialsTable(db: DatabaseSync): void {
       api_key_enc   TEXT NOT NULL,
       secret_enc    TEXT NOT NULL,
       api_key_last4 TEXT NOT NULL,
+      last_verified_at TEXT,
       created_at    TEXT NOT NULL,
       updated_at    TEXT NOT NULL,
       PRIMARY KEY (user_id, environment)
     );
   `);
+  // Tabel lama: kolom verifikasi key (syarat trial Live masa depan).
+  const cols = new Set(
+    (db.prepare(`PRAGMA table_info(${TABLE})`).all() as { name: string }[]).map(
+      (c) => c.name,
+    ),
+  );
+  if (!cols.has("last_verified_at")) {
+    db.exec(`ALTER TABLE ${TABLE} ADD COLUMN last_verified_at TEXT`);
+  }
 }
 
 /**
@@ -222,14 +232,15 @@ export function migrateCredentialsTable(
         api_key_enc   TEXT NOT NULL,
         secret_enc    TEXT NOT NULL,
         api_key_last4 TEXT NOT NULL,
+        last_verified_at TEXT,
         created_at    TEXT NOT NULL,
         updated_at    TEXT NOT NULL,
         PRIMARY KEY (user_id, environment)
       );
       INSERT INTO ${TABLE}_new
-        (user_id, environment, api_key_enc, secret_enc, api_key_last4, created_at, updated_at)
+        (user_id, environment, api_key_enc, secret_enc, api_key_last4, last_verified_at, created_at, updated_at)
       SELECT ${Number(legacyUserId)}, environment, api_key_enc, secret_enc,
-             api_key_last4, created_at, updated_at FROM ${TABLE};
+             api_key_last4, ${cols.has("last_verified_at") ? "last_verified_at" : "NULL"}, created_at, updated_at FROM ${TABLE};
       DROP TABLE ${TABLE};
       ALTER TABLE ${TABLE}_new RENAME TO ${TABLE};
     `);
@@ -310,6 +321,7 @@ export function saveTestnetCredentials(
        api_key_enc = excluded.api_key_enc,
        secret_enc = excluded.secret_enc,
        api_key_last4 = excluded.api_key_last4,
+       last_verified_at = NULL,
        updated_at = excluded.updated_at`,
   ).run(
     userId,
@@ -319,6 +331,24 @@ export function saveTestnetCredentials(
     now,
     now,
   );
+}
+
+/**
+ * Catat key environment itu berhasil diverifikasi (tes koneksi signed
+ * sukses). Key baru yang disimpan mereset catatan ini (belum
+ * terverifikasi). Syarat aktivasi Trial Live masa depan membaca
+ * last_verified_at baris 'live'; saat ini hanya testnet yang bisa
+ * disimpan/diverifikasi karena Live global terkunci.
+ */
+export function markCredentialsVerified(
+  db: DatabaseSync,
+  userId: number,
+  environment: CredentialEnvironment,
+): void {
+  ensureCredentialsTable(db);
+  db.prepare(
+    `UPDATE ${TABLE} SET last_verified_at = ? WHERE user_id = ? AND environment = ?`,
+  ).run(new Date().toISOString(), userId, environment);
 }
 
 /** Hapus kredensial testnet dari pengaturan. True bila ada yang terhapus. */

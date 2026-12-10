@@ -176,7 +176,7 @@ export default function App() {
     return () => {
       alive = false;
     };
-    // Sekali per sesi masuk saja: perubahan kill switch dari Profil
+    // Sekali per sesi masuk saja: perubahan Stop Semua dari halaman Bot
     // sudah memperbarui state lewat onKillSwitchChange. Fetch health
     // tiap ganti tab hanya menambah beban snapshot server.
   }, [authState]);
@@ -332,7 +332,7 @@ export default function App() {
       <AppHeader />
       {health?.killSwitch && (
         <p className="kill-banner" role="alert">
-          <StopIcon className="inline-icon" /> Stop darurat aktif — semua bot berhenti trading. Matikan di halaman Profil.
+          <StopIcon className="inline-icon" /> Stop Semua aktif — semua bot berhenti trading. Matikan lewat tombol Stop Semua di halaman Bot.
         </p>
       )}
 
@@ -355,16 +355,21 @@ export default function App() {
         )}
         {tab === "transaksi" && <Transactions />}
         {tab === "bot" && (
-          <Bots accountKey={username} focusBotId={focusBotId} onFocusConsumed={() => setFocusBotId(null)} />
+          <Bots
+            accountKey={username}
+            focusBotId={focusBotId}
+            onFocusConsumed={() => setFocusBotId(null)}
+            killSwitch={health ? health.killSwitch : null}
+            onKillSwitchChange={(enabled) =>
+              setHealth((h) => (h ? { ...h, killSwitch: enabled } : h))
+            }
+          />
         )}
         {tab === "analitik" && <Analytics />}
         {tab === "profil" && (
           <Profile
             authRequired={authRequired}
             onLogout={goLogin}
-            onKillSwitchChange={(enabled) =>
-              setHealth((h) => (h ? { ...h, killSwitch: enabled } : h))
-            }
           />
         )}
       </main>

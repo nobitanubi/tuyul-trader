@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { TransactionsData, TxFilter } from "../types";
 import { num, relativeDateTime, rpSigned } from "../format";
 import { ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
 import { CustomSelect, SearchField } from "../components/controls";
-import { ChartIcon, DrawdownIcon, RobotIcon, SearchIcon, SlidersIcon, StopIcon, SwapIcon, ChevronLeftIcon, ChevronRightIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
+import { ChartIcon, DrawdownIcon, LockIcon, RobotIcon, SearchIcon, SlidersIcon, StopIcon, SwapIcon, ChevronLeftIcon, ChevronRightIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
+import { featureReason, useProfileEntitlement } from "../components/entitlement";
+import { paginationItems } from "../pagination";
 
 const FILTERS: { key: TxFilter; label: string }[] = [
   { key: "all", label: "Semua" },
@@ -43,6 +45,45 @@ export default function Transactions() {
   );
 
   useLivePolling(reload, 2_000);
+  // Transaksi baru saat user di halaman >1 / sortir nominal / filter
+  // aktif tidak terlihat di daftar (masuk halaman 1 atau tersaring),
+  // jadi riwayat terkesan tidak terupdate. Tandai jumlah barunya dan
+  // tawarkan lompat ke tampilan terbaru tanpa refresh manual.
+  const [unseenCount, setUnseenCount] = useState(0);
+  const prevTotalRef = useRef<number | null>(null);
+  const viewHidesNewest =
+    page > 1 || sortByAmount || filter !== "all" || asset !== "all" ||
+    query.trim() !== "" || fromDate !== "" || toDate !== "";
+  const viewHidesRef = useRef(viewHidesNewest);
+  viewHidesRef.current = viewHidesNewest;
+  useEffect(() => {
+    const total = data?.summary.count;
+    if (total === undefined) return;
+    const prev = prevTotalRef.current;
+    prevTotalRef.current = total;
+    if (prev !== null && total > prev && viewHidesRef.current) {
+      setUnseenCount((n) => n + (total - prev));
+    }
+  }, [data?.summary.count]);
+  const showNewest = () => {
+    setUnseenCount(0);
+    setFilter("all");
+    setAsset("all");
+    setQuery("");
+    setSortByAmount(false);
+    setFromDate("");
+    setToDate("");
+    setPage(1);
+  };
+  const hasActiveView =
+    filter !== "all" || asset !== "all" || query.trim() !== "" ||
+    sortByAmount || fromDate !== "" || toDate !== "";
+  const { entitlement, loading: entitlementLoading } = useProfileEntitlement();
+  const exportAccess = entitlement?.features.exportAdvanced;
+  const exportAllowed = Boolean(exportAccess?.allowed);
+  const exportReason = entitlementLoading
+    ? "Memeriksa paket akun…"
+    : featureReason(exportAccess, "Ekspor JSON khusus Premium. Ekspor CSV dasar tetap bebas.");
   const items = data
     ? data.items
         .filter((tx) => tx.pair.toLowerCase().includes(query.trim().toLowerCase()))
@@ -104,7 +145,7 @@ export default function Transactions() {
             </button>
             <button
               type="button"
-              className={`icon-btn ${showFilter ? "icon-btn-on" : ""}`}
+              className={`icon-btn ${showFilter || hasActiveView ? "icon-btn-on" : ""}`}
               aria-label="Filter transaksi"
               aria-expanded={showFilter}
               aria-controls="tx-filter-accordion"
@@ -152,6 +193,11 @@ export default function Transactions() {
               ))}
             </div>
 
+            <p className="tx-filter-label">Urutan</p>
+            <div className="chip-row" role="group" aria-label="Urutan transaksi">
+              <button type="button" aria-pressed={!sortByAmount} className={`chip chip-lg ${!sortByAmount ? "chip-on" : ""}`} onClick={() => { setSortByAmount(false); setPage(1); }}>Terbaru</button>
+              <button type="button" aria-pressed={sortByAmount} className={`chip chip-lg ${sortByAmount ? "chip-on" : ""}`} onClick={() => { setSortByAmount(true); setPage(1); }}>Nominal terbesar</button>
+            </div>
             <p className="tx-filter-label">Tanggal (Asia/Jakarta)</p>
             <div className="chip-row tx-date-row" role="group" aria-label="Filter tanggal transaksi">
               <label className="field">Dari (YYYY-MM-DD)<input type="text" inputMode="numeric" placeholder="2026-12-01" pattern="\d{4}-\d{2}-\d{2}" value={fromDate} onChange={(e) => { setFromDate(e.target.value.trim()); setPage(1); }} /></label>
@@ -161,15 +207,43 @@ export default function Transactions() {
             <p className="tx-filter-label">Ekspor (mengikuti filter di atas)</p>
             <div className="chip-row tx-export-row">
               <a className="chip chip-lg" href={`/api/transactions/export?format=csv&filter=${filter}&asset=${encodeURIComponent(asset)}${rangeQuery}`} download>Unduh CSV</a>
-              <a className="chip chip-lg" href={`/api/transactions/export?format=json&filter=${filter}&asset=${encodeURIComponent(asset)}${rangeQuery}`} download>Unduh JSON</a>
+              {exportAllowed ? (
+                <a className="chip chip-lg" href={`/api/transactions/export?format=json&filter=${filter}&asset=${encodeURIComponent(asset)}${rangeQuery}`} download>Unduh JSON</a>
+              ) : (
+                <button
+                  type="button"
+                  className="chip chip-lg chip-locked"
+                  disabled
+                  aria-disabled="true"
+                  aria-describedby="tx-export-json-lock-reason"
+                >
+                  <LockIcon className="inline-icon" /> Unduh JSON · Premium
+                </button>
+              )}
             </div>
-            <p className="tx-filter-label">Urutan</p>
-            <div className="chip-row" role="group" aria-label="Urutan transaksi">
-              <button type="button" aria-pressed={!sortByAmount} className={`chip chip-lg ${!sortByAmount ? "chip-on" : ""}`} onClick={() => { setSortByAmount(false); setPage(1); }}>Terbaru</button>
-              <button type="button" aria-pressed={sortByAmount} className={`chip chip-lg ${sortByAmount ? "chip-on" : ""}`} onClick={() => { setSortByAmount(true); setPage(1); }}>Nominal terbesar</button>
-            </div>
+            {!exportAllowed && (
+              <p id="tx-export-json-lock-reason" className="locked-reason small">
+                <LockIcon className="inline-icon" /> {exportReason}
+              </p>
+            )}
           </section>
         )}
+          {unseenCount > 0 && (
+            <p className="notice tx-new-banner" role="status">
+              {num(unseenCount)} transaksi baru masuk.{" "}
+              <button type="button" className="text-btn" onClick={showNewest}>
+                Lihat yang terbaru
+              </button>
+            </p>
+          )}
+          {hasActiveView && !showFilter && !showSearch && (
+            <p className="muted small center">
+              Filter/urutan aktif — daftar bisa menyembunyikan transaksi lain.{" "}
+              <button type="button" className="text-btn" onClick={showNewest}>
+                Reset
+              </button>
+            </p>
+          )}
           {loading && <p className="muted small center">Memperbarui…</p>}
           {error && <p className="notice err" role="alert">{error}</p>}
 
@@ -215,28 +289,40 @@ export default function Transactions() {
                 onChange={(value) => { setPerPage(value); setPage(1); }}
               />
             </label>
-            <span className="tx-page-info" aria-live="polite">
-              Halaman {num(safePage)} dari {num(totalPages)}
-              {items.length > 0 && <> • {num(pageStart + 1)}–{num(pageStart + pageItems.length)} dari {num(items.length)}</>}
-            </span>
             <span className="tx-page-btns">
               <button
                 type="button"
-                className="tx-page-btn"
+                className="tx-page-btn tx-page-arrow"
                 disabled={safePage <= 1}
                 onClick={() => setPage(safePage - 1)}
                 aria-label="Halaman sebelumnya"
               >
-                <ChevronLeftIcon className="inline-icon" /> Sebelumnya
+                <ChevronLeftIcon className="inline-icon" />
               </button>
+              {paginationItems(safePage, totalPages).map((item, index) =>
+                item === "ellipsis" ? (
+                  <span key={`ellipsis-${index}`} className="tx-page-ellipsis" aria-hidden>…</span>
+                ) : (
+                  <button
+                    key={item}
+                    type="button"
+                    className={`tx-page-btn tx-page-number ${item === safePage ? "tx-page-number-on" : ""}`}
+                    onClick={() => setPage(item)}
+                    aria-label={`Halaman ${num(item)}`}
+                    aria-current={item === safePage ? "page" : undefined}
+                  >
+                    {num(item)}
+                  </button>
+                ),
+              )}
               <button
                 type="button"
-                className="tx-page-btn"
+                className="tx-page-btn tx-page-arrow"
                 disabled={safePage >= totalPages}
                 onClick={() => setPage(safePage + 1)}
                 aria-label="Halaman berikutnya"
               >
-                Berikutnya <ChevronRightIcon className="inline-icon" />
+                <ChevronRightIcon className="inline-icon" />
               </button>
             </span>
           </nav>

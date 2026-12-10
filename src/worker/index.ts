@@ -107,7 +107,7 @@ async function cycleOnDb(db: DatabaseSync): Promise<CycleResult> {
     return { ok: true, standby: true, conflict: false, summary: null, error: null };
   }
   state.standby = false;
-  const summary = await runEngineTick(db, { bucketMs: config.intervalMs });
+  const summary = await runEngineTick(db, { bucketMs: config.intervalMs, source: "worker" });
   recordHeartbeat(db, {
     source: "worker", instanceId: config.instanceId, status: "ok",
     startedAtMs, ticked: true, tickOk: true,

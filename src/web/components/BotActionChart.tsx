@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { BotActionChartData } from "../types";
 import { relativeDateTime } from "../format";
-import { ChartMarkerIcon, ChartMarkerShape, ChevronLeftIcon, ChevronRightIcon, CandleChartIcon, LineChartIcon, MinusIcon, PlusIcon, RefreshIcon, TrendDownIcon, TrendUpIcon, type ChartAction } from "./icons";
+import { ChartMarkerIcon, ChevronLeftIcon, ChevronRightIcon, CandleChartIcon, LineChartIcon, MinusIcon, PlusIcon, RefreshIcon, TrendDownIcon, TrendUpIcon, type ChartAction } from "./icons";
 import { useTradeMode } from "./trade-mode";
 import { CustomSelect } from "./controls";
 import { computeIndicators } from "../../shared/strategy";
@@ -259,7 +259,7 @@ export function BotActionChart({
   const padL = mini ? 6 : 36; // ruang kontrol vertikal di kiri grafik
   const padR = mini ? 10 : 46;
   const padT = mini ? 10 : 10;
-  const padB = mini ? 10 : 18;
+  const padB = 10;
   const times = series.map((p) => new Date(p.ts).getTime());
   const prices = series.map((p) => p.price);
   const tFullMin = times.length ? Math.min(...times) : 0;
@@ -356,6 +356,7 @@ export function BotActionChart({
     .slice(0, 24);
   const lastEvent = data?.events[0] ?? null;
   const unavailable = data !== null && series.length === 0;
+  const loadFailed = Boolean(error && !data);
 
   return (
     <div className={`bot-chart ${mini ? "bot-chart-mini" : ""}`} ref={rootRef} aria-label={`Grafik pergerakan bot ${pair}`}>
@@ -363,7 +364,7 @@ export function BotActionChart({
         <div className="bot-chart-price">
           {!mini && <span className="kv-label">Harga {pair} · 1m</span>}
           <span className="bot-chart-now">
-            {(displayPrice ?? currentPrice) !== null ? `${fmtPrice(displayPrice ?? currentPrice as number)} USDT` : "Tidak tersedia"}
+            {(displayPrice ?? currentPrice) !== null ? `${fmtPrice(displayPrice ?? currentPrice as number)} USDT` : loadFailed ? "Grafik belum termuat" : !data ? "Memuat harga…" : "Tidak tersedia"}
             {changePct !== null && (
               <span className={up ? "pos" : "neg"}>
                 {" "}{up ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />} {changePct >= 0 ? "+" : ""}
@@ -394,7 +395,13 @@ export function BotActionChart({
         })()}
       </div>
 
-      {error && !data && <p className="notice err" role="alert">{error}</p>}
+      {loadFailed && (
+        <p className="notice err bot-chart-error" role="alert">
+          Grafik bot gagal dimuat. Data bot tetap tampil; harga dan aksi terakhir belum termuat.
+          <button type="button" className="text-btn bot-chart-retry" onClick={() => void load(false)}>Coba lagi</button>
+        </p>
+      )}
+      {error && data && <p className="muted small bot-chart-stale" role="status">Pembaruan grafik gagal; menampilkan data terakhir yang termuat.</p>}
       {!data && !error && <p className="muted small">Memuat grafik pergerakan…</p>}
       {unavailable && (
         <p className="notice err" role="alert">
@@ -471,9 +478,6 @@ export function BotActionChart({
           {(mini ? [(pMax + pMin) / 2] : [pMax, (pMax + pMin) / 2, pMin]).map((v, i) => (
             <g key={i}>
               <line x1={padL} x2={w - padR} y1={y(v)} y2={y(v)} className="chart-grid" />
-              {!mini && (
-                <text x={w - padR + 5} y={y(v) + 3.5} className="chart-label">{fmtPrice(v)}</text>
-              )}
             </g>
           ))}
           <g clipPath={`url(#botClip-${botId})`}>
@@ -494,7 +498,7 @@ export function BotActionChart({
             return (
               <g key={c.ts} className={rising ? "chart-candle-up" : "chart-candle-down"}>
                 <line x1={cx} x2={cx} y1={y(c.high)} y2={y(c.low)} stroke={color} strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
-                <rect x={cx - candleWidth / 2} y={bodyTop} width={candleWidth} height={bodyHeight} rx="0.6" fill={color} />
+                <rect x={cx - candleWidth / 2} y={bodyTop} width={candleWidth} height={bodyHeight} rx="0" fill={color} />
               </g>
             );
           })}
@@ -505,27 +509,46 @@ export function BotActionChart({
             </>
           )}
           </g>
+        </svg>
+        {/* Penanda aksi + titik live = overlay HTML 1:1 (bukan bentuk
+            SVG) agar tidak gepeng oleh skala non-uniform; posisi
+            persen dari x(t)/y(price) yang sama, jadi tetap akurat
+            mengikuti data, zoom, dan pan. */}
+        <div className="chart-marker-layer" aria-hidden="true">
           {markers.map(({ event, t, price }) => {
             const marker = MARKERS[event.action];
             return (
-              <ChartMarkerShape key={event.id} action={marker.action} x={x(t)} y={y(price)} className={marker.className} />
+              <span
+                key={event.id}
+                className={`chart-html-marker ${marker.className}`}
+                style={{ left: `${(x(t) / w) * 100}%`, top: `${(y(price) / h) * 100}%` }}
+              >
+                <ChartMarkerIcon action={marker.action} />
+              </span>
             );
           })}
           {lastPrice !== null && series.length > 0 && pan === 0 && (
-            <circle
-              cx={x(times[times.length - 1])} cy={y(displayPrice ?? lastPrice)} r="4"
-              className={`chart-live-dot ${up ? "marker-buy" : "marker-sell"}`}
+            <span
+              className={`chart-html-live-dot ${up ? "marker-buy" : "marker-sell"}`}
+              style={{
+                left: `${(x(times[times.length - 1]) / w) * 100}%`,
+                top: `${(y(displayPrice ?? lastPrice) / h) * 100}%`,
+              }}
             />
           )}
-          {!mini && (
-            <>
-              <text x={padL} y={h - 4} className="chart-label">{fmtTime(new Date(tMin).toISOString())}</text>
-              <text x={w - padR} y={h - 4} textAnchor="end" className="chart-label">
-                {fmtTime(new Date(tMax).toISOString())}
-              </text>
-            </>
-          )}
-        </svg>
+        </div>
+        {!mini && (
+          <>
+            <div className="bot-chart-y-labels" aria-hidden="true">
+              <span>{fmtPrice(pMax)}</span><span>{fmtPrice((pMax + pMin) / 2)}</span><span>{fmtPrice(pMin)}</span>
+            </div>
+            <div className="chart-axis-labels bot-chart-time-labels" aria-hidden="true">
+              <span>{fmtTime(new Date(tMin).toISOString())}</span>
+              <span>{fmtTime(new Date((tMin + tMax) / 2).toISOString())}</span>
+              <span>{fmtTime(new Date(tMax).toISOString())}</span>
+            </div>
+          </>
+        )}
         </div>
       )}
 
@@ -577,7 +600,7 @@ export function BotActionChart({
             </span>
           </span>
         ) : (
-          <span className="muted">Belum ada aksi tercatat{mini ? "" : " untuk bot ini"}.</span>
+          <span className="muted">{loadFailed ? "Aksi terakhir belum termuat." : !data ? "Memuat aksi terakhir…" : `Belum ada aksi tercatat${mini ? "" : " untuk bot ini"}.`}</span>
         )}
         {!mini && actionsOpen && (
           <div className="bot-actions-accordion">

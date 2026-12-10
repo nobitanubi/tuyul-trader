@@ -217,18 +217,40 @@ Akun, keamanan & notifikasi (tahap 3):
 - Pusat notifikasi in-app (lonceng header) untuk event take-profit,
   stop-loss, stop, error, dan keamanan, dengan preferensi per jenis
   di Profil → Notifikasi.
-- Web Push opsional tanpa layanan berbayar: isi `VAPID_PUBLIC_KEY`,
+- Web Push (fitur Premium; notifikasi keamanan + in-app bebas untuk
+  semua paket) opsional tanpa layanan berbayar: isi `VAPID_PUBLIC_KEY`,
   `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` di env server (generate:
   `node scripts/generate-vapid.mjs`). Tanpa VAPID, push dilaporkan
   belum dikonfigurasi dan hanya notifikasi in-app yang berjalan;
   antrean push diproses worker/cron/tick dashboard.
-- Tier nyata tanpa pembayaran: Gratis maks 5 bot, Premium maks 20 bot
-  (tetap dibatasi `TUYUL_MAX_BOTS_PER_ACCOUNT` bila operator memasang
-  batas lebih kecil). Premium lama tanpa catatan pemberian admin
-  dimigrasi jadi Gratis. Panel admin terbatas di Profil hanya untuk
-  `TUYUL_ADMIN_USERNAMES` (default akun legacy nobi): lihat pengguna/
-  tier/jumlah bot dan ubah tier manual tercatat audit. Tidak ada
-  checkout/pembayaran palsu.
+- Paket nyata (satu sumber entitlement di server):
+  Gratis 5 bot Testnet/0 Live; Premium manual 20 bot Live + 5 bot
+  Testnet (tetap dibatasi `TUYUL_MAX_BOTS_PER_ACCOUNT` per environment
+  bila operator memasang batas lebih kecil). Trial Live 1 bot selama
+  3 hari sekali per akun, dimulai saat pengguna memilih mengaktifkan
+  — tetapi mode Live global masih terkunci, jadi aktivasi trial
+  sekarang menjawab 423 dan trial tidak terbakar. Setelah trial
+  habis bot tidak membuka transaksi baru; posisi lama tetap dikawal
+  TP/SL/manual. Fitur Premium: worker 24 jam (entry; Gratis Testnet
+  di worker exit-only, entry tetap jalan via dashboard/cron),
+  backtest lanjutan/walk-forward, analitik lanjutan + periode
+  1m/3m, ekspor JSON/rentang >30 hari, Web Push. Keamanan akun dan
+  ekspor data pribadi bebas untuk semua paket. Premium lama tanpa
+  catatan pemberian admin dimigrasi jadi Gratis. Dashboard platform
+  `/ctrl` hanya untuk `TUYUL_ADMIN_USERNAMES` (default akun legacy
+  nobi): totals/trial/kuota per pengguna, ubah tier + reset trial
+  manual tercatat audit, tanpa data sensitif.
+- Pembayaran langganan manual QRIS + transfer bank: owner upload
+  gambar QRIS merchant, isi rekening, dan buat paket Premium
+  prabayar (harga + durasi) di modul pembayaran `/ctrl`; data yang
+  sama mengalir ke modal langganan klien. Pengguna memilih paket +
+  metode, membayar nominal persis berkode unik, mengunggah bukti
+  (dikompres di browser, metadata dibuang server, maks 512 KB),
+  lalu owner menyetujui/menolak di `/ctrl`. Persetujuan idempoten
+  dan memperpanjang Premium dari masa aktif; Premium kedaluwarsa
+  otomatis kembali Gratis. Belum ada payment gateway/checkout
+  otomatis, dan harga tidak di-hardcode — checkout tampil belum
+  tersedia sampai owner mengonfigurasi paket + metode.
 - Kuota anti-abuse: bot/akun mengikuti tier di atas,
   total akun (default 500, `TUYUL_MAX_ACCOUNTS`), sesi/akun (10),
   perangkat push/akun (5), plus rate limit login/daftar/reset per IP.
@@ -254,10 +276,12 @@ Batasan deploy yang jujur:
   Operasional (`GET /api/ops/status`): worker mati/belum jalan,
   cron gagal/basi, Binance error/rate-limit/geo-block, konflik
   snapshot, bot lama tidak tick. Tanpa email/push eksternal.
-- Backtest + walk-forward di Analitik dari candle historis Binance
-  Testnet (`POST /api/backtest`) memakai strategi/fee/spread/
-  slippage yang sama; hanya close candle, kurs konstan, konfigurasi
-  tetap antar-segmen (tanpa optimasi parameter).
+- Backtest di Analitik dari candle historis Binance Testnet
+  (`POST /api/backtest`) memakai strategi/fee/spread/slippage yang
+  sama; hanya close candle, kurs konstan, konfigurasi tetap
+  antar-segmen (tanpa optimasi parameter). Gratis limit maks 500
+  candle tanpa walk-forward; Premium limit 2000 + walk-forward
+  maks 8 folds.
 - Daftar akun terbuka tanpa verifikasi email; reset kata sandi mandiri
   memakai kode pemulihan sekali pakai (bukan email). Rate limit
   daftar/login/reset per IP. Admin terbatas hanya untuk tier manual
@@ -300,14 +324,17 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
 ## Analitik, ekspor & UX tahap 4
 
 - Label tampil keuntungan/kerugian memakai **Profit/Loss**.
-- Analitik: kurva ekuitas (topup dipisahkan dari Profit/Loss,
+- Analitik Gratis hanya 7 hari dasar; analitik lanjutan Premium:
+  kurva ekuitas (topup dipisahkan dari Profit/Loss,
   unrealized hanya titik terakhir harga kini), benchmark BTC
   buy-and-hold dari candle Binance Testnet bila tersedia (gagal =
   tidak tersedia, tidak dikarang), expectancy, rata-rata win/loss,
   median, holding time FIFO, Profit/Loss per strategi/bot, distribusi
   trade tertutup, dan ringkasan posisi terbuka.
-- Transaksi: filter tanggal Asia/Jakarta + ekspor CSV/JSON mengikuti
+- Transaksi: filter tanggal Asia/Jakarta + ekspor mengikuti
   filter/jenis/aset/tanggal (`GET /api/transactions/export`).
+  Gratis CSV rentang maks 30 hari kolom dasar; JSON/rentang panjang
+  Premium. Ekspor data akun selalu bebas.
 - Bot: cari/filter status-strategi/sortir, pilih massal untuk
   pause/lanjut/stop darurat, duplikasi konfigurasi (mulai jeda),
   tutup posisi 25%/50%/100% dari Atur & Detail, tampilan reservasi

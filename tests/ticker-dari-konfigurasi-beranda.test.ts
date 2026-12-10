@@ -49,6 +49,6 @@ describe("ticker tambah bot dari konfigurasi beranda", () => {
     // Dibaca ulang tiap modal dibuka.
     assert.match(bots, /const openCreateForm = \(\) => \{\s*\n\s*const nextPairs = pairsFromAssetConfig/);
     const app = read("src/web/App.tsx");
-    assert.match(app, /<Bots accountKey=\{username\}/);
+    assert.match(app, /<Bots\s+accountKey=\{username\}/);
   });
 });

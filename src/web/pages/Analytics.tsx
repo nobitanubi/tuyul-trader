@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { AnalyticsData, Period } from "../types";
 import { num, pct, pctPlain, rp, rpSigned } from "../format";
 import { ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
-import { DrawdownIcon, ListIcon, ScaleIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
+import { DrawdownIcon, ListIcon, LockIcon, ScaleIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
+import { LockedPanel, featureReason, useProfileEntitlement } from "../components/entitlement";
 
 const PERIODS: { key: Period; label: string }[] = [
   { key: "7d", label: "7 Hari" },
@@ -55,6 +56,16 @@ export default function Analytics() {
   );
 
   useLivePolling(reload, 2_000);
+  const { entitlement, loading: entitlementLoading } = useProfileEntitlement();
+  const analyticsAccess = data?.entitlement?.features.analyticsAdvanced
+    ?? entitlement?.features.analyticsAdvanced;
+  const advancedAllowed = Boolean(analyticsAccess?.allowed);
+  const advancedReason = entitlementLoading && !data?.entitlement
+    ? "Memeriksa paket akun…"
+    : featureReason(analyticsAccess, "Analitik lanjutan dan periode 1–3 bulan khusus Premium.");
+  useEffect(() => {
+    if (!entitlementLoading && !advancedAllowed && period !== "7d") setPeriod("7d");
+  }, [entitlementLoading, advancedAllowed, period]);
   const maxPair = data
     ? Math.max(...data.profitByPair.map((p) => Math.abs(p.profitIdr)), 1)
     : 1;
@@ -64,19 +75,30 @@ export default function Analytics() {
       <h1 className="page-title-big">Analitik</h1>
 
       <div className="chip-row" role="tablist" aria-label="Periode analitik">
-        {PERIODS.map((p) => (
+        {PERIODS.map((p) => {
+          const locked = p.key !== "7d" && !advancedAllowed;
+          return (
           <button
             key={p.key}
             type="button"
             role="tab"
             aria-selected={period === p.key}
-            className={`chip chip-grow chip-lg ${period === p.key ? "chip-on" : "chip-dark"}`}
+            aria-disabled={locked || undefined}
+            aria-describedby={locked ? "analytics-period-lock-reason" : undefined}
+            disabled={locked}
+            className={`chip chip-grow chip-lg ${period === p.key ? "chip-on" : "chip-dark"}${locked ? " chip-locked" : ""}`}
             onClick={() => setPeriod(p.key)}
           >
-            {p.label}
+            {locked && <LockIcon className="inline-icon" />} {p.label}{locked ? " · Premium" : ""}
           </button>
-        ))}
+          );
+        })}
       </div>
+      {!advancedAllowed && (
+        <p id="analytics-period-lock-reason" className="locked-reason small">
+          <LockIcon className="inline-icon" /> {advancedReason} Periode 7 hari dan analitik dasar tetap bebas.
+        </p>
+      )}
 
       {loading && !data ? (
         <Loading label="Memuat analitik…" />
@@ -199,9 +221,21 @@ export default function Analytics() {
                   <p className="muted small">{data.benchmark.note}</p>
                 </div>
               )}
+              {data.benchmark === null && (
+                <p className="locked-reason small"><LockIcon className="inline-icon" /> Benchmark terkunci. {advancedReason}</p>
+              )}
             </section>
             );
           })()}
+
+          {(!advancedAllowed || data.advanced === null) && (
+            <section className="card advanced-locked-card" aria-label="Analitik lanjutan terkunci">
+              <LockedPanel
+                heading="Analitik lanjutan terkunci · Premium"
+                reason={`${advancedReason} Rincian tambahan, saldo dari waktu ke waktu, dan benchmark hanya untuk Premium; hasil dasar di atas tetap tampil.`}
+              />
+            </section>
+          )}
 
           {data.advanced && (
             <section className="card advanced-detail-card">
