@@ -121,13 +121,13 @@ describe('unit notifikasi + web push + totp', () => {
       assert.equal(plain.subarray(0, plain.length - 1).toString(), '{"title":"Halo"}');
 
       // JWT VAPID terverifikasi kunci publik.
-      const header = vapidAuthorization('https://push.example.com/x', {
+      const header = vapidAuthorization('https://fcm.googleapis.com/x', {
         publicKey: vapidPublic, privateKey: privJwk.d, subject: 'mailto:tes@example.com',
       });
       const jwt = header.match(/t=([^,]+)/)?.[1] ?? '';
       const [h, c, sig] = jwt.split('.');
       const claims = JSON.parse(Buffer.from(c, 'base64url').toString());
-      assert.equal(claims.aud, 'https://push.example.com');
+      assert.equal(claims.aud, 'https://fcm.googleapis.com');
       assert.ok(cryptoVerify('sha256', Buffer.from(`${h}.${c}`),
         { key: createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: pubJwk.x, y: pubJwk.y }, format: 'jwk' }), dsaEncoding: 'ieee-p1363' },
         Buffer.from(sig, 'base64url')));
@@ -142,12 +142,13 @@ describe('unit notifikasi + web push + totp', () => {
       db.prepare("UPDATE users SET tier = 'Premium', tier_granted_at = ? WHERE id = ?")
         .run(new Date().toISOString(), reg.account.id);
       const saved = savePushSubscription(db, reg.account.id, {
-        endpoint: 'https://push.example.com/sub/1', keys: { p256dh, auth },
+        endpoint: 'https://fcm.googleapis.com/sub/1', keys: { p256dh, auth },
       });
       assert.equal(saved.ok, true);
       createNotification(db, { userId: reg.account.id, kind: 'stop_loss', title: 'SL', body: 'kena' });
       const calls: { url: string; headers: Record<string, string> }[] = [];
       const sent = await processPushOutbox(db, {
+        resolver: async () => [{ address: '142.250.1.1' }],
         fetchFn: (async (url: string, init: { headers: Record<string, string> }) => {
           calls.push({ url, headers: init.headers });
           return new Response(null, { status: 201 });
@@ -158,6 +159,7 @@ describe('unit notifikasi + web push + totp', () => {
       assert.match(calls[0].headers.Authorization, /^vapid t=/);
       createNotification(db, { userId: reg.account.id, kind: 'stop', title: 'Stop' });
       const gone = await processPushOutbox(db, {
+        resolver: async () => [{ address: '142.250.1.1' }],
         fetchFn: (async () => new Response(null, { status: 410 })) as never,
       });
       assert.equal(gone.failed, 1);
@@ -363,11 +365,11 @@ describe('API akun/keamanan/notifikasi tahap 3', () => {
       { endpoint: 'https://127.0.0.1/push', keys }, cookie);
     assert.equal(privateEndpoint.status, 400, 'endpoint privat ditolak (SSRF)');
     const sub = await post('/api/notifications/push/subscribe',
-      { endpoint: 'https://push.example.com/sub/utama', keys }, cookie);
+      { endpoint: 'https://fcm.googleapis.com/sub/utama', keys }, cookie);
     assert.equal(sub.status, 200);
     assert.equal(sub.body.push.subscriptions, 1);
     const unsub = await post('/api/notifications/push/unsubscribe',
-      { endpoint: 'https://push.example.com/sub/utama' }, cookie);
+      { endpoint: 'https://fcm.googleapis.com/sub/utama' }, cookie);
     assert.equal(unsub.body.deleted, true);
   });
 

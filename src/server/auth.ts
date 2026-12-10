@@ -69,6 +69,24 @@ export function isAdminUsername(username: string): boolean {
   return adminUsernames().includes(username.trim().toLowerCase());
 }
 
+/** Seed role admin dari env HANYA untuk akun yang sudah terdaftar. */
+export function seedAdminRoles(db: DatabaseSync): void {
+  ensureAccountColumns(db);
+  const cols = tableColumns(db, "users");
+  if (!cols.has("role") || !cols.has("username")) return;
+  const update = db.prepare(
+    "UPDATE users SET role='admin' WHERE lower(username)=? AND password_hash IS NOT NULL",
+  );
+  for (const username of adminUsernames()) update.run(username);
+}
+
+export function isAdminAccount(db: DatabaseSync, accountId: number): boolean {
+  ensureAccountColumns(db);
+  const row = db.prepare("SELECT role FROM users WHERE id=?").get(accountId) as
+    { role: string | null } | undefined;
+  return row?.role === "admin";
+}
+
 /**
  * Penanda akun legacy sudah pernah diinisialisasi/migrasi. Disimpan di
  * settings user_id=0 supaya TIDAK ikut terhapus saat akun nobi dihapus:
@@ -105,7 +123,8 @@ export function accountTier(db: DatabaseSync, accountId: number) {
   const entitlement = accountEntitlement(db, accountId);
   const { key, label, grantedAt, expiresAt } = entitlement.tier;
   const used = entitlement.quotas.testnet.used + entitlement.quotas.live.used;
-  const maxBots = Math.min(TIER_LIMITS[key], maxBotsPerAccount());
+  const pkg = entitlement.packages.find((x) => x.key === key);
+  const maxBots = Math.min(Math.max(pkg?.testnetQuota ?? TIER_LIMITS[key], pkg?.liveQuota ?? 0), maxBotsPerAccount());
   return {
     key, label, maxBots, usedBots: used,
     remainingBots: Math.max(0, maxBots - used), grantedAt, expiresAt,
@@ -205,6 +224,7 @@ export function ensureAccountColumns(db: DatabaseSync): void {
   const cols = tableColumns(db, "users");
   if (cols.size === 0) return; // users dibuat createSchema di server
   if (!cols.has("username")) db.exec("ALTER TABLE users ADD COLUMN username TEXT");
+  if (!cols.has("role")) db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
   if (!cols.has("password_hash")) {
     db.exec("ALTER TABLE users ADD COLUMN password_hash TEXT");
   }
@@ -490,11 +510,11 @@ export function registerAccount(
       error: "Kata sandi dan konfirmasinya tidak sama.",
     };
   }
-  // Username legacy dicadangkan: mendaftar sebagai "nobi" setelah akun
-  // pemilik dihapus tidak boleh memberi panel admin bawaan / fallback
-  // key env ke pendaftar baru. (Username admin dari env memang
-  // didaftarkan sendiri oleh operator sesuai TUYUL_ADMIN_USERNAMES.)
-  if (username === LEGACY_USERNAME || accountRowByUsername(db, username)) {
+  // Username legacy + username admin env dicadangkan: mendaftar
+  // sebagai nama itu tidak boleh memberi panel admin ke pendaftar
+  // baru. Role admin di-seed dari env hanya untuk akun yang SUDAH
+  // terdaftar sebelum env dipasang.
+  if (username === LEGACY_USERNAME || isAdminUsername(username) || accountRowByUsername(db, username)) {
     return {
       ok: false,
       status: 409,
@@ -819,13 +839,31 @@ export function clearedSessionCookie(): string {
 
 // ------------------------------------------------------------ rate limit
 
-export function clientIpHash(headers: Record<string, string | string[] | undefined>): string {
-  const forwarded = headers["x-forwarded-for"];
+export function clientIpHash(
+  headers: Record<string, string | string[] | undefined>,
+  socketIp?: string | null,
+): string {
+  // X-Forwarded-For hanya dipercaya di Vercel / proxy eksplisit;
+  // selain itu penyerang bisa memalsukannya untuk lolos rate limit.
+  const trustProxy = Boolean(process.env.VERCEL) || process.env.TUYUL_TRUST_PROXY === "1";
+  const forwarded = trustProxy ? headers["x-forwarded-for"] : undefined;
   const raw =
     (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim() ||
+    socketIp?.trim() ||
     "local";
   return sha256(raw);
 }
+
+/** Kunci lama username+IP (kompatibilitas ekspor/tes). */
+export function attemptKey(ipHash: string, username?: unknown): string {
+  const name = typeof username === "string" ? username.trim().toLowerCase() : "";
+  return name ? sha256(`${name}|${ipHash}`) : ipHash;
+}
+const usernameAttemptKey = (username?: unknown): string | null => {
+  const name = typeof username === "string" ? username.trim().toLowerCase() : "";
+  return name ? `user:${sha256(name)}` : null;
+};
+const ipAttemptKey = (ipHash: string): string => `ip:${ipHash}`;
 
 type AttemptTable = "login_attempts" | "register_attempts";
 
@@ -848,12 +886,18 @@ function recordAttempt(
   const row = db
     .prepare(`SELECT failed_count, window_start FROM ${table} WHERE ip_hash = ?`)
     .get(ipHash) as { failed_count: number; window_start: string } | undefined;
+  // Login: hitungan bertahan 24 jam agar backoff bertahap nyata
+  // (15 menit -> 1 jam -> 24 jam); daftar tetap jendela 15 menit.
+  const windowMs = table === "login_attempts" ? 24 * 60 * 60 * 1000 : WINDOW_MS;
   const inWindow =
-    row && now - new Date(row.window_start).getTime() < WINDOW_MS;
+    row && now - new Date(row.window_start).getTime() < windowMs;
   const failed = inWindow ? row.failed_count + 1 : 1;
   const windowStart = inWindow ? row.window_start : new Date(now).toISOString();
+  const lockMs = table === "login_attempts" && failed >= max
+    ? [LOCK_MS, 60 * 60 * 1000, 24 * 60 * 60 * 1000][Math.min(2, Math.floor((failed - max) / max))]
+    : LOCK_MS;
   const lockedUntil =
-    failed >= max ? new Date(now + LOCK_MS).toISOString() : null;
+    failed >= max ? new Date(now + lockMs).toISOString() : null;
   db.prepare(
     `INSERT INTO ${table} (ip_hash, failed_count, window_start, locked_until)
      VALUES (?, ?, ?, ?)
@@ -865,26 +909,37 @@ function recordAttempt(
 }
 
 /** Detik tersisa terkunci login, 0 bila boleh mencoba. */
-export function loginLockSeconds(db: DatabaseSync, ipHash: string): number {
-  return lockSeconds(db, "login_attempts", ipHash);
+export function loginLockSeconds(db: DatabaseSync, ipHash: string, username?: unknown): number {
+  const userKey = usernameAttemptKey(username);
+  return Math.max(
+    userKey ? lockSeconds(db, "login_attempts", userKey) : 0,
+    lockSeconds(db, "login_attempts", ipAttemptKey(ipHash)),
+  );
 }
 
-export function recordFailedLogin(db: DatabaseSync, ipHash: string): void {
-  recordAttempt(db, "login_attempts", ipHash, MAX_FAILED);
+export function recordFailedLogin(db: DatabaseSync, ipHash: string, username?: unknown): void {
+  // Dua penghitung terpisah: username (5) dan IP (20, lebih longgar
+  // agar pengguna sah se-IP tidak ikut terkunci kegagalan orang lain).
+  const userKey = usernameAttemptKey(username);
+  if (userKey) recordAttempt(db, "login_attempts", userKey, MAX_FAILED);
+  recordAttempt(db, "login_attempts", ipAttemptKey(ipHash), 20);
 }
 
-export function clearFailedLogins(db: DatabaseSync, ipHash: string): void {
-  db.prepare("DELETE FROM login_attempts WHERE ip_hash = ?").run(ipHash);
+export function clearFailedLogins(db: DatabaseSync, _ipHash: string, username?: unknown): void {
+  // Hanya penghitung username yang berhasil login yang dibersihkan;
+  // penghitung IP dan username korban lain tetap utuh.
+  const userKey = usernameAttemptKey(username);
+  if (userKey) db.prepare("DELETE FROM login_attempts WHERE ip_hash = ?").run(userKey);
 }
 
 /** Detik tersisa terkunci daftar, 0 bila boleh mencoba. */
-export function registerLockSeconds(db: DatabaseSync, ipHash: string): number {
-  return lockSeconds(db, "register_attempts", ipHash);
+export function registerLockSeconds(db: DatabaseSync, ipHash: string, username?: unknown): number {
+  return lockSeconds(db, "register_attempts", attemptKey(ipHash, username));
 }
 
 /** Catat satu percobaan daftar (sukses/gagal) untuk rate limit per IP. */
-export function recordRegisterAttempt(db: DatabaseSync, ipHash: string): void {
-  recordAttempt(db, "register_attempts", ipHash, MAX_REGISTER_ATTEMPTS);
+export function recordRegisterAttempt(db: DatabaseSync, ipHash: string, username?: unknown): void {
+  recordAttempt(db, "register_attempts", attemptKey(ipHash, username), MAX_REGISTER_ATTEMPTS);
 }
 
 // -------------------------------------------------- persetujuan & riwayat

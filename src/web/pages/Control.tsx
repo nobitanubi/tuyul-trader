@@ -188,6 +188,14 @@ function ControlDashboard({ username }: { username: string | null }) {
             <dd>{fmtDateTime(data.system.checkedAt)}</dd>
           </div>
         </dl>
+        {data.ops.worker.state !== "alive" && (
+          <p className="notice err" role="alert">
+            <strong>Worker 24 jam tidak berdenyut terbaru.</strong> Bot hanya
+            bergerak saat dashboard dibuka atau cron harian jalan — posisi
+            terbuka dan stop-loss (SL) tidak dijaga 24 jam sampai worker
+            dipasang/dijalankan lagi.
+          </p>
+        )}
         {data.ops.alerts.length === 0 ? (
           <p className="notice ok">Tidak ada alert operasional.</p>
         ) : (

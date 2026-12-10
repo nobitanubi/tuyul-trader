@@ -35,6 +35,10 @@ test("keamanan akun pindah dari menu Pengaturan ke halaman profil user", () => {
     assert.match(security, new RegExp(label.replace(/[()]/g, "\\$&")));
   }
   assert.match(src, /profile-identity-form/);
+  assert.match(css, /\.profile-identity-form\{--identity-photo-size:168px;grid-template-columns:var\(--identity-photo-size\) minmax\(0,1fr\)/);
+  assert.match(css, /\.profile-identity-form \.profile-settings-photo\{[^}]*width:var\(--identity-photo-size\);height:var\(--identity-photo-size\)/);
+  assert.match(css, /--identity-photo-size:clamp\(146px,43vw,164px\)/);
+  assert.match(css, /\.profile-settings-photo \.profile-edit-text\{position:absolute;top:calc\(var\(--identity-photo-size\) \+ 5px\)/);
   assert.match(src, /Simpan identitas/);
   assert.match(src, /api\.patch<\{ name: string; username: string \}>\("\/api\/profile"/);
 });

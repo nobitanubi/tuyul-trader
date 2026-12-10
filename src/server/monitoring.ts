@@ -14,6 +14,7 @@
 // menjatuhkan tick/trading. Tidak ada secret yang dicatat.
 
 import type { DatabaseSync } from "node:sqlite";
+import { serializeDb } from "./store.js";
 
 export type OpsSource = "worker" | "cron" | "dashboard";
 export type OpsSeverity = "info" | "warning" | "critical";
@@ -283,6 +284,7 @@ export interface OpsStatus {
     message: string; createdAt: string;
   }[];
   thresholds: OpsThresholds;
+  snapshot: { bytes: number; thresholdBytes: number; overThreshold: boolean };
 }
 
 const fmtAge = (ms: number): string => {
@@ -444,6 +446,22 @@ export function getOpsStatus(
     }
   }
 
+  const snapshotBytes = (() => {
+    try { return Buffer.byteLength(JSON.stringify(serializeDb(db)), "utf8"); }
+    catch { return 0; }
+  })();
+  const snapshotThreshold = (() => {
+    const raw = Number(process.env.TUYUL_SNAPSHOT_ALERT_BYTES);
+    return Number.isInteger(raw) && raw > 0 ? raw : 2_000_000;
+  })();
+  if (snapshotBytes > snapshotThreshold) {
+    alerts.push({
+      kind: "snapshot_large", severity: "warning",
+      title: "Snapshot state besar",
+      message: `Ukuran snapshot ${snapshotBytes} byte melewati ambang ${snapshotThreshold} byte (TUYUL_SNAPSHOT_ALERT_BYTES). Request bisa melambat; pertimbangkan memangkas data lama.`,
+      at: null,
+    });
+  }
   const severityRank: Record<OpsSeverity, number> = { critical: 0, warning: 1, info: 2 };
   alerts.sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
   return {
@@ -458,5 +476,10 @@ export function getOpsStatus(
       message: e.message, createdAt: e.created_at,
     })),
     thresholds,
+    snapshot: {
+      bytes: snapshotBytes,
+      thresholdBytes: snapshotThreshold,
+      overThreshold: snapshotBytes > snapshotThreshold,
+    },
   };
 }

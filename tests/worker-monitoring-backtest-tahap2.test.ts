@@ -257,7 +257,9 @@ describe('API ops/status + backtest (snapshot mode)', () => {
     process.env.SUPABASE_URL = cfg.url;
     process.env.SUPABASE_SERVICE_ROLE_KEY = cfg.serviceRoleKey;
     process.env.USD_IDR_RATE = '16000';
+    process.env.TUYUL_MASTER_KEY = 'ab'.repeat(32);
     const { initDb } = await import('../src/server/index.js');
+    const { base32Decode, confirmTotp, setupTotp, totpCodeAt } = await import('../src/server/auth.js');
     const { serializeDb } = await import('../src/server/store.js');
     const source = new DatabaseSync(':memory:');
     initDb(source);
@@ -270,6 +272,8 @@ describe('API ops/status + backtest (snapshot mode)', () => {
     source.prepare(
       'INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, 1, ?, ?)',
     ).run(tokenHash, now, new Date(Date.now() + 3_600_000).toISOString());
+    const totpSetup = setupTotp(source, { id: 1, username: 'nobi', name: 'nobi' });
+    confirmTotp(source, 1, totpCodeAt(base32Decode(totpSetup.secret), Math.floor(Date.now() / 30_000)));
     snapshot = serializeDb(source);
     source.close();
   });
@@ -279,6 +283,7 @@ describe('API ops/status + backtest (snapshot mode)', () => {
     delete process.env.SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
     delete process.env.USD_IDR_RATE;
+    delete process.env.TUYUL_MASTER_KEY;
   });
 
   async function callApi(method: string, path: string, body?: unknown) {
@@ -335,18 +340,19 @@ describe('API ops/status + backtest (snapshot mode)', () => {
     assert.ok(body.alerts.some((a: { kind: string }) => a.kind === 'worker_never'));
   });
 
-  it('POST /api/backtest Gratis: hasil dasar, walk-forward terkunci, tanpa simpan snapshot', async () => {
+  it('POST /api/backtest Gratis: hasil dasar, walk-forward terkunci, simpan ringkasan edge', async () => {
     const { status, body } = await callApi('POST', '/api/backtest', {
       pair: 'BTC/USDT', strategy: 'grid', risk: 'sedang',
       interval: '15m', limit: 400, folds: 4, capitalIdr: 10_000_000,
     });
     assert.equal(status, 200, JSON.stringify(body));
-    assert.equal(body.source, 'binance-testnet');
+    assert.equal(body.source, 'binance-mainnet');
+    assert.match(body.sourceLabel, /pasar asli/);
     assert.equal(body.candleCount, 400);
     assert.equal(body.walkForward, null, 'walk-forward fitur Premium');
     assert.equal(body.walkForwardLocked, true);
     assert.ok(Array.isArray(body.assumptions) && body.assumptions.length >= 3);
-    assert.equal(saves, 0, 'backtest tidak memutasi snapshot');
+    assert.ok(saves >= 1, 'backtest menyimpan ringkasan edge saja');
   });
 
   it('POST /api/backtest Premium: walk-forward + limit 2000 + folds maks 8', async () => {
@@ -365,7 +371,7 @@ describe('API ops/status + backtest (snapshot mode)', () => {
       assert.equal(body.candleCount, 2000, 'limit Premium dibatasi 2000');
       assert.equal(body.walkForward.folds.length, 8, 'folds dibatasi 8');
       assert.equal(body.walkForwardLocked, false);
-      assert.equal(saves, 0, 'backtest tidak memutasi snapshot');
+      assert.ok(saves >= 1, 'backtest menyimpan ringkasan edge saja');
     } finally {
       user.tier = original.tier;
       user.tier_granted_at = original.tier_granted_at;

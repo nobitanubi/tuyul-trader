@@ -17,6 +17,7 @@ import { accountTier, isAdminUsername, normalizeLegacyTiers } from '../src/serve
 import { initDb } from '../src/server/index.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+import { base32Decode, totpCodeAt } from '../src/server/auth.js';
 const PW = 'kata-sandi-tahap4-tes-123';
 
 describe('unit analitik tahap 4', () => {
@@ -141,6 +142,19 @@ const post = (path: string, body: unknown, cookie?: string) =>
   api(path, { method: 'POST', body: JSON.stringify(body), cookie });
 const cookieOf = (res: { headers: Headers }) => (res.headers.get('set-cookie') ?? '').split(';')[0];
 
+async function loginAdmin(): Promise<string> {
+  const login = await post('/api/auth/login', { username: 'nobi', password: PW });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  const cookie = cookieOf(login);
+  const setup = await post('/api/auth/totp/setup', { password: PW }, cookie);
+  assert.equal(setup.status, 200, JSON.stringify(setup.body));
+  const secret = base32Decode(setup.body.secret);
+  const confirm = await post('/api/auth/totp/confirm',
+    { code: totpCodeAt(secret, Math.floor(Date.now() / 30_000)) }, cookie);
+  assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
+  return cookie;
+}
+
 before(async () => {
   const port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
@@ -150,7 +164,7 @@ before(async () => {
     ...process.env, PORT: String(port), DB_PATH: dbPath,
     TUYUL_MASTER_KEY_FILE: join(tempDir, 'master.key'),
     TUYUL_LOGIN_PASSWORD: PW,
-    TUYUL_ADMIN_USERNAMES: 'adminutama',
+    TUYUL_ADMIN_USERNAMES: 'nobi',
   };
   for (const key of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'VERCEL',
     'BINANCE_TESTNET_API_KEY', 'BINANCE_TESTNET_API_SECRET', 'TUYUL_MASTER_KEY',
@@ -179,11 +193,7 @@ describe('API tahap 4', () => {
   let botId = 0;
 
   it('tier Gratis nyata, admin terbatas, pemberian Premium manual', async () => {
-    const admin = await post('/api/auth/register', {
-      username: 'adminutama', password: PW, confirmPassword: PW, acceptTerms: true,
-    });
-    assert.equal(admin.status, 201);
-    adminCookie = cookieOf(admin);
+    adminCookie = await loginAdmin();
     const user = await post('/api/auth/register', {
       username: 'pengguna4', password: PW, confirmPassword: PW, acceptTerms: true,
     });

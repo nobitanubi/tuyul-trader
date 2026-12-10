@@ -87,7 +87,7 @@ export function AccountSecurity({
 
       <h3>Kode pemulihan</h3>
       <p className="muted small">
-        Tanpa email, kode pemulihan adalah satu-satunya jalan reset kata sandi bila
+        Kode pemulihan setara kunci akun: pemegangnya bisa mereset kata sandi dan mematikan 2FA, dan tidak ada pemberitahuan lewat email. Tanpa email, kode pemulihan adalah satu-satunya jalan reset kata sandi bila
         lupa. Sisa kode aktif: <strong>{data.recoveryCodesRemaining}</strong>. Membuat
         ulang menghanguskan kode lama; kode baru hanya ditampilkan sekali.
       </p>

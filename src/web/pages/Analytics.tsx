@@ -269,6 +269,17 @@ export default function Analytics() {
           )}
 
           <section className="card">
+            <h2 className="card-title">Forward Test vs Backtest</h2>
+            {!data.forwardTests?.length ? <p className="muted">Belum ada bot untuk dibandingkan.</p> : (
+              <ul className="pair-bars pair-bars-wide">{data.forwardTests.map((f) => (
+                <li key={f.botId}><span className="pair-name">{f.pair} · {f.strategy}</span>
+                <span className="muted small">forward {f.forward.closedTrades} trade · DD -{pctPlain(f.forward.maxDrawdownPct)} · sumber {f.marketDataSource}{f.backtest ? ` · backtest ${f.backtest.closedTrades} trade` : ""} · {f.comparison.message}</span>
+                <strong className={f.comparison.status === "menyimpang" ? "neg" : f.forward.pnlIdr >= 0 ? "pos" : "neg"}>{f.comparison.status === "menyimpang" ? "Menyimpang · " : ""}{rpSigned(f.forward.pnlIdr)}</strong></li>
+              ))}</ul>
+            )}
+          </section>
+
+          <section className="card">
             <h2 className="card-title">Posisi Terbuka</h2>
             {!data.openPositions?.length ? <p className="muted">Tidak ada posisi terbuka.</p> : (
               <ul className="pair-bars pair-bars-wide">{data.openPositions.map((pos) => (

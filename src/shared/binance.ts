@@ -6,7 +6,8 @@
 // Bila harga gagal diambil, getPrice mengembalikan source
 // "unavailable" + price null dan engine tidak trading.
 
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { compareDecimal, floorToDecimals, floorToStep, multiplyDecimal } from "./decimal.js";
 
 export const TESTNET_BASE_URL = "https://testnet.binance.vision";
 const TESTNET_HOST = "testnet.binance.vision";
@@ -479,6 +480,7 @@ export function enrichBalancesWithConversion(
 
 export interface TestnetOrderInput {
   symbol: string;
+  clientOrderId?: string;
   side: "BUY" | "SELL";
   /** Kuantitas base asset (mis. BTC). Salah satu dari quantity/quoteOrderQty wajib. */
   quantity?: number;
@@ -542,10 +544,28 @@ export async function getSymbolFilters(
 /** Bulatkan qty ke bawah ke kelipatan stepSize pair (presisi aman). */
 export function normalizeOrderQuantity(quantity: number, filters: SymbolFilters): number {
   if (!Number.isFinite(quantity) || quantity <= 0) return 0;
-  if (!(filters.stepSize > 0)) return quantity;
-  const steps = Math.floor(quantity / filters.stepSize + 1e-9);
-  const decimals = Math.min(12, Math.max(0, Math.ceil(-Math.log10(filters.stepSize))));
-  return Number((steps * filters.stepSize).toFixed(decimals));
+  if (!(filters.stepSize > 0) || !Number.isFinite(filters.stepSize)) return quantity;
+  return Number(floorToStep(quantity, filters.stepSize));
+}
+
+/** ID order klien deterministik <=36 char [A-Za-z0-9_-]. */
+export function deterministicClientOrderId(seed: string): string {
+  return `tt${createHash("sha256").update(seed).digest("hex").slice(0, 34)}`;
+}
+export function isValidClientOrderId(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,36}$/.test(value);
+}
+/** Hasil order tidak diketahui (timeout/network/5xx): jangan anggap gagal. */
+export class TestnetOrderUnknownError extends Error {
+  unknown = true;
+  constructor(message: string, public clientOrderId: string | null = null) {
+    super(message);
+  }
+}
+export class BinanceOrderQueryError extends Error {
+  constructor(message: string, public code: number | null, public status: number | null) {
+    super(message);
+  }
 }
 
 /**
@@ -572,6 +592,9 @@ export async function placeTestnetOrder(
   const hasQty = typeof input.quantity === "number" && input.quantity > 0;
   const hasQuote =
     typeof input.quoteOrderQty === "number" && input.quoteOrderQty > 0;
+  if (input.clientOrderId !== undefined && !isValidClientOrderId(input.clientOrderId)) {
+    throw new Error("clientOrderId harus 1-36 karakter [A-Za-z0-9_-].");
+  }
   if (hasQty === hasQuote) {
     throw new Error("Isi tepat satu dari quantity / quoteOrderQty (> 0).");
   }
@@ -582,13 +605,14 @@ export async function placeTestnetOrder(
   let quantityText: string | null = null;
   let quoteText: string | null = null;
   if (hasQty) {
-    const qty = normalizeOrderQuantity(input.quantity as number, filters);
-    if (qty <= 0 || qty < filters.minQty) {
+    const qtyText = floorToStep(input.quantity as number, filters.stepSize);
+    const qty = Number(qtyText);
+    if (qty <= 0 || compareDecimal(qtyText, filters.minQty) < 0) {
       throw new Error(
         `Order ${input.symbol} di bawah qty minimum pair (${filters.minQty}); qty ternormalisasi ${qty}. Naikkan modal bot.`,
       );
     }
-    if (qty > filters.maxQty) {
+    if (Number.isFinite(filters.maxQty) && compareDecimal(qtyText, filters.maxQty) > 0) {
       throw new Error(`Order ${input.symbol} melewati qty maksimum pair (${filters.maxQty}).`);
     }
     if (filters.minNotional > 0) {
@@ -596,22 +620,21 @@ export async function placeTestnetOrder(
       if (price === null) {
         throw new Error(`Nilai order ${input.symbol} tidak bisa divalidasi: harga testnet tidak tersedia.`);
       }
-      const notional = qty * price;
-      if (notional < filters.minNotional) {
+      const notional = multiplyDecimal(qtyText, price);
+      if (compareDecimal(notional, filters.minNotional) < 0) {
         throw new Error(
-          `Nilai order ${input.symbol} ${notional.toFixed(2)} USDT di bawah minimum pair ${filters.minNotional} USDT. Naikkan modal bot.`,
+          `Nilai order ${input.symbol} ${floorToDecimals(notional, 2)} USDT di bawah minimum pair ${filters.minNotional} USDT. Naikkan modal bot.`,
         );
       }
     }
-    quantityText = String(qty);
+    quantityText = qtyText;
   } else {
-    const quote = Math.floor((input.quoteOrderQty as number) * 100) / 100;
-    if (quote <= 0 || quote < filters.minNotional) {
+    quoteText = floorToDecimals(input.quoteOrderQty as number, 2);
+    if (compareDecimal(quoteText, 0) <= 0 || compareDecimal(quoteText, filters.minNotional) < 0) {
       throw new Error(
-        `Nilai order ${input.symbol} ${quote.toFixed(2)} USDT di bawah minimum pair ${filters.minNotional} USDT. Naikkan modal bot.`,
+        `Nilai order ${input.symbol} ${quoteText} USDT di bawah minimum pair ${filters.minNotional} USDT. Naikkan modal bot.`,
       );
     }
-    quoteText = quote.toFixed(2);
   }
 
   const params = new URLSearchParams({
@@ -624,24 +647,88 @@ export async function placeTestnetOrder(
     timestamp: String(Date.now()),
     recvWindow: "5000",
   });
+  if (input.clientOrderId) params.set("newClientOrderId", input.clientOrderId);
   if (quantityText !== null) params.set("quantity", quantityText);
   if (quoteText !== null) params.set("quoteOrderQty", quoteText);
 
   sign(params, credentials.apiSecret);
 
-  const res = await fetch(`${testnetBaseUrl()}/api/v3/order`, {
-    method: "POST",
-    headers: {
-      "X-MBX-APIKEY": credentials.apiKey,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: params.toString(),
-    signal: AbortSignal.timeout(5_000),
-  });
-  const text = await res.text();
+  let res: Response;
+  try {
+    res = await fetch(`${testnetBaseUrl()}/api/v3/order`, {
+      method: "POST",
+      headers: {
+        "X-MBX-APIKEY": credentials.apiKey,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: params.toString(),
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {
+    throw new TestnetOrderUnknownError(
+      "Hasil order testnet tidak diketahui (timeout/jaringan). Order tidak diulang; statusnya direkonsiliasi tick berikut.",
+      input.clientOrderId ?? null,
+    );
+  }
+  const text = await res.text().catch(() => "");
   if (!res.ok) {
+    if (res.status >= 500) {
+      throw new TestnetOrderUnknownError(
+        `Hasil order testnet tidak diketahui (HTTP ${res.status}). Order tidak diulang; statusnya direkonsiliasi tick berikut.`,
+        input.clientOrderId ?? null,
+      );
+    }
     throw new Error(
       `Order testnet gagal HTTP ${res.status}: ${sanitize(text.slice(0, 300), credentials)}`,
+    );
+  }
+  try {
+    return JSON.parse(text) as TestnetOrderResult;
+  } catch {
+    throw new TestnetOrderUnknownError(
+      "Respons order testnet tidak bisa dibaca; hasil tidak diketahui dan direkonsiliasi tick berikut.",
+      input.clientOrderId ?? null,
+    );
+  }
+}
+
+/** Signed GET /api/v3/order?origClientOrderId=... untuk rekonsiliasi. */
+export async function queryTestnetOrder(
+  symbol: string,
+  origClientOrderId: string,
+  explicitCredentials?: TestnetCredentials | null,
+): Promise<TestnetOrderResult> {
+  const credentials = resolveCredentials(explicitCredentials);
+  if (!credentials) throw new BinanceOrderQueryError("Key testnet belum terisi.", null, null);
+  if (!isValidClientOrderId(origClientOrderId)) {
+    throw new BinanceOrderQueryError("origClientOrderId tidak valid.", null, null);
+  }
+  const params = new URLSearchParams({
+    symbol: normalizeSymbol(symbol),
+    origClientOrderId,
+    timestamp: String(Date.now()),
+    recvWindow: "5000",
+  });
+  sign(params, credentials.apiSecret);
+  let res: Response;
+  try {
+    res = await fetch(`${testnetBaseUrl()}/api/v3/order?${params.toString()}`, {
+      headers: { "X-MBX-APIKEY": credentials.apiKey },
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {
+    throw new BinanceOrderQueryError("Query order testnet gagal jaringan/timeout.", null, null);
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    let code: number | null = null; let msg = text.slice(0, 200);
+    try {
+      const parsed = JSON.parse(text) as { code?: number; msg?: string };
+      if (typeof parsed.code === "number") code = parsed.code;
+      if (parsed.msg) msg = parsed.msg;
+    } catch { /* teks mentah */ }
+    throw new BinanceOrderQueryError(
+      `Query order testnet HTTP ${res.status}: ${sanitize(msg, credentials)}`, code, res.status,
     );
   }
   return JSON.parse(text) as TestnetOrderResult;

@@ -47,6 +47,9 @@ export interface BacktestConfig {
   usdIdrRate: number;
   takeProfitPct?: number;
   stopLossPct?: number;
+  interval?: string;
+  monteCarloSeed?: number;
+  monteCarloIterations?: number;
 }
 
 export interface BacktestTrade {
@@ -83,14 +86,89 @@ export interface BacktestMetrics {
   worstTradeIdr: number | null;
   exposurePct: number;
   buyHoldReturnPct: number;
+  expectancyIdr: number | null;
+  expectancyPct: number | null;
+  sharpeRatio: number | null;
+  sortinoRatio: number | null;
+  totalFeeSlippageIdr: number;
+  buyHoldMaxDrawdownPct: number;
+  monteCarlo: MonteCarloResult;
+}
+export interface MonteCarloResult {
+  iterations: number; seed: number;
+  p5FinalEquityIdr: number; p95MaxDrawdownPct: number;
+  note: string;
 }
 
 export interface BacktestResult extends BacktestMetrics {
   equityCurve: { ts: string; equityIdr: number }[];
   trades: BacktestTrade[];
+  /** Profit/Loss tiap trade tertutup (untuk walk-forward/edge gate; API boleh menyembunyikan). */
+  closedPnlIdr: number[];
 }
 
 const r2 = (v: number): number => Math.round(v * 100) / 100;
+
+const INTERVAL_MS: Record<string, number> = {
+  "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
+  "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000,
+};
+function annualizedRatios(equity: number[], interval?: string): { sharpe: number | null; sortino: number | null } {
+  const returns: number[] = [];
+  for (let i = 1; i < equity.length; i++) {
+    if (equity[i - 1] > 0 && Number.isFinite(equity[i])) returns.push(equity[i] / equity[i - 1] - 1);
+  }
+  if (returns.length < 2) return { sharpe: null, sortino: null };
+  const mean = returns.reduce((a, b) => a + b, 0) / returns.length;
+  const variance = returns.reduce((a, b) => a + (b - mean) ** 2, 0) / (returns.length - 1);
+  const downside = returns.filter((r) => r < 0);
+  const downsideVar = downside.length
+    ? downside.reduce((a, b) => a + b ** 2, 0) / returns.length : 0;
+  const periodsPerYear = (365.25 * 86_400_000) / (INTERVAL_MS[interval ?? "15m"] ?? 900_000);
+  const ann = Math.sqrt(periodsPerYear);
+  const safe = (v: number) => Number.isFinite(v) ? r2(v) : null;
+  return {
+    sharpe: variance > 0 ? safe((mean / Math.sqrt(variance)) * ann) : null,
+    sortino: downsideVar > 0 ? safe((mean / Math.sqrt(downsideVar)) * ann) : null,
+  };
+}
+/** Bootstrap urutan Profit/Loss trade tertutup, PRNG ber-seed (deterministik). */
+export function monteCarloBootstrap(
+  closedPnlIdr: number[], capitalIdr: number, seedInput = 42, iterationsInput = 1000,
+): MonteCarloResult {
+  const seed = (Math.floor(seedInput) || 42) >>> 0;
+  const iterations = Math.min(5000, Math.max(10, Math.floor(iterationsInput) || 1000));
+  const pnls = closedPnlIdr.filter(Number.isFinite);
+  if (!pnls.length || !(capitalIdr > 0)) {
+    return { iterations, seed, p5FinalEquityIdr: Math.round(capitalIdr || 0),
+      p95MaxDrawdownPct: 0, note: "Belum ada trade tertutup; Monte Carlo belum bermakna." };
+  }
+  let state = seed || 1;
+  const rand = () => { // mulberry32
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const finals: number[] = []; const drawdowns: number[] = [];
+  for (let i = 0; i < iterations; i++) {
+    let equity = capitalIdr; let peak = capitalIdr; let dd = 0;
+    for (let j = 0; j < pnls.length; j++) {
+      equity += pnls[Math.floor(rand() * pnls.length)];
+      peak = Math.max(peak, equity);
+      if (peak > 0) dd = Math.max(dd, ((peak - equity) / peak) * 100);
+    }
+    finals.push(equity); drawdowns.push(dd);
+  }
+  const pctile = (xs: number[], q: number) => {
+    const sorted = [...xs].sort((a, b) => a - b);
+    return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))];
+  };
+  return { iterations, seed, p5FinalEquityIdr: Math.round(pctile(finals, 0.05)),
+    p95MaxDrawdownPct: r2(pctile(drawdowns, 0.95)),
+    note: "Bootstrap urutan Profit/Loss trade tertutup; bukan ramalan dan bukan bukti keuntungan." };
+}
 
 /**
  * Simulasi satu rentang candle. `warmupCloses` = close sebelum
@@ -286,6 +364,13 @@ export function runBacktest(
     .filter((_, i) => i % step === 0 || i === equityPoints.length - 1)
     .map((p) => ({ ts: p.ts, equityIdr: Math.round(p.equityIdr) }));
 
+  const ratios = annualizedRatios([capital, ...equityPoints.map((p) => p.equityIdr)], config.interval);
+  let bhPeak = candles[0]?.close ?? 0; let buyHoldMaxDrawdownPct = 0;
+  for (const c of candles) {
+    bhPeak = Math.max(bhPeak, c.close);
+    if (bhPeak > 0) buyHoldMaxDrawdownPct = Math.max(buyHoldMaxDrawdownPct, ((bhPeak - c.close) / bhPeak) * 100);
+  }
+  const expectancyIdr = closedPnls.length ? realizedPnlIdr / closedPnls.length : null;
   return {
     candleCount: candles.length,
     from: candles[0]?.ts ?? null,
@@ -311,8 +396,16 @@ export function runBacktest(
       candles.length > 1
         ? r2(((candles[candles.length - 1].close - candles[0].close) / candles[0].close) * 100)
         : 0,
+    expectancyIdr: expectancyIdr === null ? null : Math.round(expectancyIdr),
+    expectancyPct: expectancyIdr === null || capital <= 0 ? null : r2((expectancyIdr / capital) * 100),
+    sharpeRatio: ratios.sharpe,
+    sortinoRatio: ratios.sortino,
+    totalFeeSlippageIdr: Math.round(totalFeesIdr + totalExecutionCostIdr),
+    buyHoldMaxDrawdownPct: r2(buyHoldMaxDrawdownPct),
+    monteCarlo: monteCarloBootstrap(closedPnls, capital, config.monteCarloSeed, config.monteCarloIterations),
     equityCurve,
     trades: trades.slice(-50),
+    closedPnlIdr: closedPnls.map((v) => Math.round(v)),
   };
 }
 
@@ -322,6 +415,10 @@ export interface WalkForwardFold extends BacktestMetrics {
 
 export interface WalkForwardResult {
   folds: WalkForwardFold[];
+  outOfSample: {
+    closedTrades: number; netPnlIdr: number; profitFactor: number | null;
+    maxDrawdownPct: number; monteCarlo: MonteCarloResult;
+  };
   /** Persentase segmen dengan return positif. */
   profitableFoldPct: number;
   worstFoldReturnPct: number | null;
@@ -345,21 +442,32 @@ export function runWalkForward(
   const foldsWanted = Math.min(8, Math.max(2, Math.floor(foldCount) || 4));
   const foldSize = Math.floor(candles.length / foldsWanted);
   const folds: WalkForwardFold[] = [];
+  const oosPnls: number[] = [];
   if (foldSize >= 10) {
     for (let i = 0; i < foldsWanted; i++) {
       const start = i * foldSize;
       const end = i === foldsWanted - 1 ? candles.length : start + foldSize;
       const segment = candles.slice(start, end);
       const warmup = candles.slice(0, start).map((c) => c.close);
-      const { equityCurve: _curve, trades: _trades, ...metrics } = runBacktest(
+      const { equityCurve: _curve, trades: _trades, closedPnlIdr, ...metrics } = runBacktest(
         segment, config, warmup,
       );
       folds.push({ fold: i + 1, ...metrics });
+      oosPnls.push(...closedPnlIdr);
     }
   }
   const returns = folds.map((f) => f.totalReturnPct);
+  const oosGrossProfit = oosPnls.filter((v) => v > 0).reduce((a, b) => a + b, 0);
+  const oosGrossLoss = Math.abs(oosPnls.filter((v) => v < 0).reduce((a, b) => a + b, 0));
   return {
     folds,
+    outOfSample: {
+      closedTrades: oosPnls.length,
+      netPnlIdr: Math.round(oosPnls.reduce((a, b) => a + b, 0)),
+      profitFactor: oosGrossLoss > 0 ? r2(oosGrossProfit / oosGrossLoss) : null,
+      maxDrawdownPct: folds.length ? Math.max(...folds.map((f) => f.maxDrawdownPct)) : 0,
+      monteCarlo: monteCarloBootstrap(oosPnls, config.capitalIdr, config.monteCarloSeed, config.monteCarloIterations),
+    },
     profitableFoldPct: folds.length
       ? r2((folds.filter((f) => f.totalReturnPct > 0).length / folds.length) * 100)
       : 0,

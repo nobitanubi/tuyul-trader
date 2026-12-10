@@ -174,9 +174,9 @@ function freshDb(): { db: DatabaseSync; actor: number; user: number; user2: numb
 }
 
 const qrisDataUrl = () => pngDataUrl(makePng(256, 256));
-const proofDataUrl = () =>
+const proofDataUrl = (size = 300) =>
   pngDataUrl(
-    makePng(300, 400, {
+    makePng(size, 400, {
       extraChunks: [pngChunk('tEXt', Buffer.from('Comment\0bukti-rahasia'))],
     }),
   );
@@ -744,7 +744,7 @@ describe('review pembayaran', () => {
       "UPDATE users SET tier = 'Premium', tier_granted_at = ?, tier_expires_at = ? WHERE id = ?",
     ).run(grantedAt, new Date(T0 - DAY).toISOString(), user2);
     const p2 = createPayment(db, user2, { planId: plan.id, method: 'bank' }, T0);
-    submitPaymentProof(db, user2, p2.id, proofDataUrl());
+    submitPaymentProof(db, user2, p2.id, proofDataUrl(500));
     const approved2 = reviewPayment(db, p2.id, { decision: 'approved' }, actor, T0);
     assert.equal(Date.parse(approved2.premiumExpiresAt as string), T0 + 30 * DAY);
     const row2 = db

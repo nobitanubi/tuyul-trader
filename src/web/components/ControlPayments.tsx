@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { api } from "../api";
 import { num, rp } from "../format";
 import { ConfirmDialog } from "./controls";
+import { ControlPackages } from "./ControlPackages";
+import type { EntitlementPackage } from "../types";
 import { MoneyInput } from "./MoneyInput";
 import { Toggle } from "./ui";
 import { CheckIcon, CloseIcon, CrownIcon, EyeIcon, InfoIcon, WarningIcon } from "./icons";
@@ -35,10 +37,12 @@ interface CtrlPayment {
   reviewedAt: string | null;
   reviewNote: string | null;
   premiumExpiresAt: string | null;
+  proofDuplicate?: { invoiceId: string; status: PaymentStatus } | null;
 }
 
 interface CtrlPlan {
   id: string | number;
+  packageKey?: "premium" | null;
   name: string;
   priceIdr: number;
   durationDays: number;
@@ -64,6 +68,7 @@ interface CtrlSettings {
 
 interface CtrlPaymentsData {
   settings: CtrlSettings;
+  packages?: EntitlementPackage[];
   plans: CtrlPlan[];
   payments: CtrlPayment[];
   totals: { pending: number; approved: number; rejected: number };
@@ -200,6 +205,7 @@ export function ControlPayments({ onNotice, onError, onChanged }: ControlPayment
   const [planSortOrder, setPlanSortOrder] = useState("");
   const [planActive, setPlanActive] = useState(true);
   const planNameRef = useRef<HTMLInputElement | null>(null);
+  const planFormRef = useRef<HTMLFormElement | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<"all" | PaymentStatus>("all");
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
@@ -355,6 +361,16 @@ export function ControlPayments({ onNotice, onError, onChanged }: ControlPayment
     setPlanActive(true);
   };
 
+  const focusPlanForm = () => {
+    planFormRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    window.setTimeout(() => planNameRef.current?.focus(), 250);
+  };
+
+  const startAddPlan = () => {
+    resetPlanForm();
+    focusPlanForm();
+  };
+
   const startEditPlan = (plan: CtrlPlan) => {
     setEditingPlanId(plan.id);
     setPlanName(plan.name);
@@ -362,7 +378,7 @@ export function ControlPayments({ onNotice, onError, onChanged }: ControlPayment
     setPlanDuration(String(plan.durationDays));
     setPlanSortOrder(String(plan.sortOrder));
     setPlanActive(plan.active);
-    planNameRef.current?.focus();
+    focusPlanForm();
   };
 
   const savePlan = async () => {
@@ -560,9 +576,203 @@ export function ControlPayments({ onNotice, onError, onChanged }: ControlPayment
         Menunggu {num(data.totals.pending)} · Disetujui {num(data.totals.approved)} ·
         Ditolak {num(data.totals.rejected)}
       </p>
+      <nav className="ctrl-payment-jump" aria-label="Bagian pembayaran Premium">
+        <a href="#katalog-paket">Katalog Paket</a>
+        <a href="#daftar-paket-langganan">Opsi Durasi Premium</a>
+        <a href="#metode-pembayaran">Metode pembayaran</a>
+        <a href="#pembayaran-masuk">Pembayaran masuk</a>
+      </nav>
+
+      <ControlPackages
+        packages={data.packages ?? []}
+        busy={busy}
+        setBusy={setBusy}
+        onNotice={onNotice}
+        onError={onError}
+        onChanged={async () => { await load(); onChanged?.(); }}
+      />
+
+      {/* ---------- Opsi durasi Premium tambahan ---------- */}
+      <div className="ctrl-payment-block ctrl-payment-plans-block" id="daftar-paket-langganan">
+        <div className="ctrl-payment-block-head">
+          <div>
+            <h4 className="ctrl-payment-subtitle">Opsi Durasi Premium</h4>
+            <p className="ctrl-payment-hint">
+              Opsi harga/durasi tambahan untuk paket Premium di atas.
+              {sortedPlans.length === 0
+                ? " Belum ada opsi durasi."
+                : ` ${num(sortedPlans.length)} opsi · ${num(sortedPlans.filter((plan) => plan.active).length)} aktif tampil di checkout pengguna.`}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary ctrl-payment-add-plan"
+            disabled={busy !== null}
+            onClick={startAddPlan}
+          >
+            + Tambah opsi durasi
+          </button>
+        </div>
+        {sortedPlans.length === 0 ? (
+          <div className="ctrl-payment-empty" role="status">
+            <p>
+              <InfoIcon className="inline-icon" /> Belum ada opsi durasi Premium.
+              Isi harga + durasi di Katalog Paket Premium, atau tambah opsi durasi
+              tambahan di sini.
+            </p>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy !== null}
+              onClick={startAddPlan}
+            >
+              Tambah opsi durasi pertama
+            </button>
+          </div>
+        ) : (
+          <ul className="ctrl-payment-plan-list">
+            {sortedPlans.map((plan) => (
+              <li key={String(plan.id)} className="ctrl-payment-plan">
+                <div className="ctrl-payment-plan-main">
+                  <span className="ctrl-payment-plan-name-row">
+                    <span className="ctrl-payment-plan-name">{plan.name}</span>
+                    <span className={`ctrl-payment-plan-status${plan.active ? " is-active" : ""}`}>
+                      {plan.active ? "Aktif" : "Nonaktif"}
+                    </span>
+                  </span>
+                  <span className="ctrl-payment-plan-meta">
+                    {rp(plan.priceIdr)} · {num(plan.durationDays)} hari · urutan tampil{" "}
+                    {num(plan.sortOrder)}
+                  </span>
+                </div>
+                {plan.packageKey === "premium" ? (
+                  <span className="ctrl-payment-plan-meta">Mengikuti Katalog Paket Premium — edit di atas.</span>
+                ) : (
+                <div className="ctrl-payment-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={busy !== null}
+                    onClick={() => startEditPlan(plan)}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={busy !== null}
+                    aria-busy={busy === `plan-toggle-${String(plan.id)}`}
+                    onClick={() => void togglePlanActive(plan)}
+                  >
+                    {plan.active ? "Nonaktifkan" : "Aktifkan"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger-ghost"
+                    disabled={busy !== null}
+                    onClick={() => askDeletePlan(plan)}
+                  >
+                    Hapus
+                  </button>
+                </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <form
+          ref={planFormRef}
+          className="ctrl-payment-plan-form"
+          aria-label={editingPlanId === null ? "Tambah opsi durasi Premium" : "Edit opsi durasi Premium"}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void savePlan();
+          }}
+        >
+          <h5 className="ctrl-payment-form-title">
+            {editingPlanId === null ? "Tambah opsi durasi Premium" : `Edit opsi durasi: ${planName || "opsi terpilih"}`}
+          </h5>
+          <label className="field" htmlFor={`${uid}-plan-name`}>
+            <span>Nama paket</span>
+            <input
+              ref={planNameRef}
+              id={`${uid}-plan-name`}
+              type="text"
+              autoComplete="off"
+              value={planName}
+              disabled={busy !== null}
+              onChange={(e) => setPlanName(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>Harga (Rp)</span>
+            <MoneyInput value={planPrice} onChange={setPlanPrice} />
+          </label>
+          <label className="field" htmlFor={`${uid}-plan-duration`}>
+            <span>Durasi (hari)</span>
+            <input
+              id={`${uid}-plan-duration`}
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              value={planDuration}
+              disabled={busy !== null}
+              onChange={(e) => setPlanDuration(e.target.value.replace(/\D/g, ""))}
+            />
+          </label>
+          <label className="field" htmlFor={`${uid}-plan-sort`}>
+            <span>Urutan tampil</span>
+            <input
+              id={`${uid}-plan-sort`}
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              value={planSortOrder}
+              disabled={busy !== null}
+              onChange={(e) =>
+                setPlanSortOrder(e.target.value.replace(/[^0-9-]/g, ""))
+              }
+            />
+          </label>
+          <div className="ctrl-payment-toggle-row">
+            <span className="ctrl-payment-toggle-label">Paket aktif</span>
+            <Toggle
+              checked={planActive}
+              onChange={setPlanActive}
+              label="Paket aktif"
+              disabled={busy !== null}
+            />
+          </div>
+          <div className="ctrl-payment-actions">
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={busy !== null}
+              aria-busy={busy === "plan-save"}
+            >
+              {busy === "plan-save"
+                ? "Menyimpan…"
+                : editingPlanId === null
+                  ? "Tambah paket"
+                  : "Simpan paket"}
+            </button>
+            {editingPlanId !== null && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busy !== null}
+                onClick={resetPlanForm}
+              >
+                Batal edit
+              </button>
+            )}
+          </div>
+        </form>
+      </div>
 
       {/* ---------- Pengaturan metode pembayaran ---------- */}
-      <div className="ctrl-payment-block">
+      <div className="ctrl-payment-block" id="metode-pembayaran">
         <h4 className="ctrl-payment-subtitle">Pengaturan metode pembayaran</h4>
 
         <div className="ctrl-payment-toggle-row">
@@ -709,148 +919,8 @@ export function ControlPayments({ onNotice, onError, onChanged }: ControlPayment
         </button>
       </div>
 
-      {/* ---------- Paket Premium ---------- */}
-      <div className="ctrl-payment-block">
-        <h4 className="ctrl-payment-subtitle">Paket Premium</h4>
-        {sortedPlans.length === 0 ? (
-          <p className="ctrl-payment-note" role="status">
-            <InfoIcon className="inline-icon" /> Belum ada paket. Tambahkan paket
-            lewat form di bawah supaya pengguna bisa membeli Premium.
-          </p>
-        ) : (
-          <ul className="ctrl-payment-plan-list">
-            {sortedPlans.map((plan) => (
-              <li key={String(plan.id)} className="ctrl-payment-plan">
-                <div className="ctrl-payment-plan-main">
-                  <span className="ctrl-payment-plan-name">{plan.name}</span>
-                  <span className="ctrl-payment-plan-meta">
-                    {rp(plan.priceIdr)} · {num(plan.durationDays)} hari · urutan{" "}
-                    {num(plan.sortOrder)} · {plan.active ? "Aktif" : "Nonaktif"}
-                  </span>
-                </div>
-                <div className="ctrl-payment-actions">
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={busy !== null}
-                    onClick={() => startEditPlan(plan)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={busy !== null}
-                    aria-busy={busy === `plan-toggle-${String(plan.id)}`}
-                    onClick={() => void togglePlanActive(plan)}
-                  >
-                    {plan.active ? "Nonaktifkan" : "Aktifkan"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger-ghost"
-                    disabled={busy !== null}
-                    onClick={() => askDeletePlan(plan)}
-                  >
-                    Hapus
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        <form
-          className="ctrl-payment-plan-form"
-          aria-label={editingPlanId === null ? "Tambah paket Premium" : "Edit paket Premium"}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void savePlan();
-          }}
-        >
-          <h5 className="ctrl-payment-form-title">
-            {editingPlanId === null ? "Tambah paket" : "Edit paket"}
-          </h5>
-          <label className="field" htmlFor={`${uid}-plan-name`}>
-            <span>Nama paket</span>
-            <input
-              ref={planNameRef}
-              id={`${uid}-plan-name`}
-              type="text"
-              autoComplete="off"
-              value={planName}
-              disabled={busy !== null}
-              onChange={(e) => setPlanName(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>Harga (Rp)</span>
-            <MoneyInput value={planPrice} onChange={setPlanPrice} />
-          </label>
-          <label className="field" htmlFor={`${uid}-plan-duration`}>
-            <span>Durasi (hari)</span>
-            <input
-              id={`${uid}-plan-duration`}
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              value={planDuration}
-              disabled={busy !== null}
-              onChange={(e) => setPlanDuration(e.target.value.replace(/\D/g, ""))}
-            />
-          </label>
-          <label className="field" htmlFor={`${uid}-plan-sort`}>
-            <span>Urutan tampil</span>
-            <input
-              id={`${uid}-plan-sort`}
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              value={planSortOrder}
-              disabled={busy !== null}
-              onChange={(e) =>
-                setPlanSortOrder(e.target.value.replace(/[^0-9-]/g, ""))
-              }
-            />
-          </label>
-          <div className="ctrl-payment-toggle-row">
-            <span className="ctrl-payment-toggle-label">Paket aktif</span>
-            <Toggle
-              checked={planActive}
-              onChange={setPlanActive}
-              label="Paket aktif"
-              disabled={busy !== null}
-            />
-          </div>
-          <div className="ctrl-payment-actions">
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={busy !== null}
-              aria-busy={busy === "plan-save"}
-            >
-              {busy === "plan-save"
-                ? "Menyimpan…"
-                : editingPlanId === null
-                  ? "Tambah paket"
-                  : "Simpan paket"}
-            </button>
-            {editingPlanId !== null && (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                disabled={busy !== null}
-                onClick={resetPlanForm}
-              >
-                Batal edit
-              </button>
-            )}
-          </div>
-        </form>
-      </div>
-
       {/* ---------- Pembayaran masuk ---------- */}
-      <div className="ctrl-payment-block">
+      <div className="ctrl-payment-block" id="pembayaran-masuk">
         <h4 className="ctrl-payment-subtitle">Pembayaran masuk</h4>
         <div
           className="ctrl-payment-filters"
@@ -902,6 +972,11 @@ export function ControlPayments({ onNotice, onError, onChanged }: ControlPayment
                     <span className="ctrl-payment-item-breakdown">
                       {" "}
                       ({rp(payment.amountIdr)} + kode unik {rp(payment.uniqueCode)})
+                      {payment.proofDuplicate && (
+                        <span className="ctrl-payment-plan-status" role="alert">
+                          Bukti sama dengan invoice {payment.proofDuplicate.invoiceId} ({payment.proofDuplicate.status}) — periksa sebelum menyetujui.
+                        </span>
+                      )}
                     </span>
                   </p>
                   <p className="ctrl-payment-item-meta">

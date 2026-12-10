@@ -14,6 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+import { base32Decode, totpCodeAt } from '../src/server/auth.js';
 const PW = 'kata-sandi-pembayaran-tes-123';
 
 function crc32(buf: Buffer): number {
@@ -77,6 +78,19 @@ const post = (path: string, body: unknown, cookie?: string) =>
 const patch = (path: string, body: unknown, cookie?: string) =>
   api(path, { method: 'PATCH', body: JSON.stringify(body), cookie });
 const cookieOf = (res: { headers: Headers }) => (res.headers.get('set-cookie') ?? '').split(';')[0];
+
+async function loginAdmin(): Promise<string> {
+  const login = await post('/api/auth/login', { username: 'nobi', password: PW });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  const cookie = cookieOf(login);
+  const setup = await post('/api/auth/totp/setup', { password: PW }, cookie);
+  assert.equal(setup.status, 200, JSON.stringify(setup.body));
+  const secret = base32Decode(setup.body.secret);
+  const confirm = await post('/api/auth/totp/confirm',
+    { code: totpCodeAt(secret, Math.floor(Date.now() / 30_000)) }, cookie);
+  assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
+  return cookie;
+}
 async function register(username: string): Promise<string> {
   const res = await post('/api/auth/register', {
     username, password: PW, confirmPassword: PW, acceptTerms: true,
@@ -93,7 +107,7 @@ before(async () => {
     ...process.env, PORT: String(port), DB_PATH: join(tempDir, 'tuyul-test.db'),
     TUYUL_MASTER_KEY_FILE: join(tempDir, 'master.key'),
     TUYUL_LOGIN_PASSWORD: PW,
-    TUYUL_ADMIN_USERNAMES: 'pemilikbayar',
+    TUYUL_ADMIN_USERNAMES: 'nobi',
   };
   for (const key of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'VERCEL',
     'BINANCE_TESTNET_API_KEY', 'BINANCE_TESTNET_API_SECRET', 'TUYUL_MASTER_KEY']) delete env[key];
@@ -120,7 +134,7 @@ describe('rute pembayaran manual QRIS/transfer', () => {
   let paymentId = 0;
 
   it('checkout belum tersedia sebelum owner konfigurasi; ctrl owner-only', async () => {
-    owner = await register('pemilikbayar');
+    owner = await loginAdmin();
     user = await register('pembeli1');
     other = await register('pembeli2');
     const config = await api('/api/payments/config', { cookie: user });

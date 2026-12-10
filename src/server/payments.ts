@@ -19,6 +19,8 @@
 
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { entitlementPackage } from "./entitlement.js";
+import { deleteImage, getImageDataUrl, putImage } from "./images.js";
 
 // ------------------------------------------------------------------- error
 
@@ -72,6 +74,7 @@ export interface PaymentSettings {
 
 export interface PaymentPlan {
   id: number;
+  packageKey: "premium" | null;
   name: string;
   priceIdr: number;
   durationDays: number;
@@ -111,6 +114,8 @@ export interface PublicPayment {
   premiumExpiresAt: string | null;
   provider: string;
   providerReference: string | null;
+  /** Bukti sama pernah dipakai invoice lain (peringatan operator). */
+  proofDuplicate: { invoiceId: string; status: PaymentStatus } | null;
 }
 
 export interface PublicPaymentConfig {
@@ -186,6 +191,7 @@ export function ensurePaymentSchema(db: DatabaseSync): void {
       qris_enabled          INTEGER NOT NULL DEFAULT 0,
       bank_enabled          INTEGER NOT NULL DEFAULT 0,
       qris_image_data_url   TEXT,
+      qris_image_path       TEXT,
       qris_image_mime       TEXT,
       qris_image_width      INTEGER,
       qris_image_height     INTEGER,
@@ -204,6 +210,7 @@ export function ensurePaymentSchema(db: DatabaseSync): void {
       duration_days INTEGER NOT NULL CHECK (duration_days > 0),
       active        INTEGER NOT NULL DEFAULT 1,
       sort_order    INTEGER NOT NULL DEFAULT 0,
+      package_key   TEXT,
       created_at    TEXT    NOT NULL,
       updated_at    TEXT    NOT NULL
     );
@@ -221,6 +228,7 @@ export function ensurePaymentSchema(db: DatabaseSync): void {
       status                TEXT    NOT NULL DEFAULT 'pending'
                             CHECK (status IN ('pending','approved','rejected','cancelled')),
       proof_image_data_url  TEXT,
+      proof_image_path      TEXT,
       proof_mime            TEXT,
       proof_width           INTEGER,
       proof_height          INTEGER,
@@ -251,6 +259,7 @@ export function ensurePaymentSchema(db: DatabaseSync): void {
     qris_enabled: "INTEGER NOT NULL DEFAULT 0",
     bank_enabled: "INTEGER NOT NULL DEFAULT 0",
     qris_image_data_url: "TEXT",
+    qris_image_path: "TEXT",
     qris_image_mime: "TEXT",
     qris_image_width: "INTEGER",
     qris_image_height: "INTEGER",
@@ -268,6 +277,7 @@ export function ensurePaymentSchema(db: DatabaseSync): void {
     duration_days: "INTEGER NOT NULL DEFAULT 0",
     active: "INTEGER NOT NULL DEFAULT 1",
     sort_order: "INTEGER NOT NULL DEFAULT 0",
+    package_key: "TEXT",
     created_at: "TEXT NOT NULL DEFAULT ''",
     updated_at: "TEXT NOT NULL DEFAULT ''",
   });
@@ -276,6 +286,7 @@ export function ensurePaymentSchema(db: DatabaseSync): void {
     plan_name: "TEXT NOT NULL DEFAULT ''",
     duration_days: "INTEGER NOT NULL DEFAULT 0",
     proof_image_data_url: "TEXT",
+    proof_image_path: "TEXT",
     proof_mime: "TEXT",
     proof_width: "INTEGER",
     proof_height: "INTEGER",
@@ -785,6 +796,7 @@ interface SettingsRow {
   qris_enabled: number;
   bank_enabled: number;
   qris_image_data_url: string | null;
+  qris_image_path?: string | null;
   qris_image_mime: string | null;
   qris_image_width: number | null;
   qris_image_height: number | null;
@@ -805,7 +817,7 @@ function settingsRow(db: DatabaseSync): SettingsRow {
 
 export function getPaymentSettings(db: DatabaseSync): PaymentSettings {
   const row = settingsRow(db);
-  const configured = Boolean(row.qris_image_data_url);
+  const configured = Boolean(row.qris_image_path || row.qris_image_data_url);
   return {
     qrisEnabled: row.qris_enabled === 1,
     bankEnabled: row.bank_enabled === 1,
@@ -839,9 +851,10 @@ export function getQrisImage(
   updatedAt: string | null;
 } | null {
   const row = settingsRow(db);
-  if (!row.qris_image_data_url) return null;
+  const dataUrl = getImageDataUrl(db, row.qris_image_path) ?? row.qris_image_data_url;
+  if (!dataUrl) return null;
   return {
-    imageDataUrl: row.qris_image_data_url,
+    imageDataUrl: dataUrl,
     mime: (row.qris_image_mime ?? "image/png") as ImageMime,
     width: row.qris_image_width ?? 0,
     height: row.qris_image_height ?? 0,
@@ -913,7 +926,7 @@ export function updatePaymentSettings(
       });
       changed.push("accountHolder");
     }
-    const hasImage = image === undefined ? Boolean(row.qris_image_data_url) : image !== null;
+    const hasImage = image === undefined ? Boolean(row.qris_image_path || row.qris_image_data_url) : image !== null;
     if (next.qrisEnabled && !hasImage) {
       throw bad("QRIS hanya bisa diaktifkan bila gambar QRIS sudah diunggah");
     }
@@ -940,9 +953,10 @@ export function updatePaymentSettings(
         now,
       );
     } else if (image === null) {
+      deleteImage(db, row.qris_image_path);
       db.prepare(
         `UPDATE payment_settings SET qris_enabled = ?, bank_enabled = ?,
-           qris_image_data_url = NULL, qris_image_mime = NULL,
+           qris_image_data_url = NULL, qris_image_path = NULL, qris_image_mime = NULL,
            qris_image_width = NULL, qris_image_height = NULL,
            qris_image_bytes = NULL, qris_image_sha256 = NULL,
            qris_image_updated_at = NULL,
@@ -957,9 +971,15 @@ export function updatePaymentSettings(
         now,
       );
     } else {
+      const path = putImage(db, {
+        kind: "qris", ownerUserId: optionalActor(actorId), dataUrl: image.dataUrl,
+        mime: image.mime, width: image.width, height: image.height,
+        bytes: image.bytes, sha256: image.sha256,
+      });
+      if (row.qris_image_path && row.qris_image_path !== path) deleteImage(db, row.qris_image_path);
       db.prepare(
         `UPDATE payment_settings SET qris_enabled = ?, bank_enabled = ?,
-           qris_image_data_url = ?, qris_image_mime = ?, qris_image_width = ?,
+           qris_image_data_url = NULL, qris_image_path = ?, qris_image_mime = ?, qris_image_width = ?,
            qris_image_height = ?, qris_image_bytes = ?, qris_image_sha256 = ?,
            qris_image_updated_at = ?,
            bank_name = ?, account_number = ?, account_holder = ?, updated_at = ?
@@ -967,7 +987,7 @@ export function updatePaymentSettings(
       ).run(
         next.qrisEnabled ? 1 : 0,
         next.bankEnabled ? 1 : 0,
-        image.dataUrl,
+        path,
         image.mime,
         image.width,
         image.height,
@@ -1003,6 +1023,7 @@ export function updatePaymentSettings(
 
 interface PlanRow {
   id: number;
+  package_key?: string | null;
   name: string;
   price_idr: number;
   duration_days: number;
@@ -1014,6 +1035,7 @@ interface PlanRow {
 
 const toPlan = (row: PlanRow): PaymentPlan => ({
   id: row.id,
+  packageKey: row.package_key === "premium" ? "premium" : null,
   name: row.name,
   priceIdr: row.price_idr,
   durationDays: row.duration_days,
@@ -1023,13 +1045,48 @@ const toPlan = (row: PlanRow): PaymentPlan => ({
   updatedAt: row.updated_at,
 });
 
+/**
+ * Satukan katalog Premium dengan checkout: harga+durasi katalog
+ * menjadi satu opsi pembayaran package_key='premium'. Opsi manual
+ * lain tetap opsi durasi Premium tambahan. Premium nonaktif atau
+ * harga/durasi kosong -> opsi katalog nonaktif.
+ */
+export function syncPremiumCatalogPlan(db: DatabaseSync): void {
+  ensurePaymentSchema(db);
+  const pkg = entitlementPackage(db, "premium");
+  const row = db.prepare(
+    "SELECT * FROM payment_plans WHERE package_key = 'premium' ORDER BY id LIMIT 1",
+  ).get() as PlanRow | undefined;
+  const now = iso(Date.now());
+  if (pkg.active && pkg.priceIdr !== null && pkg.durationDays !== null) {
+    const name = `${pkg.name} ${pkg.durationDays} hari`;
+    if (!row) {
+      db.prepare(
+        `INSERT INTO payment_plans (name, price_idr, duration_days, active, sort_order, package_key, created_at, updated_at)
+         VALUES (?, ?, ?, 1, -1000, 'premium', ?, ?)`,
+      ).run(name, pkg.priceIdr, pkg.durationDays, now, now);
+    } else if (row.name !== name || row.price_idr !== pkg.priceIdr ||
+      row.duration_days !== pkg.durationDays || row.active !== 1) {
+      db.prepare(
+        `UPDATE payment_plans SET name=?, price_idr=?, duration_days=?, active=1, sort_order=-1000, updated_at=? WHERE id=?`,
+      ).run(name, pkg.priceIdr, pkg.durationDays, now, row.id);
+    }
+  } else if (row && row.active === 1) {
+    db.prepare("UPDATE payment_plans SET active=0, updated_at=? WHERE id=?").run(now, row.id);
+  }
+}
+
 export function listPaymentPlans(
   db: DatabaseSync,
   opts: { activeOnly?: boolean } = {},
 ): PaymentPlan[] {
   ensurePaymentSchema(db);
+  syncPremiumCatalogPlan(db);
+  const premiumActive = entitlementPackage(db, "premium").active;
   const rows = (
-    opts.activeOnly
+    opts.activeOnly && !premiumActive
+      ? []
+      : opts.activeOnly
       ? db
           .prepare(
             "SELECT * FROM payment_plans WHERE active = 1 ORDER BY sort_order, id",
@@ -1153,6 +1210,9 @@ export function updatePaymentPlan(
   requireId(id, "Paket");
   if (!input || typeof input !== "object") throw bad("Data paket tidak valid");
   const row = planRow(db, id);
+  if (row.package_key === "premium") {
+    throw bad("Opsi ini mengikuti katalog paket Premium. Edit nama, harga, durasi, atau status aktifnya di Katalog Paket.");
+  }
   const fields = validatePlanFields(input, {
     name: row.name,
     priceIdr: row.price_idr,
@@ -1189,6 +1249,9 @@ export function deletePaymentPlan(
 ): { deleted: boolean; deactivated: boolean } {
   requireId(id, "Paket");
   const row = planRow(db, id);
+  if (row.package_key === "premium") {
+    throw bad("Opsi ini mengikuti katalog paket Premium. Nonaktifkan atau ubah harganya di Katalog Paket.");
+  }
   const used = db
     .prepare("SELECT COUNT(*) AS c FROM payments WHERE plan_id = ?")
     .get(id) as { c: number };
@@ -1261,6 +1324,7 @@ interface PaymentRow {
   method: PaymentMethod;
   status: PaymentStatus;
   proof_image_data_url: string | null;
+  proof_image_path?: string | null;
   proof_mime: string | null;
   proof_width: number | null;
   proof_height: number | null;
@@ -1287,8 +1351,20 @@ function paymentSelect(db: DatabaseSync): string {
   return `SELECT payments.*, ${username} FROM payments`;
 }
 
-function toPublicPayment(row: PaymentRow): PublicPayment {
-  const hasProof = Boolean(row.proof_image_data_url);
+function proofDuplicateOf(db: DatabaseSync | undefined, row: PaymentRow) {
+  if (!db || !row.proof_sha256) return null;
+  try {
+    const other = db.prepare(
+      `SELECT invoice_id, status FROM payments
+       WHERE proof_sha256 = ? AND id != ? AND status IN ('pending','approved')
+       ORDER BY id LIMIT 1`,
+    ).get(row.proof_sha256, row.id) as { invoice_id: string; status: PaymentStatus } | undefined;
+    return other ? { invoiceId: other.invoice_id, status: other.status } : null;
+  } catch { return null; }
+}
+
+function toPublicPayment(row: PaymentRow, db?: DatabaseSync): PublicPayment {
+  const hasProof = Boolean(row.proof_image_path || row.proof_image_data_url);
   return {
     id: row.id,
     invoiceId: row.invoice_id,
@@ -1321,6 +1397,7 @@ function toPublicPayment(row: PaymentRow): PublicPayment {
     premiumExpiresAt: row.premium_expires_at,
     provider: row.provider ?? "manual",
     providerReference: row.provider_reference,
+    proofDuplicate: proofDuplicateOf(db, row),
   };
 }
 
@@ -1339,7 +1416,7 @@ function expireStalePending(db: DatabaseSync, nowMs: number): void {
   const stale = db
     .prepare(
       `SELECT id, invoice_id, user_id FROM payments
-       WHERE status = 'pending' AND proof_image_data_url IS NULL AND expires_at <= ?`,
+       WHERE status = 'pending' AND proof_image_data_url IS NULL AND proof_image_path IS NULL AND expires_at <= ?`,
     )
     .all(iso(nowMs)) as { id: number; invoice_id: string; user_id: number }[];
   for (const row of stale) {
@@ -1392,6 +1469,10 @@ export function createPayment(
   const nowMs = toMs(now);
   return withTransaction(db, () => {
     ensurePaymentSchema(db);
+    syncPremiumCatalogPlan(db);
+    if (!entitlementPackage(db, "premium").active) {
+      throw conflict("Paket Premium sedang dinonaktifkan pemilik platform");
+    }
     if (tableColumns(db, "users").size > 0) {
       const user = db.prepare("SELECT id FROM users WHERE id = ?").get(userId);
       if (!user) throw notFound("Pengguna tidak ditemukan");
@@ -1423,7 +1504,7 @@ export function createPayment(
     if (existing) {
       throw conflict(
         "Masih ada pembayaran pending. Selesaikan atau batalkan dulu sebelum membuat yang baru.",
-        toPublicPayment(existing),
+        toPublicPayment(existing, db),
       );
     }
     const pendingTotals = new Set(
@@ -1443,7 +1524,7 @@ export function createPayment(
       }
     }
     if (uniqueCode === 0) {
-      throw conflict("Nominal unik pembayaran sedang penuh, coba lagi nanti");
+      throw conflict("Kode unik pembayaran 1–999 untuk nominal ini sedang penuh dipakai pembayaran pending lain. Coba lagi nanti setelah ada yang selesai/kedaluwarsa.");
     }
     const invoiceId = newInvoiceId(db, nowMs);
     const createdAt = iso(nowMs);
@@ -1471,7 +1552,7 @@ export function createPayment(
         createdAt,
       );
     const payment = toPublicPayment(
-      paymentRowById(db, Number(inserted.lastInsertRowid)) as PaymentRow,
+      paymentRowById(db, Number(inserted.lastInsertRowid)) as PaymentRow, db,
     );
     audit(
       db,
@@ -1503,7 +1584,7 @@ export function listPaymentsForUser(db: DatabaseSync, userId: number): PublicPay
       `${paymentSelect(db)} WHERE payments.user_id = ? ORDER BY payments.created_at DESC, payments.id DESC`,
     )
     .all(userId) as unknown as PaymentRow[];
-  return rows.map(toPublicPayment);
+  return rows.map((row) => toPublicPayment(row, db));
 }
 
 export function getPaymentForUser(
@@ -1515,7 +1596,7 @@ export function getPaymentForUser(
   requireId(paymentId, "Pembayaran");
   const row = paymentRowById(db, paymentId);
   if (!row || row.user_id !== userId) return null;
-  return toPublicPayment(row);
+  return toPublicPayment(row, db);
 }
 
 export function cancelPayment(
@@ -1528,7 +1609,7 @@ export function cancelPayment(
   return withTransaction(db, () => {
     const row = paymentRowById(db, paymentId);
     if (!row || row.user_id !== userId) throw notFound("Pembayaran tidak ditemukan");
-    if (row.status === "cancelled") return toPublicPayment(row);
+    if (row.status === "cancelled") return toPublicPayment(row, db);
     if (row.status !== "pending") {
       throw conflict("Hanya pembayaran pending yang bisa dibatalkan");
     }
@@ -1541,7 +1622,7 @@ export function cancelPayment(
       { paymentId, invoiceId: row.invoice_id, userId },
       userId,
     );
-    return toPublicPayment(paymentRowById(db, paymentId) as PaymentRow);
+    return toPublicPayment(paymentRowById(db, paymentId) as PaymentRow, db);
   });
 }
 
@@ -1565,14 +1646,30 @@ export function submitPaymentProof(
       maxDimension: 4096,
       label: "Bukti pembayaran",
     });
+    const duplicate = db.prepare(
+      `SELECT invoice_id FROM payments
+       WHERE proof_sha256 = ? AND id != ? AND status IN ('pending','approved')
+       ORDER BY id LIMIT 1`,
+    ).get(image.sha256, paymentId) as { invoice_id: string } | undefined;
+    if (duplicate) {
+      throw conflict(
+        `Bukti pembayaran ini sudah dipakai untuk invoice ${duplicate.invoice_id}. Unggah bukti transfer yang berbeda untuk invoice ini.`,
+      );
+    }
     const submittedAt = iso(Date.now());
+    const path = putImage(db, {
+      kind: "proof", ownerUserId: userId, dataUrl: image.dataUrl,
+      mime: image.mime, width: image.width, height: image.height,
+      bytes: image.bytes, sha256: image.sha256,
+    });
+    if (row.proof_image_path && row.proof_image_path !== path) deleteImage(db, row.proof_image_path);
     db.prepare(
-      `UPDATE payments SET proof_image_data_url = ?, proof_mime = ?,
+      `UPDATE payments SET proof_image_data_url = NULL, proof_image_path = ?, proof_mime = ?,
          proof_width = ?, proof_height = ?, proof_bytes = ?, proof_sha256 = ?,
          proof_submitted_at = ?, updated_at = ?
        WHERE id = ? AND status = 'pending'`,
     ).run(
-      image.dataUrl,
+      path,
       image.mime,
       image.width,
       image.height,
@@ -1594,11 +1691,11 @@ export function submitPaymentProof(
         height: image.height,
         bytes: image.bytes,
         sha256: image.sha256,
-        replaced: Boolean(row.proof_image_data_url),
+        replaced: Boolean(row.proof_image_path || row.proof_image_data_url),
       },
       userId,
     );
-    return toPublicPayment(paymentRowById(db, paymentId) as PaymentRow);
+    return toPublicPayment(paymentRowById(db, paymentId) as PaymentRow, db);
   });
 }
 
@@ -1626,7 +1723,7 @@ export function listPaymentsForCtrl(
           )
           .all()
   ) as unknown as PaymentRow[];
-  return rows.map(toPublicPayment);
+  return rows.map((row) => toPublicPayment(row, db));
 }
 
 /** Bukti tersimpan untuk review operator; otorisasi dicek pemanggil. */
@@ -1644,9 +1741,10 @@ export function getPaymentProof(
 } | null {
   requireId(paymentId, "Pembayaran");
   const row = paymentRowById(db, paymentId);
-  if (!row || !row.proof_image_data_url) return null;
+  const dataUrl = row ? getImageDataUrl(db, row.proof_image_path) ?? row.proof_image_data_url : null;
+  if (!row || !dataUrl) return null;
   return {
-    imageDataUrl: row.proof_image_data_url,
+    imageDataUrl: dataUrl,
     mime: (row.proof_mime ?? "image/png") as ImageMime,
     width: row.proof_width ?? 0,
     height: row.proof_height ?? 0,
@@ -1683,7 +1781,7 @@ export function reviewPayment(
     if (!row) throw notFound("Pembayaran tidak ditemukan");
     // Idempoten: keputusan sama atas pembayaran final dikembalikan apa
     // adanya (tanpa memperpanjang Premium lagi, tanpa audit baru).
-    if (row.status === input.decision) return toPublicPayment(row);
+    if (row.status === input.decision) return toPublicPayment(row, db);
     if (row.status !== "pending") {
       throw conflict(
         `Pembayaran sudah ${row.status} dan tidak bisa diubah keputusannya`,
@@ -1708,10 +1806,21 @@ export function reviewPayment(
         optionalActor(actorId),
         nowMs,
       );
-      return toPublicPayment(paymentRowById(db, paymentId) as PaymentRow);
+      return toPublicPayment(paymentRowById(db, paymentId) as PaymentRow, db);
     }
     // approved
-    if (!row.proof_image_data_url) {
+    const duplicateApproved = row.proof_sha256
+      ? db.prepare(
+          `SELECT invoice_id FROM payments
+           WHERE proof_sha256 = ? AND id != ? AND status = 'approved' ORDER BY id LIMIT 1`,
+        ).get(row.proof_sha256, paymentId) as { invoice_id: string } | undefined
+      : undefined;
+    if (duplicateApproved) {
+      throw conflict(
+        `Bukti ini sudah dipakai untuk invoice ${duplicateApproved.invoice_id} yang disetujui. Pembayaran ini tidak bisa disetujui dengan bukti yang sama.`,
+      );
+    }
+    if (!row.proof_image_path && !row.proof_image_data_url) {
       throw conflict("Pembayaran tanpa bukti tidak bisa disetujui");
     }
     const userCols = tableColumns(db, "users");
@@ -1806,6 +1915,6 @@ export function reviewPayment(
       optionalActor(actorId),
       nowMs,
     );
-    return toPublicPayment(paymentRowById(db, paymentId) as PaymentRow);
+    return toPublicPayment(paymentRowById(db, paymentId) as PaymentRow, db);
   });
 }

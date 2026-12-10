@@ -33,6 +33,24 @@ export interface TrialRequirement {
   status: string | boolean;
 }
 
+export type PackageKey = "gratis" | "trial" | "premium";
+export type PackageFeatureKey =
+  | "worker24" | "backtestAdvanced" | "analyticsAdvanced"
+  | "exportAdvanced" | "webPush";
+export interface EntitlementPackage {
+  key: PackageKey;
+  name: string;
+  description: string;
+  testnetQuota: number;
+  liveQuota: number;
+  durationDays: number | null;
+  priceIdr: number | null;
+  active: boolean;
+  features: Record<PackageFeatureKey, boolean>;
+  sortOrder: number;
+  updatedAt: string | null;
+}
+
 export interface TrialEntitlement {
   status: TrialStatus;
   startedAt: string | null;
@@ -40,6 +58,8 @@ export interface TrialEntitlement {
   resetAt: string | null;
   resetCount: number;
   canActivate: boolean;
+  durationDays?: number;
+  liveQuota?: number;
   lockReason: string | null;
   requirements: TrialRequirement[];
 }
@@ -56,6 +76,7 @@ export interface Entitlement {
     reason: string | null;
   };
   features: EntitlementFeatures;
+  packages?: EntitlementPackage[];
 }
 
 export interface Bot {
@@ -94,6 +115,7 @@ export interface Bot {
     volatilityPct: number;
     trend: "naik" | "turun" | "sideways";
   } | null;
+  edge?: { status: string; reasons: string[]; evaluatedAt: string } | null;
   assetProfile?: {
     label: "belum terukur" | "tenang" | "normal" | "volatil" | "sangat volatil";
     volatilityPct: number | null;
@@ -303,6 +325,13 @@ export interface AnalyticsData {
   profitFactor: number | null;
   profitByPair: { pair: string; profitIdr: number }[];
   allocation: { pair: string; pct: number }[];
+  forwardTests?: {
+    botId: number; pair: string; strategy: string; marketDataSource: string;
+    edgeStatus: string | null;
+    forward: { closedTrades: number; pnlIdr: number; maxDrawdownPct: number };
+    backtest: { closedTrades: number; netPnlIdr: number; maxDrawdownPct: number } | null;
+    comparison: { status: string; expectedPnlIdr: number | null; message: string };
+  }[];
 }
 
 export interface OpsSourceStatus {
@@ -316,6 +345,7 @@ export interface OpsSourceStatus {
 }
 
 export interface OpsStatus {
+  snapshot?: { bytes: number; thresholdBytes: number; overThreshold: boolean };
   ok: boolean;
   checkedAt: string;
   worker: OpsSourceStatus;
@@ -352,6 +382,13 @@ export interface BacktestResult {
   totalExecutionCostIdr: number;
   exposurePct: number;
   buyHoldReturnPct: number;
+  expectancyIdr?: number | null; expectancyPct?: number | null;
+  sharpeRatio?: number | null; sortinoRatio?: number | null;
+  totalFeeSlippageIdr?: number; buyHoldMaxDrawdownPct?: number;
+  monteCarlo?: { iterations: number; seed: number; p5FinalEquityIdr: number; p95MaxDrawdownPct: number; note: string };
+  dataSource?: string; sourceLabel?: string; fallbackReason?: string | null;
+  range?: { from: string | null; to: string | null };
+  edge?: { status: string; reasons: string[] };
   walkForward: {
     folds: {
       fold: number;
@@ -362,6 +399,7 @@ export interface BacktestResult {
       maxDrawdownPct: number;
     }[];
     profitableFoldPct: number;
+    outOfSample?: { closedTrades: number; netPnlIdr: number; profitFactor: number | null; maxDrawdownPct: number; monteCarlo: { p5FinalEquityIdr: number; p95MaxDrawdownPct: number } };
     worstFoldReturnPct: number | null;
     meanFoldReturnPct: number | null;
   } | null;

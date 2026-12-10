@@ -38,7 +38,8 @@ describe('dashboard platform /ctrl', () => {
     const server = read('src/server/index.ts');
     assert.match(server, /path === '\/api\/ctrl\/overview'/);
     assert.match(server, /Dashboard platform hanya untuk pemilik\/admin/);
-    assert.match(server, /Status sistem hanya untuk pemilik\/admin/);
+    assert.match(server, /requireCtrlAdmin\(account\.id\)/);
+    assert.match(server, /Dashboard kontrol wajib 2FA/);
     assert.doesNotMatch(server, /\/api\/admin\//);
   });
 });

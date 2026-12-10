@@ -32,6 +32,7 @@ import {
 import { serializeDb } from '../src/server/store.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+import { base32Decode, totpCodeAt } from '../src/server/auth.js';
 const PW = 'kata-sandi-entitlement-tes-123';
 const nowIso = () => new Date().toISOString();
 
@@ -374,7 +375,7 @@ describe('web push gate Premium, security bebas', () => {
       const auth = Buffer.from('0123456789abcdef').toString('base64url');
       db.prepare(
         `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, created_at, last_seen_at)
-         VALUES (?, 'https://push.example.com/sub/gratis', ?, ?, ?, ?)`,
+         VALUES (?, 'https://fcm.googleapis.com/sub/gratis', ?, ?, ?, ?)`,
       ).run(gratis, p256dh, auth, nowIso(), nowIso());
 
       createNotification(db, { userId: gratis, kind: 'stop_loss', title: 'SL', body: 'kena' });
@@ -393,6 +394,7 @@ describe('web push gate Premium, security bebas', () => {
       );
       let sent = 0;
       const processed = await processPushOutbox(db, {
+        resolver: async () => [{ address: '142.250.1.1' }],
         fetchFn: (async () => { sent += 1; return new Response(null, { status: 201 }); }) as typeof fetch,
       });
       assert.equal(processed.sent, 1);
@@ -402,11 +404,12 @@ describe('web push gate Premium, security bebas', () => {
       const premium = insertUser(db, 'pushpremium', { premium: true });
       db.prepare(
         `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, created_at, last_seen_at)
-         VALUES (?, 'https://push.example.com/sub/premium', ?, ?, ?, ?)`,
+         VALUES (?, 'https://fcm.googleapis.com/sub/premium', ?, ?, ?, ?)`,
       ).run(premium, p256dh, auth, nowIso(), nowIso());
       createNotification(db, { userId: premium, kind: 'take_profit', title: 'TP', body: 'kena' });
       db.prepare("UPDATE users SET tier = 'Gratis', tier_granted_at = NULL WHERE id = ?").run(premium);
       const skipped = await processPushOutbox(db, {
+        resolver: async () => [{ address: '142.250.1.1' }],
         fetchFn: (async () => { sent += 1; return new Response(null, { status: 201 }); }) as typeof fetch,
       });
       assert.equal(skipped.skipped, 1);
@@ -452,6 +455,19 @@ async function api(path: string, init: RequestInit & { cookie?: string } = {}) {
 const post = (path: string, body: unknown, cookie?: string) =>
   api(path, { method: 'POST', body: JSON.stringify(body), cookie });
 const cookieOf = (res: { headers: Headers }) => (res.headers.get('set-cookie') ?? '').split(';')[0];
+
+async function loginAdmin(): Promise<string> {
+  const login = await post('/api/auth/login', { username: 'nobi', password: PW });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  const cookie = cookieOf(login);
+  const setup = await post('/api/auth/totp/setup', { password: PW }, cookie);
+  assert.equal(setup.status, 200, JSON.stringify(setup.body));
+  const secret = base32Decode(setup.body.secret);
+  const confirm = await post('/api/auth/totp/confirm',
+    { code: totpCodeAt(secret, Math.floor(Date.now() / 30_000)) }, cookie);
+  assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
+  return cookie;
+}
 async function register(username: string): Promise<string> {
   const res = await post('/api/auth/register', {
     username, password: PW, confirmPassword: PW, acceptTerms: true,
@@ -476,7 +492,7 @@ before(async () => {
     ...process.env, PORT: String(port), DB_PATH: dbPath,
     TUYUL_MASTER_KEY_FILE: join(tempDir, 'master.key'),
     TUYUL_LOGIN_PASSWORD: PW,
-    TUYUL_ADMIN_USERNAMES: 'adminutama',
+    TUYUL_ADMIN_USERNAMES: 'nobi',
     VAPID_PUBLIC_KEY: Buffer.concat([
       Buffer.from([4]), Buffer.from(pub.x, 'base64url'), Buffer.from(pub.y, 'base64url'),
     ]).toString('base64url'),
@@ -509,7 +525,7 @@ describe('API paket/trial/feature-lock/ctrl', () => {
   let trialCookie = '';
 
   it('profil/dashboard/bots membawa entitlement; trial aktivasi 423 tidak terbakar', async () => {
-    adminCookie = await register('adminutama');
+    adminCookie = await loginAdmin();
     gratisCookie = await register('gratisuser');
     trialCookie = await register('trialuser');
 
@@ -633,12 +649,12 @@ describe('API paket/trial/feature-lock/ctrl', () => {
       auth: Buffer.from('0123456789abcdef').toString('base64url'),
     };
     assert.equal((await post('/api/notifications/push/subscribe',
-      { endpoint: 'https://push.example.com/sub/gratis', keys }, gratisCookie)).status, 403);
+      { endpoint: 'https://fcm.googleapis.com/sub/gratis', keys }, gratisCookie)).status, 403);
     const pushStatus = await api('/api/notifications/push', { cookie: gratisCookie });
     assert.equal(pushStatus.status, 200, 'status push bebas');
     assert.equal(pushStatus.body.feature.allowed, false);
     assert.equal((await post('/api/notifications/push/unsubscribe',
-      { endpoint: 'https://push.example.com/sub/gratis' }, gratisCookie)).status, 200, 'unsubscribe bebas');
+      { endpoint: 'https://fcm.googleapis.com/sub/gratis' }, gratisCookie)).status, 200, 'unsubscribe bebas');
     assert.equal((await api('/api/notifications', { cookie: gratisCookie })).status, 200, 'in-app bebas');
 
     // Keamanan tidak digate paket.
@@ -712,7 +728,7 @@ describe('API paket/trial/feature-lock/ctrl', () => {
     const afterReset = await api('/api/ctrl/overview', { cookie: adminCookie });
     const auditEntry = afterReset.body.audit.find((a: any) => a.action === 'ctrl.trial_reset');
     assert.ok(auditEntry, 'audit ctrl.trial_reset tampil');
-    assert.equal(auditEntry.actor, 'adminutama');
+    assert.equal(auditEntry.actor, 'nobi');
     assert.equal(auditEntry.target, 'trialuser');
     assert.equal(auditEntry.detail.resetCount, 1);
     assert.equal(afterReset.body.totals.trialActive, 0);
@@ -741,7 +757,7 @@ describe('API paket/trial/feature-lock/ctrl', () => {
       auth: Buffer.from('0123456789abcdef').toString('base64url'),
     };
     assert.equal((await post('/api/notifications/push/subscribe',
-      { endpoint: 'https://push.example.com/sub/premium', keys }, gratisCookie)).status, 200);
+      { endpoint: 'https://fcm.googleapis.com/sub/premium', keys }, gratisCookie)).status, 200);
 
     const live = await post('/api/bots', {
       pair: 'ETH/USDT', strategy: 'scalping', capitalIdr: 100_000, risk: 'sedang',

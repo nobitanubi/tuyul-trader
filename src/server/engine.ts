@@ -28,18 +28,24 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import {
+  BinanceOrderQueryError,
   classifyBinanceError,
-  getPrice,
+  deterministicClientOrderId,
   getUsdIdrRate,
   placeTestnetOrder,
+  queryTestnetOrder,
+  TestnetOrderUnknownError,
   type BinanceErrorInfo,
   type TestnetCredentials,
 } from "../shared/binance.js";
+import { getMarketPrice } from "../shared/market-data.js";
 import { ensureOpsTables, recordOpsEvent } from "./monitoring.js";
+import { persistSnapshotNow } from "./store.js";
 import { resolveTestnetCredentials } from "../shared/credentials.js";
 import { assetProfile, computeIndicators, decide, type Direction, type StrategyKind } from "../shared/strategy.js";
 import { riskPreset, validatePortfolioRisk, validateRisk } from "../shared/risk.js";
 import { paperFill, reconcileTestnetOrder } from "../shared/execution.js";
+import { roundToDecimals } from "../shared/decimal.js";
 import { createNotification, ensureNotificationTables, processPushOutbox } from "./notifications.js";
 import {
   accountEntitlement,
@@ -105,6 +111,7 @@ export function ensureExecutionColumns(db: DatabaseSync): void {
     requested_quantity: "REAL", executed_quantity: "REAL", quote_amount: "REAL",
     fee_amount: "REAL", fee_asset: "TEXT", fee_idr: "INTEGER",
     exchange_order_id: "TEXT", exchange_status: "TEXT", failure_reason: "TEXT",
+    client_order_id: "TEXT", intent_json: "TEXT", applied_at: "TEXT",
   };
   const existingOrders = tableCols(db, "orders");
   if (existingOrders.size > 0) {
@@ -468,7 +475,7 @@ function persistBotPnl(
   const pnlPct = bot.capital_idr > 0 ? (pnlIdr / bot.capital_idr) * 100 : 0;
   db.prepare("UPDATE bots SET pnl_idr = ?, pnl_pct = ?, updated_at = ? WHERE id = ?").run(
     Math.round(pnlIdr),
-    Number(pnlPct.toFixed(4)),
+    roundToDecimals(pnlPct, 4),
     nowIso(),
     bot.id,
   );
@@ -584,6 +591,7 @@ interface ExecuteInput {
   testnet: { credentials: TestnetCredentials; source: "settings" | "env" } | null;
   /** Hanya stop darurat: tutup paper berlabel jelas bila testnet gagal. */
   allowPaperFallbackOnTestnetFailure?: boolean;
+  clientOrderId?: string;
 }
 
 function paperExecution(input: ExecuteInput, failureReason: string | null): Fill {
@@ -631,17 +639,15 @@ function paperExecution(input: ExecuteInput, failureReason: string | null): Fill
  * posisi (kecuali fallback stop darurat berlabel jelas). Short dan
  * tanpa key = paper realistis.
  */
-async function executeOrder(
+type ExecuteResult =
+  | { fill: Fill }
+  | { failure: string; exchangeStatus: string | null }
+  | { unknown: string; exchangeStatus: null };
+
+function fillFromTestnetResult(
   input: ExecuteInput,
-): Promise<{ fill: Fill } | { failure: string; exchangeStatus: string | null }> {
-  if (!input.testnet || input.direction === "short") {
-    return { fill: paperExecution(input, null) };
-  }
-  try {
-    const result = await placeTestnetOrder(
-      { symbol: input.bot.pair, side: input.side, quantity: input.requestedQty },
-      input.testnet.credentials,
-    );
+  result: Awaited<ReturnType<typeof placeTestnetOrder>>,
+): ExecuteResult {
     const rec = reconcileTestnetOrder(result, input.requestedQty);
     if (!rec.filled) {
       const failure = `Order testnet ${input.side} ${input.bot.pair} tidak tereksekusi (status Binance ${rec.exchangeStatus}, executedQty ${rec.executedQty})`;
@@ -687,8 +693,28 @@ async function executeOrder(
         failureReason: null,
       },
     };
+}
+
+async function executeOrder(input: ExecuteInput): Promise<ExecuteResult> {
+  if (!input.testnet || input.direction === "short") {
+    return { fill: paperExecution(input, null) };
+  }
+  try {
+    const result = await placeTestnetOrder(
+      {
+        symbol: input.bot.pair, side: input.side, quantity: input.requestedQty,
+        clientOrderId: input.clientOrderId,
+      },
+      input.testnet.credentials,
+    );
+    return fillFromTestnetResult(input, result);
   } catch (err) {
     const failure = err instanceof Error ? err.message : "order testnet gagal";
+    if (err instanceof TestnetOrderUnknownError) {
+      // Timeout/network/5xx: order mungkin sudah masuk Binance.
+      // JANGAN paper, JANGAN anggap gagal — rekonsiliasi tick berikut.
+      return { unknown: failure, exchangeStatus: null };
+    }
     if (input.allowPaperFallbackOnTestnetFailure) return { fill: paperExecution(input, failure) };
     return { failure, exchangeStatus: null };
   }
@@ -747,6 +773,186 @@ function insertTransactionRow(
   );
 }
 
+
+// ------------------------------------------------- niat order & rekonsiliasi
+
+interface OrderIntent {
+  side: "BUY" | "SELL";
+  direction: Direction;
+  isOpen: boolean;
+  requestedQty: number;
+  orderAmountIdr: number;
+  referencePriceIdr: number;
+  referencePriceUsdt: number;
+  rate: number;
+  txSide: string;
+  strategy: string;
+  closeOnTarget: boolean;
+  stopLossTriggered: boolean;
+  partial?: boolean;
+}
+
+function insertPendingOrder(
+  db: DatabaseSync, bot: BotRow, idempotencyKey: string,
+  clientOrderId: string, intent: OrderIntent,
+): boolean {
+  ensureExecutionColumns(db);
+  const inserted = db.prepare(
+    `INSERT OR IGNORE INTO orders
+       (bot_id, pair, side, quantity, price, status, source, idempotency_key, created_at,
+        requested_quantity, executed_quantity, client_order_id, intent_json)
+     VALUES (?, ?, ?, 0, ?, 'pending', 'testnet', ?, ?, ?, 0, ?, ?)`,
+  ).run(bot.id, bot.pair, intent.side, intent.referencePriceUsdt, idempotencyKey,
+    nowIso(), intent.requestedQty, clientOrderId, JSON.stringify(intent));
+  return Number(inserted.changes) > 0;
+}
+
+function updateOrderOutcome(
+  db: DatabaseSync, idempotencyKey: string, status: string,
+  fill: Fill | null, failureReason: string | null, exchangeStatus: string | null,
+  applied: boolean,
+): void {
+  ensureExecutionColumns(db);
+  db.prepare(
+    `UPDATE orders SET status = ?, quantity = ?, executed_quantity = ?,
+       quote_amount = ?, fee_amount = ?, fee_asset = ?, fee_idr = ?,
+       exchange_order_id = ?, exchange_status = ?, failure_reason = ?,
+       applied_at = CASE WHEN ? THEN ? ELSE applied_at END
+     WHERE idempotency_key = ?`,
+  ).run(status, fill?.qty ?? 0, fill?.qty ?? 0, fill?.quoteAmount ?? null,
+    fill?.feeAmount ?? null, fill?.feeAsset ?? null,
+    fill?.feeIdr === null || fill?.feeIdr === undefined ? null : Math.round(fill.feeIdr),
+    fill?.exchangeOrderId ?? null, fill?.exchangeStatus ?? exchangeStatus,
+    failureReason ?? fill?.failureReason ?? null,
+    applied ? 1 : 0, nowIso(), idempotencyKey);
+}
+
+/** Terapkan fill ke state/posisi/transaksi tepat sekali (pemanggil
+ *  memastikan order belum applied). Mengembalikan realizedDelta. */
+function applyFillToState(
+  db: DatabaseSync, bot: BotRow, state: BotState, fill: Fill, intent: OrderIntent,
+): number {
+  let realizedDelta = 0;
+  if (intent.isOpen) {
+    const wasFlat = state.qty <= 0;
+    const newQty = state.qty + fill.qty;
+    state.avgPriceIdr = newQty > 0
+      ? (state.avgPriceIdr * state.qty + fill.openCostBasisIdr) / newQty
+      : fill.execPriceIdr;
+    state.qty = newQty;
+    state.direction = intent.direction;
+    if (wasFlat) { state.peakPnlPct = 0; state.level = 1; state.partialTpDone = false; }
+    else if (intent.strategy === "grid") state.level = Math.min(4, state.level + 1);
+    if (intent.strategy === "dca") state.lastDcaAtMs = Date.now();
+  } else {
+    realizedDelta = intent.direction === "long"
+      ? fill.closeNetProceedsIdr - state.avgPriceIdr * fill.qty
+      : state.avgPriceIdr * fill.qty + fill.closeNetProceedsIdr;
+    state.realizedPnlIdr += realizedDelta;
+    const remaining = state.qty - fill.qty;
+    state.qty = remaining > 1e-12 ? remaining : 0;
+    if (state.qty === 0) {
+      state.avgPriceIdr = 0; state.peakPnlPct = 0; state.level = 0; state.partialTpDone = false;
+    } else {
+      if (intent.partial && intent.strategy === "dca") state.partialTpDone = true;
+      if (intent.strategy === "grid") state.level = Math.max(1, state.level - 1);
+    }
+  }
+  state.lastTradeTick = state.tickCount;
+  ensureTransactionSides(db);
+  insertTransactionRow(
+    db, bot, intent.txSide,
+    intent.isOpen
+      ? -(intent.direction === "long" ? fill.openCostBasisIdr : intent.orderAmountIdr)
+      : realizedDelta,
+    fill, intent.referencePriceIdr,
+  );
+  persistPosition(db, bot, state);
+  saveState(db, bot.id, state);
+  if (intent.closeOnTarget && !intent.isOpen && state.qty === 0) {
+    db.prepare(
+      "UPDATE bots SET emergency_stopped = 1, close_on_target = 0, status = 'jeda', updated_at = ? WHERE id = ? AND user_id = ?",
+    ).run(nowIso(), bot.id, bot.user_id);
+  }
+  return realizedDelta;
+}
+
+/**
+ * Rekonsiliasi order testnet pending/unknown tick sebelumnya lewat
+ * signed GET origClientOrderId — TANPA mengirim order baru.
+ * -2013 (order tidak ada) / -2010 (ditolak, mis. saldo kurang):
+ * tandai failed. Terisi: terapkan fill tepat sekali (applied_at).
+ * Query gagal jaringan: biarkan unknown untuk tick berikut.
+ * Mengembalikan true bila masih ada order belum tuntas (bot jangan
+ * membuka order baru tick ini).
+ */
+async function reconcilePendingOrders(
+  db: DatabaseSync, bot: BotRow,
+  testnet: { credentials: TestnetCredentials; source: "settings" | "env" } | null,
+  state: BotState, priceIdr: number, summary: TickSummary,
+): Promise<boolean> {
+  ensureExecutionColumns(db);
+  const rows = db.prepare(
+    `SELECT idempotency_key, client_order_id, intent_json FROM orders
+     WHERE bot_id = ? AND source = 'testnet' AND status IN ('pending','unknown')
+       AND applied_at IS NULL AND client_order_id IS NOT NULL AND intent_json IS NOT NULL
+     ORDER BY id`,
+  ).all(bot.id) as { idempotency_key: string; client_order_id: string; intent_json: string }[];
+  if (rows.length === 0) return false;
+  if (!testnet) return true;
+  let unresolved = false;
+  for (const row of rows) {
+    let intent: OrderIntent;
+    try { intent = JSON.parse(row.intent_json) as OrderIntent; }
+    catch { unresolved = true; continue; }
+    let result;
+    try {
+      result = await queryTestnetOrder(bot.pair, row.client_order_id, testnet.credentials);
+    } catch (err) {
+      if (err instanceof BinanceOrderQueryError && (err.code === -2013 || err.code === -2010)) {
+        updateOrderOutcome(db, row.idempotency_key, "failed", null,
+          err.code === -2013
+            ? "Order tidak ditemukan di Binance Testnet (-2013); dianggap tidak pernah masuk."
+            : "Order ditolak Binance Testnet (-2010).",
+          null, false);
+        audit(db, "testnet_order_reconciled",
+          `${intent.side} ${bot.pair}: rekonsiliasi ${err.code}, order ditandai failed tanpa order ulang`, bot.user_id);
+        continue;
+      }
+      unresolved = true;
+      continue;
+    }
+    const executed = fillFromTestnetResult({
+      bot, side: intent.side, direction: intent.direction, isOpen: intent.isOpen,
+      requestedQty: intent.requestedQty, orderAmountIdr: intent.orderAmountIdr,
+      referencePriceIdr: intent.referencePriceIdr, rate: intent.rate,
+      volatilityPct: null, testnet,
+    }, result);
+    if ("fill" in executed) {
+      const fill = executed.fill;
+      updateOrderOutcome(db, row.idempotency_key,
+        fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
+        fill, null, null, true);
+      applyFillToState(db, bot, state, fill, intent);
+      persistBotPnl(db, bot, state, priceIdr);
+      summary.orders += 1;
+      audit(db, "testnet_order_reconciled",
+        `${intent.side} ${bot.pair}: fill hasil rekonsiliasi diterapkan tepat sekali (qty ${fill.qty})`, bot.user_id);
+    } else if ("failure" in executed) {
+      const status = (executed.exchangeStatus ?? "").toUpperCase();
+      if (status === "NEW" || status === "PENDING_NEW") {
+        unresolved = true;
+      } else {
+        updateOrderOutcome(db, row.idempotency_key, "failed", null,
+          executed.failure, executed.exchangeStatus, false);
+      }
+    } else {
+      unresolved = true;
+    }
+  }
+  return unresolved;
+}
+
 interface ProcessBotContext {
   source: EngineSource;
   nowMs: number;
@@ -764,15 +970,15 @@ async function processBot(
 ): Promise<void> {
   const environment: BotEnvironment = normalizeBotEnvironment(bot.environment);
   const state = loadState(db, bot);
-  const { price, source, error: priceError } = await getPrice(bot.pair);
+  const { price, error: priceError, marketSource } = await getMarketPrice(bot.pair, { hasTestnetKey: Boolean(testnet) });
   if (price === null) {
     // Tanpa harga realtime testnet: jangan trading memakai harga karangan.
     summary.holds += 1;
     if (priceError) recordBinanceEvent(db, bot.user_id, bot.pair, priceError, "price");
-    audit(db, "price_unavailable", `harga ${bot.pair} tidak tersedia dari Binance Testnet, tick dilewati`, bot.user_id);
+    audit(db, "price_unavailable", `harga ${bot.pair} tidak tersedia dari Binance ${marketSource === "mainnet" ? "Mainnet (read-only)" : "Testnet"}, tick dilewati`, bot.user_id);
     auditDecision(db, bot, "price_unavailable", {
       price: null,
-      reason: "Harga realtime Binance Testnet tidak tersedia, tick dilewati",
+      reason: `Harga realtime Binance ${marketSource === "mainnet" ? "Mainnet (read-only)" : "Testnet"} tidak tersedia, tick dilewati`,
     });
     return;
   }
@@ -787,6 +993,14 @@ async function processBot(
   }
   const rate = fx.rate;
   const priceIdr = price * rate;
+  // Rekonsiliasi order pending/unknown dulu; bila belum tuntas bot
+  // tidak membuat order baru tick ini (anti order ganda).
+  if (await reconcilePendingOrders(db, bot, testnet, state, priceIdr, summary)) {
+    summary.holds += 1;
+    saveState(db, bot.id, state);
+    persistBotPnl(db, bot, state, priceIdr);
+    return;
+  }
   const strategy = (["scalping", "dca", "grid"].includes(bot.strategy)
     ? bot.strategy
     : "scalping") as StrategyKind;
@@ -824,8 +1038,8 @@ async function processBot(
     config: {
       ...exitLevels,
       entryThresholdPct: profile.entryThresholdPct,
-      trailingArmPct: Number((exitLevels.takeProfitPct * 0.4).toFixed(4)),
-      trailingGivebackPct: Number(Math.max(0.05, exitLevels.takeProfitPct * 0.2).toFixed(4)),
+      trailingArmPct: roundToDecimals(exitLevels.takeProfitPct * 0.4, 4),
+      trailingGivebackPct: roundToDecimals(Math.max(0.05, exitLevels.takeProfitPct * 0.2), 4),
       gridBandPct: profile.gridBandPct,
     },
     cooldownTicksRemaining,
@@ -1053,6 +1267,33 @@ async function processBot(
       return;
     }
   }
+  const txSide = isOpen
+    ? direction === "long" ? "BUY" : "SHORT"
+    : direction === "long"
+      ? verdict.stopLossTriggered ? "STOP_LOSS" : "SELL"
+      : verdict.stopLossTriggered ? "COVER_STOP_LOSS" : "COVER";
+  const intent: OrderIntent = {
+    side, direction, isOpen, requestedQty: qty, orderAmountIdr,
+    referencePriceIdr: priceIdr, referencePriceUsdt: price, rate,
+    txSide, strategy, closeOnTarget,
+    stopLossTriggered: Boolean(verdict.stopLossTriggered),
+    partial: Boolean(decision.partial),
+  };
+  const isTestnetOrder = Boolean(testnet) && direction === "long";
+  const clientOrderId = deterministicClientOrderId(idempotencyKey);
+  if (isTestnetOrder) {
+    // Simpan niat pending SEBELUM Binance (dan persist snapshot di
+    // mode deploy). Konflik snapshot di titik ini = batal sebelum
+    // order terkirim, aman diulang tick berikut.
+    if (!insertPendingOrder(db, bot, idempotencyKey, clientOrderId, intent)) {
+      summary.holds += 1; saveState(db, bot.id, state); return;
+    }
+    if (!(await persistSnapshotNow(db))) {
+      updateOrderOutcome(db, idempotencyKey, "failed", null,
+        "Konflik snapshot sebelum order dikirim; order dibatalkan sebelum Binance.", null, false);
+      summary.holds += 1; saveState(db, bot.id, state); return;
+    }
+  }
   const executed = await executeOrder({
     bot, side, direction, isOpen,
     requestedQty: qty,
@@ -1061,9 +1302,30 @@ async function processBot(
     rate,
     volatilityPct: indicators?.volatilityPct ?? null,
     testnet,
+    clientOrderId: isTestnetOrder ? clientOrderId : undefined,
   });
+  if ("unknown" in executed) {
+    updateOrderOutcome(db, idempotencyKey, "unknown", null, executed.unknown, null, false);
+    summary.holds += 1;
+    audit(db, "testnet_order_unknown",
+      `${side} ${bot.pair}: ${executed.unknown} Posisi tidak berubah dan tidak dialihkan ke paper.`,
+      bot.user_id);
+    createNotification(db, {
+      userId: bot.user_id, kind: "error", botId: bot.id, pair: bot.pair,
+      title: `Status order testnet ${bot.pair} belum diketahui`,
+      body: "Order tidak diulang. Statusnya direkonsiliasi otomatis tick berikut.",
+      dedupeKey: `order_unknown:${bot.id}:${hourBucket()}`,
+    });
+    saveState(db, bot.id, state);
+    persistBotPnl(db, bot, state, priceIdr);
+    return;
+  }
   if ("failure" in executed) {
-    insertOrderRow(db, bot, side, qty, price, "failed", "testnet", idempotencyKey, null, executed.failure, executed.exchangeStatus);
+    if (isTestnetOrder) {
+      updateOrderOutcome(db, idempotencyKey, "failed", null, executed.failure, executed.exchangeStatus, false);
+    } else {
+      insertOrderRow(db, bot, side, qty, price, "failed", "testnet", idempotencyKey, null, executed.failure, executed.exchangeStatus);
+    }
     recordBinanceEvent(db, bot.user_id, bot.pair, classifyBinanceError(new Error(executed.failure)), "order");
     summary.rejected += 1;
     state.lastTradeTick = state.tickCount;
@@ -1085,67 +1347,29 @@ async function processBot(
   }
   const fill = executed.fill;
   const orderSource = fill.source;
-  const changes = insertOrderRow(
-    db, bot, side, qty, price,
-    fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
-    orderSource, idempotencyKey, fill, null, null,
-  );
-  if (changes === 0) {
-    summary.holds += 1;
-    saveState(db, bot.id, state);
-    return;
-  }
-
-  let realizedDelta = 0;
-  if (isOpen) {
-    const wasFlat = state.qty <= 0;
-    const newQty = state.qty + fill.qty;
-    // Harga pokok rata-rata memuat fee masuk (long: total dibayar per
-    // unit; short: kredit bersih per unit), jadi TP/SL & Profit/Loss jujur.
-    state.avgPriceIdr = newQty > 0
-      ? (state.avgPriceIdr * state.qty + fill.openCostBasisIdr) / newQty
-      : fill.execPriceIdr;
-    state.qty = newQty;
-    state.direction = direction;
-    if (wasFlat) { state.peakPnlPct = 0; state.level = 1; state.partialTpDone = false; }
-    else if (strategy === "grid") state.level = Math.min(4, state.level + 1);
-    if (strategy === "dca") state.lastDcaAtMs = ctx.nowMs;
+  if (isTestnetOrder) {
+    updateOrderOutcome(db, idempotencyKey,
+      fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
+      fill, null, null, true);
   } else {
-    realizedDelta = direction === "long"
-      ? fill.closeNetProceedsIdr - state.avgPriceIdr * fill.qty
-      : state.avgPriceIdr * fill.qty + fill.closeNetProceedsIdr;
-    state.realizedPnlIdr += realizedDelta;
-    const remaining = state.qty - fill.qty;
-    state.qty = remaining > 1e-12 ? remaining : 0;
-    if (state.qty === 0) {
-      state.avgPriceIdr = 0; state.peakPnlPct = 0; state.level = 0; state.partialTpDone = false;
-    } else {
-      if (decision.partial && strategy === "dca") state.partialTpDone = true;
-      if (strategy === "grid") state.level = Math.max(1, state.level - 1);
+    const changes = insertOrderRow(
+      db, bot, side, qty, price,
+      fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
+      orderSource, idempotencyKey, fill, null, null,
+    );
+    if (changes === 0) {
+      summary.holds += 1;
+      saveState(db, bot.id, state);
+      return;
     }
   }
-  state.lastTradeTick = state.tickCount;
-
-  ensureTransactionSides(db);
-  const txSide = isOpen
-    ? direction === "long" ? "BUY" : "SHORT"
-    : direction === "long"
-      ? verdict.stopLossTriggered ? "STOP_LOSS" : "SELL"
-      : verdict.stopLossTriggered ? "COVER_STOP_LOSS" : "COVER";
-  insertTransactionRow(
-    db, bot, txSide,
-    isOpen ? -(direction === "long" ? fill.openCostBasisIdr : orderAmountIdr) : realizedDelta,
-    fill, priceIdr,
-  );
-
-  persistPosition(db, bot, state);
-  saveState(db, bot.id, state);
+  const realizedDelta = applyFillToState(db, bot, state, fill, intent);
   persistBotPnl(db, bot, state, priceIdr);
   audit(
     db,
     side.toLowerCase(),
     `${txSide} ${bot.pair} qty ${fill.qty} @ Rp${Math.round(fill.execPriceIdr).toLocaleString("id-ID")} ` +
-      `(${orderSource}/${fill.orderStatus}, fee ${fill.feeIdr === null ? "aset lain" : `Rp${Math.round(fill.feeIdr).toLocaleString("id-ID")}`}, harga ${source}) — ${decision.reason}`,
+      `(${orderSource}/${fill.orderStatus}, fee ${fill.feeIdr === null ? "aset lain" : `Rp${Math.round(fill.feeIdr).toLocaleString("id-ID")}`}, harga binance-${marketSource}) — ${decision.reason}`,
     bot.user_id,
   );
   auditDecision(db, bot, decision.action, {
@@ -1301,7 +1525,7 @@ async function closePositionInternal(
   emergency: boolean,
 ): Promise<EmergencyClose> {
   const direction: Direction = position.side === "SHORT" ? "short" : "long";
-  const { price } = await getPrice(bot.pair);
+  const { price } = await getMarketPrice(bot.pair, { hasTestnetKey: direction === "long" && Boolean(resolveCredentials(db, userId)) });
   const fx = price !== null ? await getUsdIdrRate() : null;
   if (price === null || !fx) {
     throw new EmergencyStopError(
@@ -1314,8 +1538,12 @@ async function closePositionInternal(
   const orderSide = direction === "long" ? "SELL" : "BUY";
   const stateBefore = loadState(db, bot);
   const volatilityPct = computeIndicators(stateBefore.history)?.volatilityPct ?? null;
+  const closeKey = emergency
+    ? `emergency-close:${position.id}:${position.opened_at}`
+    : `manual-close:${position.id}:${position.opened_at}:${pct}:${requestedQty}`;
   const executed = await executeOrder({
     bot, side: orderSide, direction, isOpen: false,
+    clientOrderId: deterministicClientOrderId(closeKey),
     requestedQty,
     orderAmountIdr: requestedQty * priceIdr,
     referencePriceIdr: priceIdr,
@@ -1324,10 +1552,21 @@ async function closePositionInternal(
     testnet: direction === "long" ? resolveCredentials(db, userId) : null,
     allowPaperFallbackOnTestnetFailure: emergency,
   });
+  if ("unknown" in executed) {
+    insertOrderRow(
+      db, bot, orderSide, requestedQty, price, "unknown", "testnet",
+      closeKey, null, executed.unknown, null,
+    );
+    audit(db, "testnet_order_unknown", `${orderSide} ${bot.pair}: ${executed.unknown} Posisi tidak dialihkan ke paper.`, userId);
+    throw new EmergencyStopError(
+      503,
+      "Status order penutupan di Binance Testnet belum diketahui (timeout/jaringan). Posisi tidak dialihkan ke paper dan order tidak diulang otomatis; periksa status terakhir sebelum mencoba lagi.",
+    );
+  }
   if ("failure" in executed) {
     insertOrderRow(
       db, bot, orderSide, requestedQty, price, "failed", "testnet",
-      `manual-close-failed:${position.id}:${Date.now()}`, null,
+      `${closeKey}:failed:${Date.now()}`, null,
       executed.failure, executed.exchangeStatus,
     );
     audit(db, "testnet_order_failed", `${orderSide} ${bot.pair}: ${executed.failure} — tutup manual dibatalkan, posisi tidak berubah`, userId);
@@ -1370,9 +1609,7 @@ async function closePositionInternal(
       db, bot, orderSide, requestedQty, price,
       fill.orderStatus === "partially_filled" ? "partially_filled" : "filled",
       fill.source,
-      emergency
-        ? `emergency-close:${position.id}:${position.opened_at}`
-        : `manual-close:${position.id}:${Date.now()}:${pct}`,
+      closeKey,
       fill, null, null,
     );
     if (changes === 0) {
@@ -1416,11 +1653,11 @@ async function closePositionInternal(
     if (emergency) {
       db.prepare(
         "UPDATE bots SET emergency_stopped = 1, close_on_target = 0, status = 'jeda', pnl_idr = ?, pnl_pct = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-      ).run(Math.round(pnlTotal), Number(pnlPct.toFixed(4)), nowIso(), bot.id, userId);
+      ).run(Math.round(pnlTotal), roundToDecimals(pnlPct, 4), nowIso(), bot.id, userId);
     } else {
       db.prepare(
         "UPDATE bots SET pnl_idr = ?, pnl_pct = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-      ).run(Math.round(pnlTotal), Number(pnlPct.toFixed(4)), nowIso(), bot.id, userId);
+      ).run(Math.round(pnlTotal), roundToDecimals(pnlPct, 4), nowIso(), bot.id, userId);
     }
     if (fill.failureReason) {
       audit(db, "testnet_order_failed", `${orderSide} ${bot.pair}: ${fill.failureReason} — penutupan stop darurat paper berlabel paper-testnet-failed`, userId);

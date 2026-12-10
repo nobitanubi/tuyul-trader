@@ -831,6 +831,7 @@ export default function Bots({
             void create();
           }}
         >
+          <p className="notice" role="status">Bukti edge belum terbukti/gagal hanya peringatan untuk bot paper/testnet; bot tetap boleh dibuat dan dijalankan. Live tetap terkunci.</p>
           <StrategySection
             pair={pair}
             loading={recommendationLoading}
@@ -949,6 +950,7 @@ export default function Bots({
               aria-label={`Bot ${index + 1} dari ${visibleBots.length}: ${bot.pair}`}
             >
             <label className="muted small"><CustomCheckbox ariaLabel={`Pilih bot ${bot.pair} untuk aksi massal`} checked={selectedBotIds.includes(bot.id)} onChange={(checked) => setSelectedBotIds((prev) => checked ? [...prev, bot.id] : prev.filter((id) => id !== bot.id))} /> Pilih untuk aksi massal</label>
+            {bot.edge && bot.edge.status !== "terbukti" && <p className="notice err" role="status">Bukti edge {bot.edge.status.replaceAll("_", " ")}: {bot.edge.reasons[0]} Bot paper/testnet tetap boleh jalan.</p>}
             <BotCard
               bot={bot}
               highlighted={highlightBotId === bot.id}

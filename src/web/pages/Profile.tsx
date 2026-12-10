@@ -252,46 +252,60 @@ export default function Profile({
       : "Aktivasi Trial Live belum dibuka.");
   const liveLockedReason = entitlement?.live.reason?.trim()
     || "Eksekusi Live global masih terkunci untuk semua paket, termasuk Premium.";
+  const catalog = entitlement?.packages ?? [];
+  const pkgOf = (key: string) => catalog.find((x) => x.key === key);
+  const gratisPkg = pkgOf("gratis");
+  const trialPkg = pkgOf("trial");
+  const premiumPkg = pkgOf("premium");
+  const featureLines = (pkg: typeof gratisPkg) => pkg ? [
+    pkg.features.worker24 && "Worker 24 jam",
+    pkg.features.backtestAdvanced && "Backtest lanjutan dan walk-forward",
+    pkg.features.analyticsAdvanced && "Analitik lanjutan",
+    pkg.features.exportAdvanced && "Ekspor JSON / rentang panjang",
+    pkg.features.webPush && "Web Push",
+  ].filter(Boolean) as string[] : [];
   const tierModal = showTier ? (
     <div className="asset-modal-backdrop" role="presentation" onClick={() => setShowTier(false)}>
       <div className="asset-modal tier-modal subscription-modal" role="dialog" aria-modal="true" aria-label="Detail paket" onClick={(e) => e.stopPropagation()}>
         <div className="section-head">
           <div>
             <h2 className="card-title">Paket langganan</h2>
-            <p className="muted small subscription-modal-sub">Kuota Testnet dan Live terpisah. Premium dibayar manual via QRIS/transfer bank, diverifikasi pemilik platform.</p>
+            <p className="muted small subscription-modal-sub">Kuota Testnet dan Live terpisah. {premiumPkg?.name ?? "Premium"} dibayar manual via QRIS/transfer bank, diverifikasi pemilik platform.</p>
           </div>
           <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setShowTier(false)}><span aria-hidden>×</span></button>
         </div>
         {entitlement && <QuotaSplit entitlement={entitlement} />}
         <div className="subscription-options">
-          <section className={`subscription-option${tierKey === "gratis" ? " is-active" : ""}`} aria-label="Paket Gratis">
+          <section className={`subscription-option${tierKey === "gratis" ? " is-active" : ""}`} aria-label={`Paket ${gratisPkg?.name ?? "Gratis"}`}>
             <div className="subscription-option-head">
               <span className="subscription-option-icon" aria-hidden><RobotIcon /></span>
               <div>
-                <h3>Gratis</h3>
-                <p>Untuk mulai menjalankan bot Testnet.</p>
+                <h3>{gratisPkg?.name ?? "Gratis"}</h3>
+                <p>{gratisPkg?.description ?? "Untuk mulai menjalankan bot Testnet."}</p>
               </div>
               {tierKey === "gratis" && <span className="subscription-active-badge"><CheckIcon /> Aktif</span>}
             </div>
             <ul className="subscription-features">
-              <li><CheckIcon /> Maksimal 5 bot Testnet{testnetQuota && tierKey === "gratis" ? ` (${quotaText(testnetQuota)})` : ""}</li>
+              <li><CheckIcon /> Maksimal {gratisPkg?.testnetQuota ?? 5} bot Testnet{gratisPkg && gratisPkg.liveQuota > 0 ? ` + ${gratisPkg.liveQuota} bot Live` : ""}{testnetQuota && tierKey === "gratis" ? ` (${quotaText(testnetQuota)})` : ""}</li>
               <li><CheckIcon /> Fitur dasar: backtest sampai 500 candle</li>
               <li><CheckIcon /> Analitik dasar 7 hari</li>
               <li><CheckIcon /> Ekspor transaksi CSV</li>
               <li><CheckIcon /> Notifikasi in-app</li>
+              {featureLines(gratisPkg).map((line) => <li key={line}><CheckIcon /> {line}</li>)}
             </ul>
           </section>
-          <section className="subscription-option subscription-option-trial" aria-label="Trial Live">
+          <section className="subscription-option subscription-option-trial" aria-label={trialPkg?.name ?? "Trial Live"}>
             <div className="subscription-option-head">
               <span className="subscription-option-icon" aria-hidden><LockIcon /></span>
               <div>
-                <h3>Trial Live</h3>
-                <p>1 bot Live selama 3 hari, sekali per akun.</p>
+                <h3>{trialPkg?.name ?? "Trial Live"}</h3>
+                <p>{trialPkg?.description ?? "1 bot Live selama 3 hari, sekali per akun."}</p>
               </div>
               {trial && <span className="subscription-active-badge">{trialStatusLabel(trial)}</span>}
             </div>
             <ul className="subscription-features">
-              <li><CheckIcon /> Kuota 1 bot Live selama masa trial</li>
+              <li><CheckIcon /> Kuota {trialPkg?.liveQuota ?? trial?.liveQuota ?? 1} bot Live selama {trialPkg?.durationDays ?? trial?.durationDays ?? 3} hari masa trial</li>
+              {featureLines(trialPkg).map((line) => <li key={line}><CheckIcon /> {line}</li>)}
               <li><CheckIcon /> Setelah habis, bot berhenti membuka transaksi baru; posisi lama tidak dipaksa tutup dan tetap dikawal TP/SL atau ditutup manual</li>
             </ul>
             {trial ? (
@@ -334,30 +348,34 @@ export default function Profile({
               aria-disabled="true"
               aria-describedby={trialReasonId}
             >
-              <LockIcon className="inline-icon" /> Aktifkan Trial Live
+              <LockIcon className="inline-icon" /> Aktifkan {trialPkg?.name ?? "Trial Live"}
             </button>
           </section>
-          <section className={`subscription-option subscription-option-premium${tierKey === "premium" ? " is-active" : ""}`} aria-label="Paket Premium">
+          <section className={`subscription-option subscription-option-premium${tierKey === "premium" ? " is-active" : ""}`} aria-label={`Paket ${premiumPkg?.name ?? "Premium"}`}>
             <div className="subscription-option-head">
               <span className="subscription-option-icon" aria-hidden><CrownIcon /></span>
               <div>
-                <h3>Premium</h3>
-                <p>Bayar manual QRIS/transfer bank, aktif setelah diverifikasi.</p>
+                <h3>{premiumPkg?.name ?? "Premium"}</h3>
+                <p>{premiumPkg?.description ?? "Bayar manual QRIS/transfer bank, aktif setelah diverifikasi."}</p>
               </div>
               {tierKey === "premium" && <span className="subscription-active-badge"><CheckIcon /> Aktif</span>}
             </div>
             <ul className="subscription-features">
-              <li><CheckIcon /> Maksimal 20 bot Live + 5 bot Testnet</li>
+              <li><CheckIcon /> Maksimal {premiumPkg?.liveQuota ?? 20} bot Live + {premiumPkg?.testnetQuota ?? 5} bot Testnet</li>
               {entitlement && tierKey === "premium" && (
                 <li><CheckIcon /> Testnet {quotaText(entitlement.quotas.testnet)} · Live {quotaText(entitlement.quotas.live)}</li>
               )}
-              <li><CheckIcon /> Worker 24 jam</li>
-              <li><CheckIcon /> Backtest lanjutan dan walk-forward</li>
-              <li><CheckIcon /> Analitik lanjutan</li>
-              <li><CheckIcon /> Ekspor JSON dan Web Push</li>
+              {premiumPkg
+                ? featureLines(premiumPkg).map((line) => <li key={line}><CheckIcon /> {line}</li>)
+                : <>
+                    <li><CheckIcon /> Worker 24 jam</li>
+                    <li><CheckIcon /> Backtest lanjutan dan walk-forward</li>
+                    <li><CheckIcon /> Analitik lanjutan</li>
+                    <li><CheckIcon /> Ekspor JSON dan Web Push</li>
+                  </>}
             </ul>
             <p className="locked-reason small">
-              <LockIcon className="inline-icon" /> Live global tetap terkunci walau Premium. {liveLockedReason}
+              <LockIcon className="inline-icon" /> Live global tetap terkunci walau {premiumPkg?.name ?? "Premium"}. {liveLockedReason}
             </p>
           </section>
         </div>
@@ -495,7 +513,7 @@ authRequired ? (
               <label className="field profile-username-field">
                 <span>Username</span>
                 <input value={data.username ?? data.name} disabled aria-disabled="true" autoComplete="username" />
-                <small>Username adalah identitas login dan tidak diubah di sini.</small>
+                <small>Identitas login, tidak diubah di sini.</small>
               </label>
               <label className="field profile-name-field">
                 <span>Nama</span>

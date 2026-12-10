@@ -20,6 +20,7 @@ import {
   sign as cryptoSign,
 } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { lookup } from "node:dns/promises";
 import { accountEntitlement, isPremium } from "./entitlement.js";
 
 export const NOTIFICATION_KINDS = [
@@ -344,6 +345,42 @@ export function pushStatus(db: DatabaseSync, userId: number): {
   };
 }
 
+export function isPrivateIp(address: string): boolean {
+  const host = address.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host.includes(":") && !/^[0-9.]+$/.test(host)) return false; // hostname, bukan IP
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168) || (a === 169 && b === 254) || a >= 224;
+  }
+  return host === "::1" || host === "::" || host.startsWith("fe8") || host.startsWith("fe9")
+    || host.startsWith("fea") || host.startsWith("feb") || host.startsWith("fc") || host.startsWith("fd")
+    || host.startsWith("::ffff:127.") || host.startsWith("::ffff:10.") || host.startsWith("::ffff:192.168.");
+}
+const PUSH_HOST_ALLOWLIST = ["fcm.googleapis.com", "updates.push.services.mozilla.com"];
+const PUSH_SUFFIX_ALLOWLIST = [".notify.windows.com", ".push.apple.com"];
+export function pushHostAllowed(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (PUSH_HOST_ALLOWLIST.includes(host)) return true;
+  if (PUSH_SUFFIX_ALLOWLIST.some((suffix) => host.endsWith(suffix) && host.length > suffix.length)) return true;
+  return (process.env.PUSH_ALLOWED_HOSTS ?? "").split(",").map((v) => v.trim().toLowerCase()).filter(Boolean)
+    .some((entry) => entry.startsWith("*.") ? host.endsWith(entry.slice(1)) : host === entry);
+}
+export type PushResolver = (hostname: string) => Promise<{ address: string }[]>;
+export async function assertPushEndpointSafe(
+  endpoint: string,
+  resolver: PushResolver = async (hostname) => lookup(hostname, { all: true }),
+): Promise<void> {
+  const url = new URL(endpoint);
+  if (url.protocol !== "https:" || !pushHostAllowed(url.hostname)) {
+    throw new Error("Endpoint push tidak ada di allowlist push service resmi.");
+  }
+  const addresses = await resolver(url.hostname);
+  if (!addresses.length || addresses.some((a) => isPrivateIp(a.address))) {
+    throw new Error("Endpoint push resolve ke alamat privat/loopback/link-local; ditolak.");
+  }
+}
 function isPrivateHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
@@ -359,7 +396,7 @@ function isPrivateHost(hostname: string): boolean {
       (a === 169 && b === 254)
     );
   }
-  return host === "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd");
+  return isPrivateIp(host);
 }
 
 /** Validasi subscription dari browser; pesan error Indonesia atau null. */
@@ -376,8 +413,8 @@ export function pushSubscriptionError(sub: {
   } catch {
     return "Endpoint push tidak valid.";
   }
-  if (url.protocol !== "https:" || isPrivateHost(url.hostname)) {
-    return "Endpoint push harus https publik dari push service browser.";
+  if (url.protocol !== "https:" || isPrivateHost(url.hostname) || !pushHostAllowed(url.hostname)) {
+    return "Endpoint push harus https dari push service resmi (allowlist).";
   }
   const p256dh = sub.keys?.p256dh;
   const auth = sub.keys?.auth;
@@ -406,12 +443,13 @@ export function savePushSubscription(
     .prepare("SELECT id, user_id FROM push_subscriptions WHERE endpoint = ?")
     .get(sub.endpoint) as { id: number; user_id: number } | undefined;
   const now = new Date().toISOString();
+  if (existing && existing.user_id !== userId) {
+    return { ok: false, status: 409, error: "Endpoint push sudah terdaftar untuk akun lain." };
+  }
   if (existing) {
-    // Endpoint yang sama berpindah akun (browser dipakai bergantian):
-    // kepemilikan mengikuti akun yang baru subscribe.
     db.prepare(
-      "UPDATE push_subscriptions SET user_id = ?, p256dh = ?, auth = ?, last_seen_at = ? WHERE id = ?",
-    ).run(userId, sub.keys.p256dh, sub.keys.auth, now, existing.id);
+      "UPDATE push_subscriptions SET p256dh = ?, auth = ?, last_seen_at = ? WHERE id = ?",
+    ).run(sub.keys.p256dh, sub.keys.auth, now, existing.id);
   } else {
     const count = (
       db
@@ -454,14 +492,14 @@ export function deletePushSubscription(
 const b64url = (buf: Buffer): string => buf.toString("base64url");
 
 /** JWT VAPID (ES256) untuk audience push service endpoint tujuan. */
-export function vapidAuthorization(endpoint: string, cfg: VapidConfig): string {
+export function vapidAuthorization(endpoint: string, cfg: VapidConfig, nowSeconds = Math.floor(Date.now() / 1000)): string {
   const audience = new URL(endpoint).origin;
   const header = b64url(Buffer.from(JSON.stringify({ typ: "JWT", alg: "ES256" })));
   const claims = b64url(
     Buffer.from(
       JSON.stringify({
         aud: audience,
-        exp: Math.floor(Date.now() / 1000) + 12 * 60 * 60,
+        exp: nowSeconds + 12 * 60 * 60,
         sub: cfg.subject,
       }),
     ),
@@ -493,11 +531,14 @@ export function encryptPushPayload(
   payload: string,
   p256dh: string,
   auth: string,
+  deterministic?: { ephemeralPrivateKey: string; salt: string },
 ): Buffer {
   const uaPublic = Buffer.from(p256dh, "base64url");
   const authSecret = Buffer.from(auth, "base64url");
   const ecdh = createECDH("prime256v1");
-  const asPublic = ecdh.generateKeys();
+  const asPublic = deterministic
+    ? (ecdh.setPrivateKey(Buffer.from(deterministic.ephemeralPrivateKey, "base64url")), ecdh.getPublicKey())
+    : ecdh.generateKeys();
   const sharedSecret = ecdh.computeSecret(uaPublic);
   const keyInfo = Buffer.concat([
     Buffer.from("WebPush: info\0", "utf8"),
@@ -507,7 +548,7 @@ export function encryptPushPayload(
   const ikm = Buffer.from(
     hkdfSync("sha256", sharedSecret, authSecret, keyInfo, 32),
   );
-  const salt = randomBytes(16);
+  const salt = deterministic ? Buffer.from(deterministic.salt, "base64url") : randomBytes(16);
   const cek = Buffer.from(
     hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0"), 16),
   );
@@ -534,7 +575,7 @@ type FetchFn = typeof fetch;
  */
 export async function processPushOutbox(
   db: DatabaseSync,
-  options: { fetchFn?: FetchFn; limit?: number } = {},
+  options: { fetchFn?: FetchFn; limit?: number; resolver?: PushResolver } = {},
 ): Promise<{ sent: number; failed: number; skipped: number }> {
   const result = { sent: 0, failed: 0, skipped: 0 };
   const cfg = vapidConfig();
@@ -597,6 +638,7 @@ export async function processPushOutbox(
   });
   await Promise.all(deliverable.map(async (row) => {
     try {
+      await assertPushEndpointSafe(row.endpoint, options.resolver);
       const payload = JSON.stringify({
         title: row.title,
         body: row.body,

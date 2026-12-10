@@ -5,14 +5,16 @@
 // (backtest/analitik/ekspor/Web Push). Jangan hitung kuota/tier di
 // tempat lain.
 //
-// Keputusan paket (nobi, 2026-12-10):
+// Katalog paket data-driven (entitlement_packages, diedit owner di
+// /ctrl) di-seed idempoten dari keputusan nobi 2026-12-10:
 // - Gratis: 5 bot Testnet, 0 bot Live.
 // - Trial Live: 1 bot Live selama 3 hari, sekali per akun, dimulai
 //   saat pengguna memilih mengaktifkan (bukan saat daftar). Setelah
 //   habis bot berhenti membuka transaksi baru; posisi lama tidak
 //   dipaksa tutup dan tetap dikawal TP/SL/manual.
-// - Premium (manual, tanpa pembayaran): 20 bot Live + 5 bot Testnet.
-//   Trial tidak menambah kuota Premium.
+// - Premium: 20 bot Live + 5 bot Testnet. Trial tidak menambah
+//   kuota Premium. Harga/durasi Premium awal kosong (tidak dikarang);
+//   owner mengisinya di katalog /ctrl dan checkout mengikutinya.
 // - Mode Live GLOBAL masih terkunci: liveGlobalEnabled() konstanta
 //   false (tanpa env toggle). Eksekusi/key/host Live tetap terkunci;
 //   aktivasi trial menjawab 423 tanpa membakar trial. Logika aktivasi
@@ -20,6 +22,7 @@
 //   eksplisit) ada di activateTrialLive() di bawah gerbang konstanta.
 
 import type { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 
 export type TierKey = "gratis" | "premium";
 export type BotEnvironment = "testnet" | "live";
@@ -35,6 +38,63 @@ export const ENVIRONMENT_LIMITS = {
 } as const;
 export const TRIAL_LIVE_BOTS = 1;
 export const TRIAL_DURATION_MS = 72 * 60 * 60 * 1000;
+
+export type PackageKey = "gratis" | "trial" | "premium";
+export type PackageFeatureKey =
+  | "worker24" | "backtestAdvanced" | "analyticsAdvanced"
+  | "exportAdvanced" | "webPush";
+export type PackageFeatures = Record<PackageFeatureKey, boolean>;
+export interface EntitlementPackage {
+  key: PackageKey;
+  name: string;
+  description: string;
+  testnetQuota: number;
+  liveQuota: number;
+  durationDays: number | null;
+  priceIdr: number | null;
+  active: boolean;
+  features: PackageFeatures;
+  sortOrder: number;
+  updatedAt: string | null;
+}
+export const PACKAGE_FEATURE_KEYS: PackageFeatureKey[] = [
+  "worker24", "backtestAdvanced", "analyticsAdvanced", "exportAdvanced", "webPush",
+];
+const noFeatures = (): PackageFeatures => ({
+  worker24: false, backtestAdvanced: false, analyticsAdvanced: false,
+  exportAdvanced: false, webPush: false,
+});
+export const DEFAULT_ENTITLEMENT_PACKAGES: EntitlementPackage[] = [
+  {
+    key: "gratis", name: "Gratis",
+    description: "Untuk mulai menjalankan bot Testnet.",
+    testnetQuota: 5, liveQuota: 0, durationDays: null, priceIdr: 0,
+    active: true, features: noFeatures(), sortOrder: 0, updatedAt: null,
+  },
+  {
+    key: "trial", name: "Trial Live",
+    description: "1 bot Live selama 3 hari, sekali per akun.",
+    testnetQuota: 5, liveQuota: 1, durationDays: 3, priceIdr: 0,
+    active: true,
+    features: { ...noFeatures(), worker24: true },
+    sortOrder: 1, updatedAt: null,
+  },
+  {
+    key: "premium", name: "Premium",
+    description: "Bayar manual QRIS/transfer bank, aktif setelah diverifikasi.",
+    testnetQuota: 5, liveQuota: 20, durationDays: null, priceIdr: null,
+    active: true,
+    features: {
+      worker24: true, backtestAdvanced: true, analyticsAdvanced: true,
+      exportAdvanced: true, webPush: true,
+    },
+    sortOrder: 2, updatedAt: null,
+  },
+];
+
+export class EntitlementPackageError extends Error {
+  status = 400;
+}
 
 export const LIVE_LOCKED_REASON =
   "Mode Live masih terkunci di platform. Bot Testnet/paper tetap berjalan; trial tidak terbakar selama Live terkunci.";
@@ -60,6 +120,7 @@ export function normalizeTier(value: unknown): TierKey {
     : "gratis";
 }
 
+/** Label kanonis untuk kolom users.tier (bukan nama tampil katalog). */
 export function tierLabel(key: TierKey): string {
   return key === "premium" ? "Premium" : "Gratis";
 }
@@ -88,8 +149,47 @@ function tableColumns(db: DatabaseSync, table: string): Set<string> {
  * baris snapshot lama tanpa kolom baru mendapat default aman
  * (trial belum dipakai, bot lama = testnet). Snapshot baru ikut
  * membawa kolom ini (serializeDb SELECT *), round-trip aman.
+ * Katalog entitlement_packages di-seed INSERT OR IGNORE: edit owner
+ * yang sudah tersimpan tidak pernah ditimpa seed.
  */
 export function ensureEntitlementSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS entitlement_packages (
+      key TEXT PRIMARY KEY CHECK (key IN ('gratis','trial','premium')),
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      testnet_quota INTEGER NOT NULL DEFAULT 0,
+      live_quota INTEGER NOT NULL DEFAULT 0,
+      duration_days INTEGER,
+      price_idr INTEGER,
+      active INTEGER NOT NULL DEFAULT 1,
+      features_json TEXT NOT NULL DEFAULT '{}',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS trial_live_key_hashes (
+      api_key_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      action TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+  `);
+  const seed = db.prepare(
+    `INSERT OR IGNORE INTO entitlement_packages
+       (key,name,description,testnet_quota,live_quota,duration_days,price_idr,active,features_json,sort_order,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,NULL)`,
+  );
+  for (const pkg of DEFAULT_ENTITLEMENT_PACKAGES) {
+    seed.run(pkg.key, pkg.name, pkg.description, pkg.testnetQuota, pkg.liveQuota,
+      pkg.durationDays, pkg.priceIdr, pkg.active ? 1 : 0,
+      JSON.stringify(pkg.features), pkg.sortOrder);
+  }
   const userCols = tableColumns(db, "users");
   if (userCols.size > 0) {
     if (!userCols.has("trial_live_started_at")) {
@@ -123,6 +223,201 @@ export function ensureEntitlementSchema(db: DatabaseSync): void {
   }
 }
 
+// ------------------------------------------------------- katalog paket
+
+interface PackageRow {
+  key: string; name: string; description: string;
+  testnet_quota: number; live_quota: number;
+  duration_days: number | null; price_idr: number | null;
+  active: number; features_json: string; sort_order: number;
+  updated_at: string | null;
+}
+
+function sanitizeFeatures(value: unknown, fallback: PackageFeatures): PackageFeatures {
+  const out = { ...fallback };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const key of PACKAGE_FEATURE_KEYS) {
+    const v = (value as Record<string, unknown>)[key];
+    if (typeof v === "boolean") out[key] = v;
+  }
+  return out;
+}
+
+function rowToPackage(row: PackageRow): EntitlementPackage {
+  const fallback = DEFAULT_ENTITLEMENT_PACKAGES.find((p) => p.key === row.key)
+    ?? DEFAULT_ENTITLEMENT_PACKAGES[0];
+  let parsed: unknown = null;
+  try { parsed = JSON.parse(row.features_json || "{}"); } catch { /* fallback */ }
+  const clampQuota = (v: unknown, fb: number) =>
+    Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 100 ? (v as number) : fb;
+  return {
+    key: fallback.key,
+    name: typeof row.name === "string" && row.name.trim() ? row.name : fallback.name,
+    description: typeof row.description === "string" ? row.description : fallback.description,
+    testnetQuota: clampQuota(row.testnet_quota, fallback.testnetQuota),
+    liveQuota: clampQuota(row.live_quota, fallback.liveQuota),
+    durationDays: Number.isInteger(row.duration_days) && (row.duration_days as number) > 0
+      ? row.duration_days : fallback.durationDays,
+    priceIdr: Number.isInteger(row.price_idr) && (row.price_idr as number) >= 0
+      ? row.price_idr : fallback.priceIdr,
+    // Gratis adalah paket dasar: tidak pernah nonaktif (user existing aman).
+    active: fallback.key === "gratis" ? true : row.active === 1,
+    features: sanitizeFeatures(parsed, fallback.features),
+    sortOrder: Number.isInteger(row.sort_order) ? row.sort_order : fallback.sortOrder,
+    updatedAt: row.updated_at ?? null,
+  };
+}
+
+/** Katalog tiga paket dari server; seed idempoten bila tabel kosong. */
+export function listEntitlementPackages(db: DatabaseSync): EntitlementPackage[] {
+  ensureEntitlementSchema(db);
+  const rows = db.prepare(
+    "SELECT * FROM entitlement_packages ORDER BY sort_order, key",
+  ).all() as unknown as PackageRow[];
+  const byKey = new Map(rows.map((r) => [r.key, rowToPackage(r)]));
+  return DEFAULT_ENTITLEMENT_PACKAGES
+    .map((d) => byKey.get(d.key) ?? { ...d, features: { ...d.features } })
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
+export function entitlementPackage(
+  db: DatabaseSync, key: PackageKey,
+): EntitlementPackage {
+  return listEntitlementPackages(db).find((p) => p.key === key)
+    ?? { ...DEFAULT_ENTITLEMENT_PACKAGES.find((p) => p.key === key)! };
+}
+
+export interface EntitlementPackagePatch {
+  name?: string;
+  description?: string;
+  testnetQuota?: number;
+  liveQuota?: number;
+  durationDays?: number | null;
+  priceIdr?: number | null;
+  active?: boolean;
+  features?: Partial<PackageFeatures>;
+  sortOrder?: number;
+}
+
+const pkgBad = (msg: string): EntitlementPackageError =>
+  new EntitlementPackageError(msg);
+
+function cleanPkgText(value: unknown, label: string, max: number, allowEmpty = false): string {
+  if (typeof value !== "string") throw pkgBad(`${label} harus berupa teks`);
+  const text = value.trim();
+  if (!allowEmpty && !text) throw pkgBad(`${label} wajib diisi`);
+  if (text.length > max) throw pkgBad(`${label} maksimal ${max} karakter`);
+  if (/[\u0000-\u001f\u007f<>]/.test(text)) throw pkgBad(`${label} mengandung karakter tidak aman`);
+  return text;
+}
+
+/**
+ * Edit katalog paket oleh owner. Invariant: Gratis tidak bisa
+ * dinonaktifkan; fitur pengaman (2FA/recovery/Stop Darurat/TP-SL/
+ * tutup manual) bukan bagian katalog sehingga tidak bisa dikunci;
+ * Live global tetap konstanta terkunci di luar katalog.
+ */
+export function updateEntitlementPackage(
+  db: DatabaseSync,
+  key: string,
+  patch: EntitlementPackagePatch,
+  actorId: number | null,
+): EntitlementPackage {
+  if (key !== "gratis" && key !== "trial" && key !== "premium") {
+    throw pkgBad("Paket tidak dikenal");
+  }
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    throw pkgBad("Data paket tidak valid");
+  }
+  const current = entitlementPackage(db, key);
+  const next: EntitlementPackage = { ...current, features: { ...current.features } };
+  if ("name" in patch) next.name = cleanPkgText(patch.name, "Nama paket", 60);
+  if ("description" in patch) {
+    next.description = cleanPkgText(patch.description, "Deskripsi paket", 240, true);
+  }
+  for (const field of ["testnetQuota", "liveQuota"] as const) {
+    if (field in patch) {
+      const v = patch[field];
+      if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 100) {
+        throw pkgBad(`Kuota ${field === "testnetQuota" ? "Testnet" : "Live"} harus bilangan bulat 0-100`);
+      }
+      next[field] = v as number;
+    }
+  }
+  if ("durationDays" in patch) {
+    const v = patch.durationDays;
+    if (key === "gratis") {
+      if (v !== null && v !== undefined) throw pkgBad("Paket Gratis tidak punya durasi");
+      next.durationDays = null;
+    } else if (key === "trial") {
+      if (!Number.isInteger(v) || (v as number) < 1 || (v as number) > 365) {
+        throw pkgBad("Durasi Trial harus bilangan bulat 1-365 hari");
+      }
+      next.durationDays = v as number;
+    } else if (v === null) {
+      next.durationDays = null;
+    } else if (!Number.isInteger(v) || (v as number) < 1 || (v as number) > 3650) {
+      throw pkgBad("Durasi Premium harus bilangan bulat 1-3650 hari atau kosong");
+    } else next.durationDays = v as number;
+  }
+  if ("priceIdr" in patch) {
+    const v = patch.priceIdr;
+    if (key !== "premium") {
+      if (v !== null && v !== 0) throw pkgBad(`Paket ${current.name} tidak berbayar`);
+      next.priceIdr = 0;
+    } else if (v === null) {
+      next.priceIdr = null;
+    } else if (!Number.isInteger(v) || (v as number) < 1000 || (v as number) > 100_000_000) {
+      throw pkgBad("Harga Premium harus bilangan bulat Rp1.000-Rp100.000.000 atau kosong");
+    } else next.priceIdr = v as number;
+  }
+  if ("active" in patch) {
+    if (typeof patch.active !== "boolean") throw pkgBad("active harus boolean");
+    if (key === "gratis" && !patch.active) {
+      throw pkgBad("Paket Gratis adalah paket dasar dan tidak bisa dinonaktifkan");
+    }
+    next.active = patch.active;
+  }
+  if ("sortOrder" in patch) {
+    if (!Number.isInteger(patch.sortOrder) || Math.abs(patch.sortOrder as number) > 1000) {
+      throw pkgBad("Urutan tampil harus bilangan bulat");
+    }
+    next.sortOrder = patch.sortOrder as number;
+  }
+  if ("features" in patch) {
+    const f = patch.features;
+    if (!f || typeof f !== "object" || Array.isArray(f)) throw pkgBad("Fitur paket tidak valid");
+    for (const k of Object.keys(f)) {
+      if (!(PACKAGE_FEATURE_KEYS as string[]).includes(k)) {
+        throw pkgBad(`Fitur ${k} tidak bisa diatur lewat katalog (fitur pengaman selalu tersedia)`);
+      }
+      if (typeof (f as Record<string, unknown>)[k] !== "boolean") {
+        throw pkgBad(`Fitur ${k} harus boolean`);
+      }
+    }
+    next.features = sanitizeFeatures(f, current.features);
+  }
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE entitlement_packages SET name=?, description=?, testnet_quota=?,
+       live_quota=?, duration_days=?, price_idr=?, active=?, features_json=?,
+       sort_order=?, updated_at=? WHERE key=?`,
+  ).run(next.name, next.description, next.testnetQuota, next.liveQuota,
+    next.durationDays, next.priceIdr, next.active ? 1 : 0,
+    JSON.stringify(next.features), next.sortOrder, now, key);
+  try {
+    db.prepare(
+      "INSERT INTO audit_log (user_id, action, detail, created_at) VALUES (?, 'ctrl.package_updated', ?, ?)",
+    ).run(actorId, JSON.stringify({
+      packageKey: key, name: next.name,
+      testnetQuota: next.testnetQuota, liveQuota: next.liveQuota,
+      durationDays: next.durationDays, priceIdr: next.priceIdr,
+      active: next.active, features: next.features,
+    }), now);
+  } catch { /* audit tidak menggagalkan edit katalog */ }
+  return entitlementPackage(db, key);
+}
+
 // ------------------------------------------------------------- entitlement
 
 export interface EntitlementQuota {
@@ -147,6 +442,8 @@ export interface AccountEntitlement {
     resetAt: string | null;
     resetCount: number;
     canActivate: boolean;
+    durationDays: number;
+    liveQuota: number;
     lockReason: string | null;
     requirements: { key: string; label: string; status: string }[];
   };
@@ -164,6 +461,7 @@ export interface AccountEntitlement {
     exportAdvanced: FeatureAccess;
     webPush: FeatureAccess;
   };
+  packages: EntitlementPackage[];
 }
 
 const quota = (max: number, used: number): EntitlementQuota => ({
@@ -173,10 +471,11 @@ const quota = (max: number, used: number): EntitlementQuota => ({
   overQuota: used > max,
 });
 
-const premiumOnly = (premium: boolean, label: string): FeatureAccess =>
-  premium
-    ? { allowed: true, reason: null }
-    : { allowed: false, reason: `${label} hanya untuk paket Premium.` };
+const featureAccess = (
+  allowed: boolean, label: string, packageName: string,
+): FeatureAccess => allowed
+  ? { allowed: true, reason: null }
+  : { allowed: false, reason: `${label} tidak termasuk paket aktif. Tersedia pada paket ${packageName} bila diaktifkan pemilik.` };
 
 function toMs(now: Date | number | string | undefined): number {
   if (now === undefined) return Date.now();
@@ -195,10 +494,12 @@ interface EntitlementUserRow {
 }
 
 /**
- * Entitlement akun pada waktu `now` (default sekarang). Premium lama
- * tanpa tier_granted_at adalah label semu -> Gratis (aturan lama).
- * Trial aktif hanya menambah kuota Live akun Gratis (1 bot); Premium
- * tidak ditambah dan status trial-nya not_applicable.
+ * Entitlement akun pada waktu `now` (default sekarang), dari katalog
+ * entitlement_packages. Premium lama tanpa tier_granted_at adalah
+ * label semu -> Gratis (aturan lama). Trial aktif memakai kuota
+ * paket Trial; Premium tidak ditambah trial. Menonaktifkan paket
+ * Premium/Trial tidak mencabut entitlement user existing (hanya
+ * menghentikan penjualan/aktivasi baru).
  */
 export function accountEntitlement(
   db: DatabaseSync,
@@ -206,12 +507,12 @@ export function accountEntitlement(
   now?: Date | number | string,
 ): AccountEntitlement {
   ensureEntitlementSchema(db);
+  const packages = listEntitlementPackages(db);
+  const pkg = (k: PackageKey) => packages.find((x) => x.key === k)!;
   const nowMs = toMs(now);
   let row: EntitlementUserRow | undefined;
   const userCols = tableColumns(db, "users");
   if (userCols.size > 0) {
-    // Kolom tier_granted_at/trial mungkin belum ada di skema tes sangat
-    // lama yang tidak lewat ensureAccountColumns; pilih yang ada saja.
     const pick = (col: string) => (userCols.has(col) ? col : `NULL AS ${col}`);
     row = db
       .prepare(
@@ -243,7 +544,6 @@ export function accountEntitlement(
   else trialStatus = "expired";
   const trialActive = trialStatus === "active";
 
-  // Bot terpakai per environment; bot lama/snapshot lama = testnet.
   let usedTestnet = 0;
   let usedLive = 0;
   if (tableColumns(db, "bots").size > 0) {
@@ -259,23 +559,11 @@ export function accountEntitlement(
     }
   }
 
-  // Batas anti-abuse operator (env) tetap membatasi kuota per
-  // environment bila lebih kecil dari kuota paket.
   const cap = maxBotsPerAccount();
-  const testnetMax = Math.min(ENVIRONMENT_LIMITS[key].testnet, cap);
-  const liveMax = Math.min(
-    premium
-      ? ENVIRONMENT_LIMITS.premium.live
-      : trialActive
-        ? TRIAL_LIVE_BOTS
-        : ENVIRONMENT_LIMITS.gratis.live,
-    cap,
-  );
+  const effectivePkg = premium ? pkg("premium") : trialActive ? pkg("trial") : pkg("gratis");
+  const testnetMax = Math.min(effectivePkg.testnetQuota, cap);
+  const liveMax = Math.min(effectivePkg.liveQuota, cap);
 
-  // Syarat aktivasi trial masa depan: Live global dibuka, trial belum
-  // dipakai, key Live terverifikasi. Selama global terkunci tidak ada
-  // jalur menyimpan/memverifikasi key Live, jadi syarat itu belum
-  // terpenuhi secara jujur.
   let liveKeyVerified = false;
   if (tableColumns(db, "exchange_credentials").has("last_verified_at")) {
     const cred = db
@@ -288,23 +576,34 @@ export function accountEntitlement(
   }
   const globalEnabled = liveGlobalEnabled();
   const canActivate =
-    globalEnabled && trialStatus === "available" && liveKeyVerified;
+    globalEnabled && pkg("trial").active && trialStatus === "available" && liveKeyVerified;
   const lockReason = premium
-    ? "Paket Premium sudah termasuk kuota Live; trial tidak perlu diaktifkan dan tidak menambah kuota."
+    ? `Paket ${pkg("premium").name} sudah termasuk kuota Live; trial tidak perlu diaktifkan dan tidak menambah kuota.`
     : trialStatus === "active"
-      ? "Trial Live sedang aktif."
+      ? `${pkg("trial").name} sedang aktif.`
       : trialStatus === "expired"
-        ? "Trial Live sudah pernah dipakai dan habis. Hubungi pemilik platform bila perlu reset."
-        : !globalEnabled
-          ? LIVE_LOCKED_REASON
-          : !liveKeyVerified
-            ? "Simpan dan verifikasi API key Live (trading-only, withdraw mati) dulu sebelum mengaktifkan trial."
-            : null;
+        ? `${pkg("trial").name} sudah pernah dipakai dan habis. Hubungi pemilik platform bila perlu reset.`
+        : !pkg("trial").active
+          ? `${pkg("trial").name} sedang dinonaktifkan pemilik platform.`
+          : !globalEnabled
+            ? LIVE_LOCKED_REASON
+            : !liveKeyVerified
+              ? "Simpan dan verifikasi API key Live (trading-only, withdraw mati) dulu sebelum mengaktifkan trial."
+              : null;
+
+  const featureAllowed = (f: PackageFeatureKey): boolean =>
+    premium
+      ? pkg("premium").features[f]
+      : pkg("gratis").features[f] || (trialActive && pkg("trial").features[f]);
+  const featurePkgName = (f: PackageFeatureKey): string =>
+    pkg("premium").features[f] ? pkg("premium").name
+      : pkg("trial").features[f] ? pkg("trial").name : pkg("gratis").name;
 
   return {
+    packages,
     tier: {
       key,
-      label: tierLabel(key),
+      label: pkg(key).name,
       grantedAt: premium ? row?.tier_granted_at ?? null : null,
       expiresAt: premium ? row?.tier_expires_at ?? null : null,
       expired: tierExpired,
@@ -320,6 +619,8 @@ export function accountEntitlement(
       resetAt: row?.trial_live_reset_at ?? null,
       resetCount: row?.trial_live_reset_count ?? 0,
       canActivate,
+      durationDays: pkg("trial").durationDays ?? 3,
+      liveQuota: pkg("trial").liveQuota,
       lockReason,
       requirements: [
         {
@@ -329,7 +630,7 @@ export function accountEntitlement(
         },
         {
           key: "trial_unused",
-          label: "Trial Live belum pernah dipakai",
+          label: `${pkg("trial").name} belum pernah dipakai`,
           status:
             trialStatus === "available" || trialStatus === "active"
               ? "met"
@@ -350,23 +651,15 @@ export function accountEntitlement(
       reason: LIVE_LOCKED_REASON,
     },
     features: {
-      worker24: premium
-        ? { allowed: true, reason: null }
-        : trialActive
-          ? {
-              allowed: true,
-              reason:
-                "Trial Live aktif: worker 24 jam hanya membuka posisi untuk bot Live; bot Testnet exit-only di worker.",
-            }
-          : {
-              allowed: false,
-              reason:
-                "Worker 24 jam hanya untuk Premium (atau bot Live selama Trial Live aktif). Bot Testnet Gratis tetap jalan saat dashboard dibuka/cron, dan di worker hanya mengawal exit.",
-            },
-      backtestAdvanced: premiumOnly(premium, "Backtest lanjutan (walk-forward & candle lebih banyak)"),
-      analyticsAdvanced: premiumOnly(premium, "Analitik lanjutan"),
-      exportAdvanced: premiumOnly(premium, "Ekspor lanjutan (JSON & rentang panjang)"),
-      webPush: premiumOnly(premium, "Web Push"),
+      worker24: featureAllowed("worker24")
+        ? trialActive && !premium && !pkg("gratis").features.worker24
+          ? { allowed: true, reason: `${pkg("trial").name} aktif: worker 24 jam hanya membuka posisi untuk bot Live; bot Testnet exit-only di worker.` }
+          : { allowed: true, reason: null }
+        : { allowed: false, reason: "Worker 24 jam tidak termasuk paket aktif. Bot tetap jalan saat dashboard dibuka/cron, dan di worker hanya mengawal exit." },
+      backtestAdvanced: featureAccess(featureAllowed("backtestAdvanced"), "Backtest lanjutan (walk-forward & candle lebih banyak)", featurePkgName("backtestAdvanced")),
+      analyticsAdvanced: featureAccess(featureAllowed("analyticsAdvanced"), "Analitik lanjutan", featurePkgName("analyticsAdvanced")),
+      exportAdvanced: featureAccess(featureAllowed("exportAdvanced"), "Ekspor lanjutan (JSON & rentang panjang)", featurePkgName("exportAdvanced")),
+      webPush: featureAccess(featureAllowed("webPush"), "Web Push", featurePkgName("webPush")),
     },
   };
 }
@@ -427,7 +720,7 @@ export function entryGateBlock(input: {
     if (!liveGlobalEnabled()) {
       return { code: "live_global_locked", reason: LIVE_LOCKED_REASON };
     }
-    if (!premium && !trialActive) {
+    if (entitlement.quotas.live.max <= 0) {
       return entitlement.trial.status === "expired"
         ? {
             code: "trial_expired",
@@ -457,8 +750,10 @@ export function entryGateBlock(input: {
     // Entry 24 jam: Premium bot apa pun dalam kuota; Trial aktif
     // khusus bot Live. Selain itu exit-only di worker (dashboard/cron
     // Testnet dalam kuota tetap boleh entry).
-    const workerEntryAllowed =
-      premium || (trialActive && environment === "live");
+    const gratisWorker = entitlement.packages
+      ?.find((p) => p.key === "gratis")?.features.worker24;
+    const workerEntryAllowed = entitlement.features.worker24.allowed &&
+      (premium || gratisWorker || (trialActive && environment === "live"));
     if (!workerEntryAllowed) {
       return {
         code: "worker24_locked",
@@ -503,6 +798,10 @@ export function activateTrialLive(
   if (!liveGlobalEnabled()) {
     return { ok: false, status: 423, error: LIVE_LOCKED_REASON, entitlement };
   }
+  const trialPkg = entitlementPackage(db, "trial");
+  if (!trialPkg.active) {
+    return { ok: false, status: 409, error: `${trialPkg.name} sedang dinonaktifkan pemilik platform.`, entitlement };
+  }
   // --- tidak terjangkau selama Live global terkunci ---
   if (isPremium(entitlement)) {
     return { ok: true, alreadyActive: false, entitlement };
@@ -530,8 +829,22 @@ export function activateTrialLive(
       entitlement,
     };
   }
+  const keyHashRow = (() => { try {
+    return db.prepare("SELECT api_key_hash FROM exchange_credentials WHERE user_id=? AND environment='live'")
+      .get(accountId) as { api_key_hash: string | null } | undefined;
+  } catch { return undefined; } })();
+  if (keyHashRow?.api_key_hash) {
+    ensureEntitlementSchema(db);
+    const claimed = db.prepare("SELECT user_id FROM trial_live_key_hashes WHERE api_key_hash=?")
+      .get(keyHashRow.api_key_hash) as { user_id: number } | undefined;
+    if (claimed && claimed.user_id !== accountId) {
+      return { ok: false, status: 409, error: "API key ini sudah pernah dipakai memulai Trial Live di akun lain.", entitlement };
+    }
+    db.prepare("INSERT OR IGNORE INTO trial_live_key_hashes(api_key_hash,user_id,created_at) VALUES(?,?,?)")
+      .run(keyHashRow.api_key_hash, accountId, new Date(nowMs).toISOString());
+  }
   const startedAt = new Date(nowMs).toISOString();
-  const expiresAt = new Date(nowMs + TRIAL_DURATION_MS).toISOString();
+  const expiresAt = new Date(nowMs + (trialPkg.durationDays ?? 3) * 24 * 60 * 60 * 1000).toISOString();
   const updated = db
     .prepare(
       `UPDATE users SET trial_live_started_at = ?, trial_live_expires_at = ?
@@ -560,4 +873,25 @@ export function activateTrialLive(
     alreadyActive: false,
     entitlement: accountEntitlement(db, accountId, nowMs),
   };
+}
+
+/**
+ * Hook persiapan Live: satu API key exchange hanya boleh memulai
+ * trial sekali di seluruh platform. Hanya hash SHA-256 yang disimpan
+ * (indeks unik = PRIMARY KEY). Live tetap terkunci; fungsi ini hanya
+ * dipanggil cabang aktivasi masa depan / mode tes.
+ */
+export function claimTrialLiveApiKey(
+  db: DatabaseSync, userId: number, apiKey: string,
+): { ok: true; apiKeyHash: string } | { ok: false; status: 409; error: string } {
+  ensureEntitlementSchema(db);
+  const apiKeyHash = createHash("sha256").update(apiKey.trim()).digest("hex");
+  const existing = db.prepare("SELECT user_id FROM trial_live_key_hashes WHERE api_key_hash=?")
+    .get(apiKeyHash) as { user_id: number } | undefined;
+  if (existing && existing.user_id !== userId) {
+    return { ok: false, status: 409, error: "API key ini sudah pernah dipakai memulai Trial Live di akun lain." };
+  }
+  db.prepare("INSERT OR IGNORE INTO trial_live_key_hashes(api_key_hash,user_id,created_at) VALUES(?,?,?)")
+    .run(apiKeyHash, userId, new Date().toISOString());
+  return { ok: true, apiKeyHash };
 }

@@ -4,6 +4,7 @@
 // Pengaturan (tersimpan terenkripsi) atau env BINANCE_TESTNET_API_KEY/SECRET.
 // Secret tidak pernah keluar lewat endpoint mana pun.
 
+import { isKnownApiPath } from './routes-known.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
@@ -35,7 +36,8 @@ import {
   authRequired,
   accountTier,
   botQuotaError,
-  isAdminUsername,
+  isAdminAccount,
+  seedAdminRoles,
   normalizeLegacyTiers,
   normalizeTier,
   tierLabel,
@@ -86,15 +88,21 @@ import {
   SNAPSHOT_TABLES,
   loadSnapshotVersion,
   loadSnapshotVersioned,
+  loadStoredImages,
+  syncStoredImages,
   saveSnapshotConditional,
   saveSnapshotConditionalVersioned,
   serializeDb,
+  setSnapshotPersister,
   supabaseConfig,
   type Snapshot,
 } from './store.js';
 import {
   accountEntitlement,
   activateTrialLive,
+  EntitlementPackageError,
+  listEntitlementPackages,
+  updateEntitlementPackage,
   ensureEntitlementSchema,
   isPremium,
   liveGlobalEnabled,
@@ -102,6 +110,8 @@ import {
   type AccountEntitlement,
   type BotEnvironment,
 } from './entitlement.js';
+import { deleteImage, getImageDataUrl, migrateLegacyImages, putImage } from './images.js';
+import { createHash } from 'node:crypto';
 import { EmergencyStopError, emergencyStopBot, ensureBotEmergencyStopColumn, ensureBotTpSlColumns, ensureEngineTable, ensureExecutionColumns, ensureTransactionSides, manualCloseBotPosition, runEngineTick } from './engine.js';
 import { validateCapitalReservation } from '../shared/risk.js';
 import {
@@ -121,6 +131,9 @@ import {
   type NotificationKind,
 } from './notifications.js';
 import { runBacktest, runWalkForward } from '../shared/backtest.js';
+import { getMainnetHistoricalKlines, type MarketDataSource } from '../shared/market-data.js';
+import { edgeGateConfigFromEnv, evaluateEdge } from '../shared/edge-gate.js';
+import { ensureEdgeEvaluationSchema, forwardTests, latestEdgeEvaluations, saveEdgeEvaluation } from './edge-evaluations.js';
 import { advancedAnalytics, benchmarkForAccount, benchmarkMarket, csvEscape, equityCurve, type BenchmarkMarket } from './analytics.js';
 import { ensureOpsTables, getOpsStatus, recordHeartbeat, recordOpsEvent } from './monitoring.js';
 import { assetProfile, computeIndicators, recommendStrategy, strategyExitLevels, type AssetProfile, type MarketIndicators, type StrategyKind } from '../shared/strategy.js';
@@ -138,11 +151,13 @@ import {
   listPaymentPlans,
   listPaymentsForCtrl,
   listPaymentsForUser,
+  syncPremiumCatalogPlan,
   publicPaymentConfig,
   reviewPayment,
   submitPaymentProof,
   updatePaymentPlan,
   updatePaymentSettings,
+  validateAndSanitizeImageDataUrl,
 } from './payments.js';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -332,7 +347,13 @@ function readSettings(userId: number): Settings {
   // Pengaturan risiko/TP-SL global di Profil sudah dihapus: TP/SL
   // kini per bot (bots.take_profit_pct/stop_loss_pct). Baris settings
   // lama maxRiskPct/maxDrawdownPct di snapshot tidak dibaca lagi.
-  return { notifications: getSetting(userId, 'notifications') === 'true', avatarDataUrl: getSetting(userId, 'avatarDataUrl') || null };
+  const avatar = getSetting(userId, 'avatarDataUrl');
+  return {
+    notifications: getSetting(userId, 'notifications') === 'true',
+    avatarDataUrl: avatar.startsWith('stored:')
+      ? getImageDataUrl(db, avatar.slice('stored:'.length))
+      : avatar || null,
+  };
 }
 
 // ----------------------------------------------------------------------- seed
@@ -475,7 +496,9 @@ export function initDb(
   ensureAuthTables(db);
   ensureAccountColumns(db);
   ensureNotificationTables(db);
+  ensureEdgeEvaluationSchema(db);
   if (snapshot) hydrateDb(db, snapshot);
+  migrateLegacyImages(db);
   // Indeks query panas dibuat SETELAH hidrasi (insert massal tanpa
   // indeks lebih cepat); tanpa ini tiap polling memindai audit_log/
   // transactions penuh.
@@ -492,6 +515,7 @@ export function initDb(
   cleanLegacyDummy();
   normalizeLegacyTiers(db);
   initAuth(db);
+  seedAdminRoles(db);
 }
 
 // -------------------------------------------------------------------- helpers
@@ -505,6 +529,16 @@ class HttpError extends Error {
   }
 }
 const bad = (msg: string): HttpError => new HttpError(400, msg);
+
+/** Guard /ctrl + ops: role admin DB + wajib 2FA aktif. */
+function requireCtrlAdmin(accountId: number): void {
+  if (!isAdminAccount(db, accountId)) {
+    throw new HttpError(403, 'Dashboard platform hanya untuk pemilik/admin.');
+  }
+  if (!totpEnabled(db, accountId)) {
+    throw new HttpError(403, 'Dashboard kontrol wajib 2FA. Aktifkan 2FA dulu di Profil → Keamanan, lalu masuk lagi.');
+  }
+}
 
 /** Respons 403 feature-lock seragam: error + entitlement + info fitur. */
 function sendFeatureLocked(
@@ -584,6 +618,7 @@ interface Bot {
   marketIndicators: MarketIndicators | null;
   assetProfile: AssetProfile | null;
   trailing: { active: boolean; peakPnlPct: number; lockPct: number | null } | null;
+  edge: { status: string; reasons: string[]; evaluatedAt: string } | null;
 }
 const toBot = (r: BotRow): Bot => ({
   id: r.id,
@@ -609,6 +644,7 @@ const toBot = (r: BotRow): Bot => ({
   positionDirection: null,
   openPosition: null,
   marketIndicators: null,
+  edge: null,
   assetProfile: null,
   trailing: null,
 });
@@ -647,11 +683,18 @@ function assertCapitalReservation(userId: number, requestedCapitalIdr: number, e
 }
 
 function listBots(userId: number): Bot[] {
+  const evaluations = latestEdgeEvaluations(db, userId);
   return (
     db
       .prepare(`SELECT ${BOT_COLS} FROM bots WHERE user_id = ? ORDER BY id`)
       .all(userId) as unknown as BotRow[]
-  ).map(toBot);
+  ).map((row) => {
+    const bot = toBot(row);
+    const evaluation = evaluations.find((e) => e.pair === bot.pair && e.strategy === bot.strategy);
+    return { ...bot, edge: evaluation
+      ? { status: evaluation.status, reasons: evaluation.reasons, evaluatedAt: evaluation.evaluatedAt }
+      : null };
+  });
 }
 function getBotRow(id: number, userId: number): BotRow {
   // Bot akun lain dijawab 404 yang sama seperti tidak ada (isolasi).
@@ -1313,11 +1356,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // GET /api/health — publik; mode/killSwitch milik akun yang login
   // (atau demo lokal), tanpa sesi tidak membocorkan keadaan akun mana pun.
   if (method === 'GET' && path === '/api/health') {
+    if (!account) return sendJson(res, 200, { ok: true });
     return sendJson(res, 200, {
       ok: true,
       app: 'Tuyul Trader',
-      mode: account ? mode(account) : 'paper',
-      killSwitch: account ? killSwitchOn(account.id) : false,
+      mode: mode(account),
+      killSwitch: killSwitchOn(account.id),
     });
   }
 
@@ -1335,8 +1379,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // Daftar terbuka: akun baru saldo paper bersih, langsung login.
   if (method === 'POST' && path === '/api/auth/register') {
     const body = await readJsonBody(req);
-    const ipHash = clientIpHash(req.headers);
-    const locked = registerLockSeconds(db, ipHash);
+    const ipHash = clientIpHash(req.headers, req.socket?.remoteAddress);
+    const locked = registerLockSeconds(db, ipHash, body.username);
     if (locked > 0) {
       return sendJson(
         res,
@@ -1345,7 +1389,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         { 'Retry-After': String(locked) },
       );
     }
-    recordRegisterAttempt(db, ipHash);
+    recordRegisterAttempt(db, ipHash, body.username);
     const result = registerAccount(
       db, body.username, body.password, body.confirmPassword, body.acceptTerms,
     );
@@ -1373,8 +1417,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // POST /api/auth/login {username, password}
   if (method === 'POST' && path === '/api/auth/login') {
     const body = await readJsonBody(req);
-    const ipHash = clientIpHash(req.headers);
-    const locked = loginLockSeconds(db, ipHash);
+    const ipHash = clientIpHash(req.headers, req.socket?.remoteAddress);
+    const locked = loginLockSeconds(db, ipHash, body.username);
     if (locked > 0) {
       return sendJson(
         res,
@@ -1394,7 +1438,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const userAgent = userAgentLabel(req.headers['user-agent']);
     const loggedIn = verifyLogin(db, body.username, body.password);
     if (!loggedIn) {
-      recordFailedLogin(db, ipHash);
+      recordFailedLogin(db, ipHash, body.username);
       const known = typeof body.username === 'string'
         ? findAccountByUsername(db, body.username) : null;
       if (known) {
@@ -1404,14 +1448,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       throw new HttpError(401, 'Username atau kata sandi salah.');
     }
     if (totpEnabled(db, loggedIn.id) && !verifySecondFactor(db, loggedIn.id, body.totpCode)) {
-      recordFailedLogin(db, ipHash);
+      recordFailedLogin(db, ipHash, body.username);
       recordLoginEvent(db, { userId: loggedIn.id, event: 'login_failed', ipHash, userAgent });
       return sendJson(res, 401, {
         error: 'Masukkan kode 2FA 6 digit dari aplikasi authenticator, atau satu kode pemulihan.',
         requiresTotp: true,
       });
     }
-    clearFailedLogins(db, ipHash);
+    clearFailedLogins(db, ipHash, body.username);
     const token = createSession(db, loggedIn.id, { ipHash, userAgent });
     recordLoginEvent(db, { userId: loggedIn.id, event: 'login', ipHash, userAgent });
     audit('auth.login', { username: loggedIn.username }, loggedIn.id);
@@ -1439,8 +1483,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // Tanpa email: kode pemulihan sekali pakai. Rate limit sama login.
   if (method === 'POST' && path === '/api/auth/reset-password') {
     const body = await readJsonBody(req);
-    const ipHash = clientIpHash(req.headers);
-    const locked = loginLockSeconds(db, ipHash);
+    const ipHash = clientIpHash(req.headers, req.socket?.remoteAddress);
+    const locked = loginLockSeconds(db, ipHash, body.username);
     if (locked > 0) {
       return sendJson(
         res, 429,
@@ -1452,10 +1496,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       db, body.username, body.recoveryCode, body.newPassword,
     );
     if (!result.ok) {
-      if (result.status === 401) recordFailedLogin(db, ipHash);
+      if (result.status === 401) recordFailedLogin(db, ipHash, body.username);
       throw new HttpError(result.status, result.error);
     }
-    clearFailedLogins(db, ipHash);
+    clearFailedLogins(db, ipHash, body.username);
     recordLoginEvent(db, {
       userId: result.account.id, event: 'password_reset_recovery', ipHash,
       userAgent: userAgentLabel(req.headers['user-agent']),
@@ -1521,7 +1565,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!result.ok) throw new HttpError(result.status, result.error);
     recordLoginEvent(db, {
       userId: account.id, event: 'password_change',
-      ipHash: clientIpHash(req.headers),
+      ipHash: clientIpHash(req.headers, req.socket?.remoteAddress),
       userAgent: userAgentLabel(req.headers['user-agent']),
     });
     audit('auth.change_password', {}, account.id);
@@ -1535,7 +1579,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   // ------------------------------------------------ akun & keamanan
   const sessionMeta = () => ({
-    ipHash: clientIpHash(req.headers),
+    ipHash: clientIpHash(req.headers, req.socket?.remoteAddress),
     userAgent: userAgentLabel(req.headers['user-agent']),
   });
   const requirePassword = (body: Record<string, unknown>) => {
@@ -2547,6 +2591,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       profitFactor: s.profitFactor,
       profitByPair,
       allocation,
+      forwardTests: forwardTests(db, account.id),
     });
   }
 
@@ -2559,9 +2604,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // tercatat audit.
   if (
     path === '/api/ctrl/overview' ||
-    /^\/api\/ctrl\/users\/[^/]+\/(tier|trial\/reset)$/.test(path)
+    /^\/api\/ctrl\/users\/[^/]+\/(tier|trial\/reset)$/.test(path) || /^\/api\/ctrl\/packages\/(gratis|trial|premium)$/.test(path) ||
+    /^\/api\/ctrl\/packages\/(gratis|trial|premium)$/.test(path)
   ) {
-    if (!isAdminUsername(account.username)) throw new HttpError(403, 'Dashboard platform hanya untuk pemilik/admin.');
+    requireCtrlAdmin(account.id);
     if (method === 'GET' && path === '/api/ctrl/overview') {
       const rows = db.prepare(
         `SELECT u.id, u.username, u.name, u.created_at,
@@ -2578,7 +2624,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         ).get(u.id));
         return {
           username,
-          isAdmin: isAdminUsername(username),
+          isAdmin: isAdminAccount(db, u.id),
           createdAt: u.created_at,
           tier: tier.label,
           tierKey: tier.key,
@@ -2612,7 +2658,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           }
         } catch { /* detail non-JSON tidak diteruskan */ }
         const detail: Record<string, unknown> = {};
-        for (const key of ['username', 'tier', 'resetCount', 'startedAt', 'expiresAt', 'invoiceId', 'method', 'totalAmountIdr', 'planName', 'decision']) {
+        for (const key of ['username', 'tier', 'resetCount', 'startedAt', 'expiresAt', 'invoiceId', 'method', 'totalAmountIdr', 'planName', 'decision', 'packageKey', 'name', 'testnetQuota', 'liveQuota', 'durationDays', 'priceIdr', 'active']) {
           if (typeof parsed[key] === 'string' || typeof parsed[key] === 'number') {
             detail[key] = parsed[key];
           }
@@ -2644,6 +2690,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           paymentsPending: listPaymentsForCtrl(db, { status: 'pending' }).length,
         },
         users,
+        packages: listEntitlementPackages(db),
         ops: { worker: ops.worker, cron: ops.cron, dashboard: ops.dashboard, alerts: ops.alerts, recentEvents: ops.recentEvents, thresholds: ops.thresholds, ok: ops.ok, checkedAt: ops.checkedAt },
         system: {
           mode: mode(account),
@@ -2654,6 +2701,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         audit: auditTrail,
         note: 'Pembayaran langganan manual QRIS/transfer bank diverifikasi pemilik platform di modul pembayaran; tier/reset trial tercatat audit. Mode Live global masih terkunci.',
       });
+    }
+    const packageMatch = path.match(/^\/api\/ctrl\/packages\/(gratis|trial|premium)$/);
+    if (method === 'PATCH' && packageMatch) {
+      const body = await readJsonBody(req);
+      try {
+        const pkg = updateEntitlementPackage(db, packageMatch[1], body as never, account.id);
+        syncPremiumCatalogPlan(db);
+        return sendJson(res, 200, { package: pkg, packages: listEntitlementPackages(db) });
+      } catch (err) {
+        if (err instanceof EntitlementPackageError) throw new HttpError(err.status, err.message);
+        throw err;
+      }
     }
     const tierMatch = path.match(/^\/api\/ctrl\/users\/([^/]+)\/tier$/);
     if (method === 'PATCH' && tierMatch) {
@@ -2761,9 +2820,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         const payment = submitPaymentProof(db, account.id, Number(proofMatch[1]), body.imageDataUrl as never);
         if (!before.proof?.submitted) {
           // Beri tahu owner/admin ada bukti masuk (tanpa gambar di notifikasi).
-          const admins = db.prepare('SELECT id, username FROM users').all() as { id: number; username: string | null }[];
+          const admins = db.prepare("SELECT id, username FROM users WHERE role='admin'").all() as { id: number; username: string | null }[];
           for (const admin of admins) {
-            if (admin.username && isAdminUsername(admin.username)) {
+            if (admin.username) {
               createNotification(db, {
                 userId: admin.id, kind: 'security',
                 title: 'Bukti pembayaran masuk',
@@ -2794,13 +2853,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     path === '/api/ctrl/payments/plans' || path === '/api/ctrl/payments/qris-image' ||
     /^\/api\/ctrl\/payments\/(plans\/\d+|\d+\/(proof|review))$/.test(path)
   ) {
-    if (!isAdminUsername(account.username)) throw new HttpError(403, 'Dashboard platform hanya untuk pemilik/admin.');
+    requireCtrlAdmin(account.id);
     try {
       if (method === 'GET' && path === '/api/ctrl/payments') {
         const status = url.searchParams.get('status') ?? undefined;
         const all = listPaymentsForCtrl(db);
         return sendJson(res, 200, {
           settings: getPaymentSettings(db),
+          packages: listEntitlementPackages(db),
           plans: listPaymentPlans(db, { activeOnly: false }),
           payments: status ? listPaymentsForCtrl(db, { status } as never) : all,
           totals: {
@@ -3031,9 +3091,30 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     if ('avatarDataUrl' in body) {
       const v = body.avatarDataUrl;
-      if (v !== null && (typeof v !== 'string' || v.length > 60_000 || !/^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(v)))
-        throw bad('Foto profil harus gambar data URL maksimal 60 KB');
-      updates.push(['avatarDataUrl', v ?? '']);
+      if (v === null) {
+        const old = getSetting(account.id, 'avatarDataUrl');
+        if (old.startsWith('stored:')) deleteImage(db, old.slice('stored:'.length));
+        updates.push(['avatarDataUrl', '']);
+      } else {
+        let image;
+        try {
+          image = validateAndSanitizeImageDataUrl(v, {
+            label: 'Foto profil', maxBytes: 512 * 1024, minDimension: 32, maxDimension: 1024,
+          });
+        } catch (err) {
+          throw bad(err instanceof Error ? err.message : 'Foto profil tidak valid');
+        }
+        const old = getSetting(account.id, 'avatarDataUrl');
+        const path = putImage(db, {
+          kind: 'avatar', ownerUserId: account.id, dataUrl: image.dataUrl,
+          mime: image.mime, width: image.width, height: image.height,
+          bytes: image.bytes, sha256: image.sha256,
+        });
+        if (old.startsWith('stored:') && old !== `stored:${path}`) {
+          deleteImage(db, old.slice('stored:'.length));
+        }
+        updates.push(['avatarDataUrl', `stored:${path}`]);
+      }
     }
     if (updates.length === 0) throw bad('Tidak ada field valid untuk diubah');
     for (const [key, value] of updates) setSetting(account.id, key, value);
@@ -3132,16 +3213,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // /ctrl: heartbeat worker/cron + alert operasional. Pengguna biasa
   // ditolak di server, bukan hanya disembunyikan di UI.
   if (method === 'GET' && path === '/api/ops/status') {
-    if (!isAdminUsername(account.username)) {
-      throw new HttpError(403, 'Status sistem hanya untuk pemilik/admin.');
-    }
+    requireCtrlAdmin(account.id);
     return sendJson(res, 200, getOpsStatus(db, account.id));
   }
 
   // POST /api/backtest — backtest + walk-forward dari candle
-  // historis Binance Testnet (publik, tanpa key) memakai strategi/
-  // fee/spread/slippage yang sama dengan engine. Tidak memutasi
-  // state (tidak disimpan ke snapshot), live tetap dikunci.
+  // historis mainnet read-only/testnet (publik, tanpa key) memakai strategi/
+  // fee/spread/slippage yang sama dengan engine. Hanya ringkasan
+  // evaluasi edge yang disimpan, live tetap dikunci.
   if (method === 'POST' && path === '/api/backtest') {
     const body = await readJsonBody(req);
     const pair = typeof body.pair === 'string' ? body.pair.trim().toUpperCase() : '';
@@ -3167,6 +3246,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if ('walkForward' in body && typeof body.walkForward !== 'boolean') {
       throw bad('walkForward harus boolean');
     }
+    const requestedSource = (body.source ?? 'mainnet') as string;
+    if (!['mainnet', 'testnet'].includes(requestedSource)) throw bad('source harus mainnet atau testnet');
     const entitlement = accountEntitlement(db, account.id);
     const premium = isPremium(entitlement);
     // Gratis: backtest dasar limit <=500, walk-forward Premium.
@@ -3188,16 +3269,24 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     ) {
       throw bad('takeProfitPct/stopLossPct harus > 0 dan <= 100');
     }
-    const [klines, fx] = await Promise.all([
-      getHistoricalKlines(pair, interval, limit),
-      getUsdIdrRate(),
-    ]);
+    const fetchCandles = async (source: MarketDataSource) => source === 'mainnet'
+      ? getMainnetHistoricalKlines(pair, interval, limit)
+      : getHistoricalKlines(pair, interval, limit);
+    let dataSource: MarketDataSource = requestedSource as MarketDataSource;
+    let fallbackReason: string | null = null;
+    const [firstKlines, fx] = await Promise.all([fetchCandles(dataSource), getUsdIdrRate()]);
+    let klines = firstKlines;
+    if (dataSource === 'mainnet' && klines.candles.length < 50) {
+      fallbackReason = ('reason' in klines ? klines.reason : null) ?? 'Data mainnet belum cukup.';
+      dataSource = 'testnet';
+      klines = await fetchCandles('testnet');
+    }
     if (klines.candles.length < 50) {
       throw new HttpError(
         502,
-        klines.error
+        ('error' in klines && klines.error)
           ? `Candle historis ${pair} tidak bisa diambil: ${klines.error.message}`
-          : `Candle historis ${pair} di Binance Testnet hanya ${klines.candles.length}, belum cukup untuk backtest (min 50).`,
+          : `Candle historis ${pair} di Binance ${dataSource === 'mainnet' ? 'Mainnet' : 'Testnet'} hanya ${klines.candles.length}, belum cukup untuk backtest (min 50).`,
       );
     }
     if (!fx) {
@@ -3205,17 +3294,36 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     const config = {
       strategy: strategy as StrategyKind, risk, capitalIdr,
-      usdIdrRate: fx.rate, takeProfitPct, stopLossPct,
+      usdIdrRate: fx.rate, takeProfitPct, stopLossPct, interval,
     };
     const result = runBacktest(klines.candles, config);
     const walkForward = premium && body.walkForward !== false
       ? runWalkForward(klines.candles, config, folds)
       : null;
+    const edge = evaluateEdge({ ...result, walkForward }, edgeGateConfigFromEnv());
+    const edgeSummary = saveEdgeEvaluation(db, account.id, {
+      pair, strategy, risk, interval, source: dataSource,
+      status: edge.status, reasons: edge.reasons, metrics: edge.metrics,
+      backtest: {
+        closedTrades: walkForward?.outOfSample.closedTrades ?? result.closedTrades,
+        netPnlIdr: walkForward?.outOfSample.netPnlIdr ?? result.realizedPnlIdr,
+        maxDrawdownPct: walkForward?.outOfSample.maxDrawdownPct ?? result.maxDrawdownPct,
+        capitalIdr,
+      },
+      from: result.from, to: result.to,
+    });
+    const { closedPnlIdr: _closedPnlIdr, ...publicResult } = result;
     return sendJson(res, 200, {
       pair, strategy, risk, interval,
-      source: 'binance-testnet',
+      source: dataSource === 'mainnet' ? 'binance-mainnet' : 'binance-testnet',
+      requestedSource, dataSource, fallbackReason,
+      sourceLabel: dataSource === 'mainnet'
+        ? 'Data pasar asli Binance mainnet (read-only)'
+        : 'Data testnet, bukan pasar asli',
+      range: { from: result.from, to: result.to },
+      edge, edgeSummary,
       usdIdrRate: fx.rate,
-      ...result,
+      ...publicResult,
       walkForward,
       walkForwardLocked: !premium,
       entitlement,
@@ -3226,7 +3334,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         locked: ['walkForward'],
       },
       assumptions: [
-        'Candle historis Binance Spot Testnet (bukan live); hasil masa lalu bukan janji hasil berikutnya.',
+        dataSource === 'mainnet'
+          ? 'Candle historis Binance mainnet read-only (pasar asli, tanpa order Live); hasil masa lalu bukan janji hasil berikutnya.'
+          : 'Candle historis Binance Spot Testnet (data testnet, bukan pasar asli); hasil masa lalu bukan janji hasil berikutnya.',
         'Strategi, fee taker 0,10%, spread, dan slippage sama dengan engine paper.',
         'Hanya harga close candle yang dievaluasi; sentuhan TP/SL intrabar high/low tidak disimulasikan.',
         'Kurs USD/IDR dianggap konstan selama periode; risiko portofolio multi-bot tidak ikut (satu bot).',
@@ -3235,28 +3345,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
   }
 
-  const knownPaths = [
-    '/api/health', '/api/dashboard', '/api/transactions', '/api/bots',
-    '/api/analytics', '/api/profile', '/api/settings', '/api/topup', '/api/kill-switch',
-    '/api/exchange-credentials', '/api/exchange-credentials/test',
-    '/api/auth/me', '/api/auth/login', '/api/auth/register', '/api/auth/logout',
-    '/api/auth/change-password', '/api/auth/reset-password', '/api/auth/consent',
-    '/api/auth/recovery-codes', '/api/auth/security', '/api/auth/totp/setup',
-    '/api/auth/totp/confirm', '/api/auth/totp/disable', '/api/auth/sessions',
-    '/api/auth/sessions/revoke-others', '/api/auth/login-history',
-    '/api/account/export', '/api/account/delete', '/api/notifications',
-    '/api/notifications/read-all', '/api/notifications/preferences',
-    '/api/notifications/push', '/api/notifications/push/subscribe',
-    '/api/notifications/push/unsubscribe',
-    '/api/cron/tick', '/api/engine/tick',
-    '/api/testnet-balance', '/api/bot-activity', '/api/bots/:id/activity-chart',
-    '/api/strategy-recommendation', '/api/ops/status', '/api/backtest',
-    '/api/transactions/export', '/api/bots/bulk', '/api/ctrl/overview',
-    '/api/entitlement/trial-live/activate', '/api/payments', '/api/payments/config',
-    '/api/payments/qris-image', '/api/ctrl/payments', '/api/ctrl/payments/settings',
-    '/api/ctrl/payments/plans', '/api/ctrl/payments/qris-image',
-  ];
-  if (knownPaths.includes(path) || botMatch || marketMatch || /^\/api\/bots\/\d+\/(duplicate|activity-chart)$/.test(path) || /^\/api\/ctrl\/users\/[^/]+\/(tier|trial\/reset)$/.test(path) || /^\/api\/payments\/\d+\/(proof|cancel)$/.test(path) || /^\/api\/ctrl\/payments\/(plans\/\d+|\d+\/(proof|review))$/.test(path) || /^\/api\/notifications\/\d+\/read$/.test(path) || /^\/api\/auth\/sessions\/[0-9a-f]{16}$/.test(path)) {
+  if (isKnownApiPath(path) || botMatch || marketMatch) {
     throw new HttpError(405, `Method ${method} tidak diizinkan untuk ${path}`);
   }
   throw new HttpError(404, 'Endpoint tidak ditemukan');
@@ -3364,7 +3453,7 @@ export function requestMutatesSnapshot(
 ): boolean {
   if (snapshot === null) return true;
   if (pathname === '/api/cron/tick') return true;
-  if (method !== 'GET' && pathname !== '/api/backtest') return true;
+  if (method !== 'GET') return true;
   if (pathname === '/api/account/export' || pathname === '/api/transactions/export') return true;
   if (SNAPSHOT_TABLES.some((table) => !(table in snapshot))) return true;
   // Snapshot lama sebelum kolom paket/trial/environment: GET pertama
@@ -3436,9 +3525,7 @@ export async function handleRequest(
         !sessionTokenFromCookie(req.headers.cookie)
       ) {
         if (pathname === '/api/health') {
-          return sendJson(res, 200, {
-            ok: true, app: 'Tuyul Trader', mode: 'paper', killSwitch: false,
-          });
+          return sendJson(res, 200, { ok: true });
         }
         return sendJson(res, 200, {
           authenticated: false, authRequired: true, username: null, consent: null,
@@ -3467,12 +3554,14 @@ export async function handleRequest(
       const maxAttempts = isTickPath ? 1 : 8;
 
       for (let attempt = 1; ; attempt++) {
-        const { data: snapshot, version } = await loadSnapshotCached(cfg);
+        const loaded = await loadSnapshotCached(cfg);
+        const snapshot = loaded.data;
+        let version = loaded.version;
         const memoryDb = new DatabaseSync(':memory:');
         try {
           initDb(memoryDb, snapshot);
-          // Backtest POST hanya menghitung (tidak memutasi state),
-          // jadi tidak ikut simpan snapshot/konflik.
+          await loadStoredImages(cfg, memoryDb);
+          // Backtest POST menyimpan ringkasan evaluasi edge saja.
           const mutates = requestMutatesSnapshot(method, pathname, snapshot);
           const replay = Readable.from(
             rawBody.length ? [rawBody] : [],
@@ -3482,10 +3571,23 @@ export async function handleRequest(
           replay.headers = req.headers;
           const { res: capturedRes, captured } = captureResponse();
           let handlerError: unknown = null;
+          // Engine menyimpan niat order pending sebelum Binance;
+          // konflik di titik itu membatalkan order sebelum terkirim.
+          setSnapshotPersister(async (db) => {
+            await syncStoredImages(cfg, db);
+            const serialized = serializeDb(db);
+            const newVersion = await saveSnapshotConditionalVersioned(cfg, serialized, version);
+            if (!newVersion) { snapshotCache = null; return false; }
+            version = newVersion;
+            snapshotCache = { version: newVersion, data: serialized };
+            return true;
+          });
           try {
             await handle(replay, capturedRes);
           } catch (err) {
             handlerError = err;
+          } finally {
+            setSnapshotPersister(null);
           }
           // Simpan hanya mutasi sukses, plus percobaan login/daftar
           // gagal (attempt/audit). Error lain (mis. tick 401 setelah
@@ -3497,6 +3599,7 @@ export async function handleRequest(
               pathname === '/api/auth/register' ||
               pathname === '/api/auth/reset-password');
           if (shouldSave) {
+            await syncStoredImages(cfg, memoryDb);
             const serialized = serializeDb(memoryDb);
             const newVersion = await saveSnapshotConditionalVersioned(
               cfg,
@@ -3514,6 +3617,26 @@ export async function handleRequest(
                   setTimeout(r, 40 * attempt + Math.random() * 60),
                 );
                 continue;
+              }
+              if (pathname === '/api/auth/login' || pathname === '/api/auth/register' || pathname === '/api/auth/reset-password') {
+                // Login/daftar gagal wajib tetap tercatat walau
+                // snapshot handler konflik final: tulis attempt ke
+                // snapshot terbaru (retry terbatas), tanpa menimpa.
+                try {
+                  const parsed = JSON.parse(rawBody.toString('utf8')) as { username?: unknown };
+                  const ipHash = clientIpHash(req.headers, req.socket?.remoteAddress);
+                  for (let i = 0; i < 3; i++) {
+                    const latest = await loadSnapshotVersioned(cfg);
+                    const freshDb = new DatabaseSync(':memory:');
+                    try {
+                      initDb(freshDb, latest.data);
+                      if (pathname === '/api/auth/register') recordRegisterAttempt(freshDb, ipHash, parsed.username);
+                      else recordFailedLogin(freshDb, ipHash, parsed.username);
+                      const saved = await saveSnapshotConditionalVersioned(cfg, serializeDb(freshDb), latest.version);
+                      if (saved) break;
+                    } finally { freshDb.close(); }
+                  }
+                } catch { /* best-effort, respons konflik tetap dikirim */ }
               }
               await recordOpsEventInSnapshot(cfg, {
                 kind: 'snapshot_conflict', severity: 'warning', source: pathname,

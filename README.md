@@ -175,7 +175,10 @@ Urutan langkah:
 
 1. **Migrasi Supabase** — buka Supabase dashboard proyek
    `bfwtjoznirrnkkpzunzo` → SQL Editor → jalankan
-   `supabase/migrations/0001_tuyul.sql` (idempoten). Tabel
+   `supabase/migrations/0001_tuyul.sql` lalu
+   `supabase/migrations/0002_tuyul_images.sql` (idempoten; gambar
+   QRIS/bukti/avatar di tabel privat terpisah, snapshot hanya
+   path/mime/ukuran/sha256). Tabel
    `tuyul_state` RLS aktif tanpa policy publik; hanya service-role
    dari server yang bisa akses.
 2. **Import repo ke Vercel** — framework Vite terdeteksi dari
@@ -209,7 +212,10 @@ Akun, keamanan & notifikasi (tahap 3):
   per akun; akun lama diminta setuju saat login berikutnya).
 - Tanpa email: reset kata sandi memakai **kode pemulihan** sekali
   pakai yang ditampilkan sekali saat daftar / dibuat ulang di
-  Profil → Keamanan (server hanya menyimpan hash-nya).
+  Profil → Keamanan (server hanya menyimpan hash-nya). **Kode
+  pemulihan setara kunci akun**: siapa pun yang memegangnya bisa
+  mereset kata sandi dan mematikan 2FA. Simpan seperti kata sandi;
+  tidak ada pemberitahuan/reset lewat email.
 - 2FA TOTP (aplikasi authenticator) opsional di Profil → Keamanan;
   secret terenkripsi master key. Passkey/WebAuthn belum tersedia.
 - Daftar sesi + cabut sesi lain, riwayat login/keamanan, ekspor data
@@ -223,8 +229,10 @@ Akun, keamanan & notifikasi (tahap 3):
   `node scripts/generate-vapid.mjs`). Tanpa VAPID, push dilaporkan
   belum dikonfigurasi dan hanya notifikasi in-app yang berjalan;
   antrean push diproses worker/cron/tick dashboard.
-- Paket nyata (satu sumber entitlement di server):
-  Gratis 5 bot Testnet/0 Live; Premium manual 20 bot Live + 5 bot
+- Paket nyata (satu sumber entitlement di server, katalog
+  `entitlement_packages` diedit owner di /ctrl → Katalog Paket dan
+  mengalir ke klien/engine/checkout): seed awal Gratis 5 bot
+  Testnet/0 Live; Premium manual 20 bot Live + 5 bot
   Testnet (tetap dibatasi `TUYUL_MAX_BOTS_PER_ACCOUNT` per environment
   bila operator memasang batas lebih kecil). Trial Live 1 bot selama
   3 hari sekali per akun, dimulai saat pengguna memilih mengaktifkan
@@ -241,8 +249,9 @@ Akun, keamanan & notifikasi (tahap 3):
   nobi): totals/trial/kuota per pengguna, ubah tier + reset trial
   manual tercatat audit, tanpa data sensitif.
 - Pembayaran langganan manual QRIS + transfer bank: owner upload
-  gambar QRIS merchant, isi rekening, dan buat paket Premium
-  prabayar (harga + durasi) di modul pembayaran `/ctrl`; data yang
+  gambar QRIS merchant, isi rekening, isi harga + durasi Premium di
+  Katalog Paket `/ctrl` (menjadi opsi checkout utama; opsi durasi
+  tambahan bisa dibuat di modul pembayaran); data yang
   sama mengalir ke modal langganan klien. Pengguna memilih paket +
   metode, membayar nominal persis berkode unik, mengunggah bukti
   (dikompres di browser, metadata dibuang server, maks 512 KB),
@@ -268,6 +277,12 @@ Batasan deploy yang jujur:
   tertentu; harga lalu tidak tersedia (engine tidak trading) dan
   saldo/tes koneksi testnet melaporkan gagal apa adanya. Region
   fungsi bisa diganti di pengaturan Vercel bila itu terjadi.
+  Rekomendasi: fungsi Vercel dan Supabase sewilayah (mis. sin1
+  Singapura bila Supabase di Singapura) untuk latensi snapshot
+  terendah — tetapi region saat ini (fra1) dipilih karena Binance
+  Testnet ter-geo-block dari sin1, jadi jangan pindah ke sin1
+  sebelum memastikan akses Binance dari region itu; vercel.json
+  sengaja tidak diubah di sini.
 - State satu baris JSONB memuat semua akun; simpan bersyarat versi
   membuat snapshot basi tidak menimpa yang lebih baru (mutasi
   pengguna diulang otomatis, tick konflik dilewati + dicatat alert).
@@ -341,3 +356,19 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
   modal + posisi terbuka, panduan Mode Pemula yang bisa disembunyikan.
 - Deep-link tab/bot lewat hash, mis. `#tab=analitik` atau
   `#tab=bot&bot=123`.
+
+
+## Data pasar mainnet read-only & bukti edge
+
+Backtest bisa memilih data Binance mainnet publik
+(`data-api.binance.vision`, GET klines/ticker/exchangeInfo saja,
+tanpa API key/tanda tangan) atau testnet. Ini **bukan** jalur
+trading Live: order Live tetap terkunci dan guard testnet tidak
+berubah. `MARKET_DATA_SOURCE=testnet` adalah default harga
+paper/worker; `mainnet` hanya memengaruhi bot paper tanpa key
+testnet (bot ber-key tetap harga/filter testnet agar konsisten
+dengan order testnet). Bila jaringan/geo-block membuat mainnet
+tidak terjangkau, hasil dilaporkan `unavailable`/fallback testnet
+berlabel jelas — data tidak dikarang. Metrik backtest, Monte Carlo,
+dan gerbang bukti edge hanya mengukur bukti; bukan klaim strategi
+menguntungkan.

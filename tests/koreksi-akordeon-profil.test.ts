@@ -44,6 +44,6 @@ describe("koreksi akordeon dan profil", () => {
     assert.match(p, /password-change-form[\s\S]*?password-current-field[\s\S]*?Kata sandi baru[\s\S]*?Konfirmasi kata sandi baru/);
     assert.match(read("src/web/styles.css"), /\.password-current-field\{grid-column:1\/-1\}/);
     assert.match(p, /profile-package-card[\s\S]*?Lihat opsi/);
-    assert.match(p, /Maksimal 5 bot[\s\S]*?Maksimal 20 bot[\s\S]*?<PaymentCheckout/);
+    assert.match(p, /Maksimal \{gratisPkg\?\.testnetQuota[\s\S]*?Maksimal \{premiumPkg\?\.liveQuota[\s\S]*?<PaymentCheckout/);
   });
 });

@@ -51,6 +51,9 @@ export const SNAPSHOT_TABLES = [
   "payment_settings",
   "payment_plans",
   "payments",
+  "entitlement_packages",
+  "edge_evaluations",
+  "trial_live_key_hashes",
 ] as const;
 
 export type Snapshot = Record<string, Record<string, unknown>[]>;
@@ -327,4 +330,105 @@ export async function saveSnapshot(
     throw new Error(`Gagal menyimpan state Supabase (HTTP ${res.status}).`);
   }
   return updatedAt;
+}
+
+/**
+ * Persister snapshot tengah-request (mode deploy): engine memanggil
+ * ini SEBELUM order Binance agar niat pending tersimpan dulu, jadi
+ * konflik snapshot setelah order tidak menghilangkan jejaknya —
+ * tick berikut merekonsiliasi lewat origClientOrderId tanpa order
+ * ulang. Null di mode lokal/worker file (SQLite sudah persisten).
+ * Mengembalikan false bila konflik versi (pemanggil wajib batal
+ * sebelum memanggil Binance).
+ */
+export type SnapshotPersister = (db: DatabaseSync) => Promise<boolean>;
+let activePersister: SnapshotPersister | null = null;
+export function setSnapshotPersister(fn: SnapshotPersister | null): void {
+  activePersister = fn;
+}
+export async function persistSnapshotNow(db: DatabaseSync): Promise<boolean> {
+  if (!activePersister) return true;
+  return activePersister(db);
+}
+
+// ------------------------------------------------- gambar terpisah (deploy)
+// Data gambar tidak ikut snapshot: di deploy hidup di tabel privat
+// tuyul_images (migrasi 0002), dimuat ke stored_images in-memory per
+// request hanya untuk path yang dirujuk snapshot, dan perubahan
+// disinkronkan kembali sebelum snapshot disimpan.
+
+import { ensureImageSchema } from "./images.js";
+
+function referencedImagePaths(db: DatabaseSync): string[] {
+  const paths = new Set<string>();
+  const collect = (sql: string) => {
+    try {
+      for (const row of db.prepare(sql).all() as Record<string, unknown>[]) {
+        const v = Object.values(row)[0];
+        if (typeof v === "string" && v) paths.add(v.replace(/^stored:/, ""));
+      }
+    } catch { /* tabel/kolom belum ada */ }
+  };
+  collect("SELECT qris_image_path FROM payment_settings WHERE qris_image_path IS NOT NULL");
+  collect("SELECT proof_image_path FROM payments WHERE proof_image_path IS NOT NULL");
+  collect("SELECT value FROM settings WHERE key='avatarDataUrl' AND value LIKE 'stored:%'");
+  return [...paths];
+}
+
+export async function loadStoredImages(cfg: SupabaseConfig, db: DatabaseSync): Promise<void> {
+  ensureImageSchema(db);
+  const paths = referencedImagePaths(db);
+  if (paths.length === 0) return;
+  const filter = paths.map((p) => `"${p.replace(/"/g, "")}"`).join(",");
+  const res = await fetch(
+    `${cfg.url}/rest/v1/tuyul_images?path=in.(${encodeURIComponent(filter)})&select=*`,
+    { headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(10_000) },
+  );
+  if (!res.ok) {
+    throw new Error(
+      `Gagal membaca gambar Supabase (HTTP ${res.status}). Pastikan migrasi supabase/migrations/0002_tuyul_images.sql sudah dijalankan.`,
+    );
+  }
+  const rows = (await res.json()) as Record<string, unknown>[];
+  const insert = db.prepare(
+    `INSERT OR REPLACE INTO stored_images
+       (path, kind, owner_user_id, mime, width, height, bytes, sha256, data_url, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  for (const row of rows) {
+    insert.run(...([row.path, row.kind, row.owner_user_id ?? null, row.mime,
+      row.width ?? null, row.height ?? null, row.bytes, row.sha256,
+      row.data_url, row.updated_at ?? new Date().toISOString()] as never[]));
+  }
+}
+
+export async function syncStoredImages(cfg: SupabaseConfig, db: DatabaseSync): Promise<void> {
+  ensureImageSchema(db);
+  const rows = db.prepare("SELECT * FROM stored_images").all() as Record<string, unknown>[];
+  if (rows.length > 0) {
+    const res = await fetch(`${cfg.url}/rest/v1/tuyul_images`, {
+      method: "POST",
+      headers: { ...supabaseHeaders(cfg), Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify(rows),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      throw new Error(
+        `Gagal menyimpan gambar Supabase (HTTP ${res.status}). Pastikan migrasi supabase/migrations/0002_tuyul_images.sql sudah dijalankan.`,
+      );
+    }
+  }
+  // Hapus gambar yatim yang tidak lagi dirujuk snapshot.
+  const keep = new Set(referencedImagePaths(db));
+  const listRes = await fetch(`${cfg.url}/rest/v1/tuyul_images?select=path`, {
+    headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(10_000),
+  });
+  if (!listRes.ok) return;
+  const existing = (await listRes.json()) as { path: string }[];
+  for (const row of existing) {
+    if (keep.has(row.path)) continue;
+    await fetch(`${cfg.url}/rest/v1/tuyul_images?path=eq.${encodeURIComponent(row.path)}`, {
+      method: "DELETE", headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(10_000),
+    }).catch(() => undefined);
+  }
 }

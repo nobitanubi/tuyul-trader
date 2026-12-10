@@ -153,7 +153,7 @@ describe('integrasi QA tahap 5', () => {
     assert.equal(requestMutatesSnapshot('GET', '/api/dashboard', full), false);
     assert.equal(requestMutatesSnapshot('GET', '/api/account/export', full), true, 'audit ekspor tersimpan');
     assert.equal(requestMutatesSnapshot('GET', '/api/transactions/export', full), true);
-    assert.equal(requestMutatesSnapshot('POST', '/api/backtest', full), false);
+    assert.equal(requestMutatesSnapshot('POST', '/api/backtest', full), true); // ringkasan edge
     assert.equal(requestMutatesSnapshot('POST', '/api/bots', full), true);
     assert.equal(requestMutatesSnapshot('GET', '/api/cron/tick', full), true);
     const old = { users: [{ id: 1, username: 'nobi' }], settings: [] };

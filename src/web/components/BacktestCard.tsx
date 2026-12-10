@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { BacktestResult, Risk, Strategy } from "../types";
-import { num, pct, pctPlain, rpSigned } from "../format";
+import { num, pct, pctPlain, rp, rpSigned } from "../format";
 import { CustomSelect } from "./controls";
 import { MoneyInput } from "./MoneyInput";
 import { LockedPanel, featureReason, useProfileEntitlement } from "./entitlement";
 import { LockIcon } from "./icons";
 
 const BACKTEST_STATE_KEY = "tuyul:backtest-state-v1";
-type BacktestState = { pair: string; strategy: Strategy; risk: Risk; interval: string; limit: number; capitalIdr: number; result: BacktestResult | null };
+type BacktestState = { pair: string; strategy: Strategy; risk: Risk; interval: string; limit: number; capitalIdr: number; source?: string; result: BacktestResult | null };
 function loadBacktestState(): Partial<BacktestState> {
   try { const raw = sessionStorage.getItem(BACKTEST_STATE_KEY); return raw ? JSON.parse(raw) as Partial<BacktestState> : {}; } catch { return {}; }
 }
@@ -20,9 +20,9 @@ function loadBacktestState(): Partial<BacktestState> {
  */
 const ASSUMPTION_PRESENTATION: { match: string; title: string; text: string }[] = [
   {
-    match: "Candle historis Binance Spot Testnet",
+    match: "Candle historis Binance",
     title: "Sumber data",
-    text: "Memakai candle lama Binance Spot Testnet (bukan Live). Hasil masa lalu bukan janji hasil berikutnya.",
+    text: "Sumber candle mengikuti label hasil (mainnet read-only = pasar asli tanpa order Live; testnet = bukan pasar asli). Hasil masa lalu bukan janji hasil berikutnya.",
   },
   {
     match: "fee taker 0,10%",
@@ -51,7 +51,7 @@ function presentAssumption(note: string): { title: string; text: string } {
   return found ? { title: found.title, text: found.text } : { title: "Catatan", text: note };
 }
 
-/** Kartu backtest + walk-forward candle historis Binance Testnet. */
+/** Kartu backtest + walk-forward candle historis mainnet read-only/testnet. */
 export function BacktestCard() {
   const [saved] = useState(loadBacktestState);
   const [pair, setPair] = useState(saved.pair ?? "BTC/USDT");
@@ -60,10 +60,11 @@ export function BacktestCard() {
   const [interval, setIntervalValue] = useState(saved.interval ?? "15m");
   const [limit, setLimit] = useState(saved.limit ?? 500);
   const [capitalIdr, setCapitalIdr] = useState(saved.capitalIdr ?? 10_000_000);
+  const [source, setSource] = useState(saved.source ?? "mainnet");
   const [result, setResult] = useState<BacktestResult | null>(saved.result ?? null);
   useEffect(() => {
-    try { sessionStorage.setItem(BACKTEST_STATE_KEY, JSON.stringify({ pair, strategy, risk, interval, limit, capitalIdr, result } satisfies BacktestState)); } catch { /* penyimpanan penuh/nonaktif: hasil tetap di state halaman */ }
-  }, [pair, strategy, risk, interval, limit, capitalIdr, result]);
+    try { sessionStorage.setItem(BACKTEST_STATE_KEY, JSON.stringify({ pair, strategy, risk, interval, limit, capitalIdr, source, result } satisfies BacktestState)); } catch { /* penyimpanan penuh/nonaktif: hasil tetap di state halaman */ }
+  }, [pair, strategy, risk, interval, limit, capitalIdr, source, result]);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const { entitlement, loading: entitlementLoading } = useProfileEntitlement();
@@ -83,7 +84,7 @@ export function BacktestCard() {
     setError(null);
     try {
       const next = await api.post<BacktestResult>("/api/backtest", {
-        pair: pair.trim().toUpperCase(), strategy, risk, interval,
+        pair: pair.trim().toUpperCase(), strategy, risk, interval, source,
         limit: advancedAllowed ? limit : Math.min(limit, 500),
         capitalIdr,
         walkForward: advancedAllowed,
@@ -135,6 +136,11 @@ export function BacktestCard() {
           />
         </label>
         <label className="field">
+          Sumber data
+          <CustomSelect value={source} ariaLabel="Sumber data backtest" onChange={setSource}
+            options={[{ value: "mainnet", label: "Mainnet (pasar asli, read-only)" }, { value: "testnet", label: "Testnet (bukan pasar asli)" }]} />
+        </label>
+        <label className="field">
           Interval candle
           <CustomSelect
             value={interval}
@@ -177,8 +183,11 @@ export function BacktestCard() {
           <div className="backtest-result-head"><strong>Hasil Backtest</strong><span className={result.totalReturnPct >= 0 ? "pos" : "neg"}>{pct(result.totalReturnPct)}</span></div>
           <p className="muted small backtest-result-meta">
             {result.pair} • {result.candleCount} candle {result.interval} •{" "}
-            {result.from?.slice(0, 10)} s.d. {result.to?.slice(0, 10)}
+            {result.from?.slice(0, 10)} s.d. {result.to?.slice(0, 10)} • {result.sourceLabel ?? result.source}
+            {result.fallbackReason ? ` • fallback: ${result.fallbackReason}` : ""}
           </p>
+          {result.edge && <p className="notice" role="status">Bukti edge: <strong>{result.edge.status.replaceAll("_", " ")}</strong> — {result.edge.reasons.join(" ")}</p>}
+          {result.closedTrades < 30 && <p className="notice err" role="status">Belum cukup data: trade tertutup kurang dari 30, angka di bawah belum layak dijadikan bukti.</p>}
           <div className="metric-grid">
             <div className="metric-card"><div>
               <span className="muted small">Return</span>
@@ -202,8 +211,14 @@ export function BacktestCard() {
             </div></div>
             <div className="metric-card"><div>
               <span className="muted small">Fee + Biaya Eksekusi</span>
-              <strong className="kpi-value">{rpSigned(-(result.totalFeesIdr + result.totalExecutionCostIdr))}</strong>
+              <strong className="kpi-value">{rpSigned(-(result.totalFeeSlippageIdr ?? result.totalFeesIdr + result.totalExecutionCostIdr))}</strong>
             </div></div>
+            <div className="metric-card"><div><span className="muted small">Rata-rata / Trade</span><strong className="kpi-value">{result.expectancyIdr == null ? "—" : rpSigned(result.expectancyIdr)}</strong></div></div>
+            <div className="metric-card"><div><span className="muted small">Profit Factor</span><strong className="kpi-value">{result.profitFactor ?? "—"}</strong></div></div>
+            <div className="metric-card"><div><span className="muted small">Sharpe / Sortino</span><strong className="kpi-value">{result.sharpeRatio ?? "—"} / {result.sortinoRatio ?? "—"}</strong></div></div>
+            <div className="metric-card"><div><span className="muted small">Waktu Memegang Posisi</span><strong className="kpi-value">{pctPlain(result.exposurePct, 0)}</strong></div></div>
+            <div className="metric-card"><div><span className="muted small">Buy &amp; Hold DD</span><strong className="kpi-value neg">-{pctPlain(result.buyHoldMaxDrawdownPct ?? 0)}</strong></div></div>
+            {result.monteCarlo && <div className="metric-card"><div><span className="muted small">Monte Carlo p5 Ekuitas</span><strong className="kpi-value">{rp(result.monteCarlo.p5FinalEquityIdr)}</strong><span className="muted small">DD p95 -{pctPlain(result.monteCarlo.p95MaxDrawdownPct)}</span></div></div>}
           </div>
           <h3 className="card-title alloc-title">Uji Bertahap / Walk-Forward (4 bagian)</h3>
           {result.walkForward === null ? (

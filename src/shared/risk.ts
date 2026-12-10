@@ -34,12 +34,15 @@ export interface RiskVerdict {
   stopLossTriggered: boolean;
 }
 
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
 export function validateRisk(input: RiskInput): RiskVerdict {
   const maxCapital = input.config?.maxCapitalPerBotIdr ?? input.capitalIdr;
   const maxDrawdownPct = input.config?.maxDrawdownPct ?? 10;
   const stopLossPct = input.config?.stopLossPct ?? 5;
+  const positionPnl = finite(input.positionPnlPct) ? input.positionPnlPct : null;
   const stopLossTriggered =
-    input.positionPnlPct !== null && input.positionPnlPct <= -stopLossPct;
+    positionPnl !== null && finite(stopLossPct) && positionPnl <= -stopLossPct;
 
   if (input.action === "hold") {
     return { allowed: true, reason: "hold: tidak ada order", stopLossTriggered };
@@ -66,17 +69,23 @@ export function validateRisk(input: RiskInput): RiskVerdict {
     return {
       allowed: true,
       reason: stopLossTriggered
-        ? `stop-loss terpicu: posisi ${input.positionPnlPct!.toFixed(2)}% <= -${stopLossPct}%`
+        ? `stop-loss terpicu: posisi ${positionPnl!.toFixed(2)}% <= -${stopLossPct}%`
         : "sell diizinkan: mengurangi eksposur",
       stopLossTriggered,
     };
   }
 
   // --- buy ---
+  if (!finite(input.deployedIdr) || input.deployedIdr < 0 ||
+      !finite(input.botPnlPct) || !finite(maxCapital) || maxCapital <= 0 ||
+      !finite(maxDrawdownPct) || maxDrawdownPct < 0 ||
+      !finite(stopLossPct) || stopLossPct < 0) {
+    return { allowed: false, reason: "buy ditolak: data risiko tidak valid (bukan angka berhingga)", stopLossTriggered };
+  }
   if (stopLossTriggered) {
     return {
       allowed: false,
-      reason: `buy ditolak: posisi sedang kena stop-loss (${input.positionPnlPct!.toFixed(2)}%), keluar dulu`,
+      reason: `buy ditolak: posisi sedang kena stop-loss (${positionPnl!.toFixed(2)}%), keluar dulu`,
       stopLossTriggered,
     };
   }
@@ -146,8 +155,13 @@ export function validatePortfolioRisk(input: PortfolioRiskInput): RiskVerdict {
   }
   const cfg = { ...PORTFOLIO_RISK_DEFAULTS, ...input.config };
   const reject = (reason: string): RiskVerdict => ({ allowed: false, reason, stopLossTriggered: false });
-  if (!Number.isFinite(input.accountEquityIdr) || input.accountEquityIdr <= 0) {
-    return reject("buka posisi ditolak: ekuitas akun tidak positif");
+  if (!finite(input.accountEquityIdr) || input.accountEquityIdr <= 0 ||
+      !finite(input.totalExposureIdr) || input.totalExposureIdr < 0 ||
+      !finite(input.orderAmountIdr) || input.orderAmountIdr <= 0 ||
+      !finite(input.dailyRealizedPnlIdr) || !finite(input.tradesToday) ||
+      !finite(input.consecutiveLosses) ||
+      !Object.values(cfg).every((v) => finite(v) && v >= 0)) {
+    return reject("buka posisi ditolak: data risiko portofolio tidak valid (bukan angka berhingga)");
   }
   const dailyLossLimitIdr = (input.accountEquityIdr * cfg.maxDailyLossPct) / 100;
   if (input.dailyRealizedPnlIdr <= -dailyLossLimitIdr) {
@@ -191,7 +205,9 @@ export function validateCapitalReservation(input: {
   requestedCapitalIdr: number;
 }): RiskVerdict {
   const after = input.reservedByOtherBotsIdr + input.requestedCapitalIdr;
-  if (!Number.isFinite(input.accountEquityIdr) || after > input.accountEquityIdr) {
+  if (!finite(input.accountEquityIdr) || !finite(input.reservedByOtherBotsIdr) ||
+      !finite(input.requestedCapitalIdr) || input.requestedCapitalIdr <= 0 ||
+      after > input.accountEquityIdr) {
     return {
       allowed: false,
       reason:
