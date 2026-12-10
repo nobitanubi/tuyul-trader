@@ -2290,17 +2290,9 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .backtest-assumptions{margin-top:12px;padding-top:10px;border-top:1px solid rgba(124,108,240,.18)}
 .backtest-assumptions p{margin:4px 0;line-height:1.45}
 
-/* Profil: kartu user sticky tepat di bawah header, Keluar di kanan kartu */
-.profile-page .profile-head{position:sticky;top:calc(var(--app-header-height,104px) + 8px);z-index:35}
-.profile-page .profile-logout{align-self:center;flex:0 0 auto;min-height:42px;padding:9px 13px;border-radius:13px;font-size:.92rem;white-space:nowrap}
-@media (max-width:420px){
-  .profile-page .profile-head{top:calc(var(--app-header-height,98px) + 8px);gap:10px}
-  .profile-page .profile-logout{min-height:40px;padding:8px 10px;font-size:.86rem}
-}
-@media (max-width:360px){
-  .profile-page .profile-head{gap:8px}
-  .profile-page .profile-logout{padding:8px 9px;font-size:.82rem}
-}
+/* Profil: kartu user biasa (tidak sticky), Keluar di bawah halaman */
+.profile-page .profile-head{position:static}
+.profile-page .profile-logout{width:100%;margin-top:14px}
 
 /* Edit profil: lingkaran disesuaikan agar blok foto+edit setinggi teks kanan */
 .profile-page .profile-avatar-block{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;align-self:stretch;flex:0 0 auto;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
@@ -2347,4 +2339,35 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   .profile-settings-card{padding:16px 13px}
   .profile-identity-info{padding-inline:11px}
   .profile-identity-info>div{gap:10px}
+}
+
+/* Edit profil: label jelas dan layout halaman lebih rapi */
+.profile-page .profile-avatar-block{min-width:84px}
+.profile-page .profile-edit-text{white-space:nowrap;line-height:1.3}
+.profile-settings-page{gap:12px}
+.profile-settings-page .page-head{align-items:center;margin:0}
+.profile-settings-card{gap:20px}
+.profile-settings-heading{align-items:center;text-align:center}
+.profile-settings-photo{gap:5px;padding:0}
+.profile-settings-section{padding-top:18px}
+.profile-settings-section>.card-title{margin-bottom:12px}
+.profile-identity-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.profile-identity-form .profile-identity-info,.profile-identity-form>button{grid-column:1/-1}
+.profile-settings-section>.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.profile-settings-section>.form>button{grid-column:1/-1}
+.profile-settings-page .account-security{display:flex;flex-direction:column;min-width:0}
+.profile-settings-page .account-security h3{margin:20px 0 7px;padding-top:16px;border-top:1px solid rgba(124,108,240,.16);line-height:1.35}
+.profile-settings-page .account-security h3:first-of-type{margin-top:18px}
+.profile-settings-page .account-security p{margin:0 0 10px;line-height:1.5}
+.profile-settings-page .account-security .field{margin-top:4px}
+.profile-settings-page .account-security .btn-row{margin-top:12px}
+.profile-settings-page .account-security .btn-row .btn{flex:1 1 220px}
+.profile-settings-page .session-list{margin:2px 0 10px}
+.profile-settings-page .session-list li{min-width:0}
+.profile-settings-page .session-list li>div{min-width:0}
+@media (max-width:560px){
+  .profile-identity-form,.profile-settings-section>.form{grid-template-columns:minmax(0,1fr)}
+  .profile-settings-card{gap:18px}
+  .profile-settings-section{padding-top:16px}
+  .profile-settings-page .account-security .btn-row .btn{flex-basis:100%}
 }

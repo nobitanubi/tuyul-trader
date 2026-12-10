@@ -5,7 +5,7 @@ test("blok foto dan teks edit membuka halaman pengaturan profil", () => {
   const src = readFileSync("src/web/pages/Profile.tsx", "utf8");
   const css = readFileSync("src/web/styles.css", "utf8");
   assert.match(src, /profile-avatar-block/);
-  assert.match(src, /<span className="profile-edit-text">edit<\/span>/);
+  assert.match(src, /<span className="profile-edit-text">edit profil<\/span>/);
   assert.doesNotMatch(src, /avatar-edit/);
   assert.match(src, /showProfileSettings/);
   assert.match(src, /Pengaturan Profil/);
@@ -20,7 +20,11 @@ test("keamanan akun pindah dari menu Pengaturan ke halaman profil user", () => {
   assert.match(src, /\{securityPanel\}/);
   assert.match(src, /Ganti kata sandi/);
   assert.doesNotMatch(src, /Keamanan lanjutan/);
-  assert.doesNotMatch(src, /<AccountSecurity/);
+  assert.match(src, /<AccountSecurity username=\{data\.username \?\? data\.name\} onDeleted=\{onLogout\} \/>/);
+  const security = readFileSync("src/web/components/AccountSecurity.tsx", "utf8");
+  for (const label of ["Kode pemulihan", "2FA (TOTP)", "Sesi login", "Riwayat login", "Data pribadi", "Hapus akun"]) {
+    assert.match(security, new RegExp(label.replace(/[()]/g, "\\$&")));
+  }
   assert.match(src, /profile-identity-form/);
   assert.match(src, /Simpan identitas/);
   assert.match(src, /api\.patch<\{ name: string; username: string \}>\("\/api\/profile"/);

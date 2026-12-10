@@ -5,7 +5,7 @@ import { balanceToneClass, rp } from "../format";
 import { ErrorBox, Loading, Toast, Toggle, useLivePolling, useToast, useLoad } from "../components/ui";
 import { useTradeMode } from "../components/trade-mode";
 import { ConfirmDialog, PasswordField } from "../components/controls";
-import { NotificationSettings } from "../components/AccountSecurity";
+import { AccountSecurity, NotificationSettings } from "../components/AccountSecurity";
 import { LegalText } from "../components/Legal";
 import { BellIcon, ChevronLeftIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
 
@@ -395,6 +395,9 @@ authRequired ? (
           <section className="profile-settings-section" aria-labelledby="profile-security-title">
             <h2 id="profile-security-title" className="card-title profile-security-title">Keamanan akun</h2>
             {securityPanel}
+            {authRequired && (
+              <AccountSecurity username={data.username ?? data.name} onDeleted={onLogout} />
+            )}
           </section>
         </section>
         <div className="toast-stack">
@@ -412,7 +415,7 @@ authRequired ? (
           <span className="avatar avatar-button">
             {data.settings.avatarDataUrl ? <img className="avatar-img" src={data.settings.avatarDataUrl} alt="Foto profil" /> : <ProfileIcon />}
           </span>
-          <span className="profile-edit-text">edit</span>
+          <span className="profile-edit-text">edit profil</span>
         </button>
         <div className="profile-info">
           <div className="profile-name-row">
@@ -426,16 +429,6 @@ authRequired ? (
             {" · "}Mode {label.modeName}{isLive ? " (terkunci)" : ""}
           </p>
         </div>
-        {authRequired && (
-          <button
-            type="button"
-            className="btn btn-logout profile-logout"
-            disabled={authBusy}
-            onClick={logout}
-          >
-            <LogoutIcon className="inline-icon" /> Keluar
-          </button>
-        )}
       </section>
 
 
@@ -631,6 +624,17 @@ authRequired ? (
           </div>,
         )}
       </div>
+
+      {authRequired && (
+        <button
+          type="button"
+          className="btn btn-logout btn-block profile-logout"
+          disabled={authBusy}
+          onClick={logout}
+        >
+          <LogoutIcon className="inline-icon" /> Keluar
+        </button>
+      )}
 
       <ConfirmDialog
         open={confirmAction !== null}
