@@ -342,6 +342,7 @@ export interface ProfileData {
   mode: Mode;
   settings: {
     notifications: boolean;
+    avatarDataUrl?: string | null;
   };
   security?: {
     consent: ConsentInfo;

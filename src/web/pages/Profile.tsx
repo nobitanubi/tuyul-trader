@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
 import { balanceToneClass, rp } from "../format";
@@ -7,7 +7,7 @@ import { useTradeMode } from "../components/trade-mode";
 import { ConfirmDialog, PasswordField } from "../components/controls";
 import { AccountSecurity, NotificationSettings } from "../components/AccountSecurity";
 import { LegalText } from "../components/Legal";
-import { BellIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, KeyIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
+import { BellIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
 
 export default function Profile({
   onKillSwitchChange,
@@ -37,9 +37,10 @@ export default function Profile({
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [secretInput, setSecretInput] = useState("");
   const [credBusy, setCredBusy] = useState(false);
-  const [openPanels, setOpenPanels] = useState<ReadonlySet<string>>(
-    () => new Set(["exchange", "apikey", "security", "notifications", "risk", "language", "help", "legal", "about"]),
-  );
+  const [openPanels, setOpenPanels] = useState<ReadonlySet<string>>(() => new Set());
+  const [showTier, setShowTier] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmAction, setConfirmAction] = useState<"kill" | "deleteKey" | "logout" | null>(null);
   const togglePanel = (key: string) =>
     setOpenPanels((prev) => {
@@ -203,6 +204,28 @@ export default function Profile({
     }
   }
 
+
+  async function changeAvatar(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { setActionError("File foto profil harus berupa gambar."); return; }
+    setAvatarBusy(true); setActionError(null);
+    try {
+      const bitmap = await createImageBitmap(file);
+      const size = 192;
+      const canvas = document.createElement("canvas"); canvas.width = size; canvas.height = size;
+      const ctx = canvas.getContext("2d"); if (!ctx) throw new Error("Canvas tidak tersedia.");
+      const side = Math.min(bitmap.width, bitmap.height);
+      ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, size, size);
+      bitmap.close();
+      const avatarDataUrl = canvas.toDataURL("image/jpeg", 0.72);
+      const { settings } = await api.patch<{ settings: ProfileData["settings"] }>("/api/settings", { avatarDataUrl });
+      setData((prev) => (prev ? { ...prev, settings } : prev));
+      setNotice("Foto profil diganti.");
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Gagal mengganti foto profil.");
+    } finally { setAvatarBusy(false); if (avatarInputRef.current) avatarInputRef.current.value = ""; }
+  }
+
   function logout() {
     setConfirmAction("logout");
   }
@@ -252,12 +275,16 @@ export default function Profile({
       <h1 className="page-title-big center">Profil</h1>
 
       <section className="card profile-head">
-        <div className="avatar" aria-hidden>
-          <ProfileIcon />
-        </div>
+        <button type="button" className="avatar avatar-button" aria-label="Ganti foto profil" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}>
+          {data.settings.avatarDataUrl ? <img className="avatar-img" src={data.settings.avatarDataUrl} alt="Foto profil" /> : <ProfileIcon />}
+          <span className="avatar-edit" aria-hidden>{avatarBusy ? "…" : "Ganti"}</span>
+        </button>
+        <input ref={avatarInputRef} className="sr-only" type="file" accept="image/*" aria-label="Pilih foto profil" onChange={(e) => void changeAvatar(e.target.files?.[0])} />
         <div className="profile-info">
-          <strong className="profile-name">{data.username ?? data.name}</strong>
-          <span className="tier-pill"><CrownIcon className="inline-icon" /> {data.tier}</span>
+          <div className="profile-name-row">
+            <strong className="profile-name">{data.username ?? data.name}</strong>
+            <button type="button" className="tier-pill tier-pill-button" aria-haspopup="dialog" onClick={() => setShowTier(true)}><CrownIcon className="inline-icon" /> {data.tier}</button>
+          </div>
           <p className="profile-balance-label">{label.equity}</p>
           <p className={`profile-balance ${balanceToneClass(data.balanceIdr)}`}>{rp(data.balanceIdr)}</p>
           <p className={`profile-exchange-status ${data.exchangeConnected ? "pos small" : "muted small"}`}>
@@ -268,17 +295,22 @@ export default function Profile({
       </section>
 
 
-      <AdvancedSection heading="Paket saya" description="Batas jumlah bot akun ini">
-      <section className="card" aria-label="Paket dan batas bot">
-        <h2 className="card-title">Paket {data.tier}</h2>
-        <p className="muted small">
-          {data.tierInfo
-            ? `Kuota bot ${data.tierInfo.usedBots}/${data.tierInfo.maxBots} terpakai, sisa ${data.tierInfo.remainingBots}. Gratis maks 5 bot, Premium maks 20 bot.`
-            : "Kuota bot mengikuti tier akun."}
-          {" "}Belum ada pembayaran/upgrade berbayar; Premium hanya diberikan manual oleh pemilik platform.
-        </p>
-      </section>
-      </AdvancedSection>
+      {showTier && (
+        <div className="asset-modal-backdrop" role="presentation" onClick={() => setShowTier(false)}>
+          <div className="asset-modal tier-modal" role="dialog" aria-modal="true" aria-label="Detail paket" onClick={(e) => e.stopPropagation()}>
+            <div className="section-head">
+              <h2 className="card-title">Paket {data.tier}</h2>
+              <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setShowTier(false)}><span aria-hidden>×</span></button>
+            </div>
+            <p className="muted small">
+              {data.tierInfo
+                ? `Kuota bot ${data.tierInfo.usedBots}/${data.tierInfo.maxBots} terpakai, sisa ${data.tierInfo.remainingBots}. Gratis maks 5 bot, Premium maks 20 bot.`
+                : "Kuota bot mengikuti tier akun."}
+              {" "}Belum ada pembayaran/upgrade berbayar; Premium hanya diberikan manual oleh pemilik platform.
+            </p>
+          </div>
+        </div>
+      )}
       <div className="toast-stack">
 
 
@@ -308,23 +340,7 @@ export default function Profile({
               Mode saat ini: <strong>{label.modeName}</strong>.{" "}
               {isLive ? "Saldo Live tampil setelah aktivasi final." : "Saldo testnet asli tampil di kartu saldo Dashboard."}
             </p>
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn btn-ghost"
-                disabled={credBusy || !credStatus?.configured}
-                onClick={() => void testCredentials()}
-              >
-                Tes koneksi
-              </button>
-            </div>
-          </>,
-        )}
-        {menuRow(
-          "apikey",
-          <KeyIcon />,
-          "API Key",
-          <>
+            <div className="exchange-apikey">
             <h2 className="card-title">{label.apiKey}</h2>
             <p className="muted small">
               {isLive
@@ -393,6 +409,7 @@ export default function Profile({
               >
                 Hapus key
               </button>
+            </div>
             </div>
           </>,
         )}
@@ -515,7 +532,7 @@ export default function Profile({
           "Bantuan",
           <ul className="help-text help-list muted small">
             {isLive ? <li>Mode Live memakai uang asli dan berisiko rugi. Eksekusi trading Live masih terkunci.</li> : <li>Modal &amp; profit dashboard adalah simulasi/paper (bukan uang asli), terpisah dari saldo Binance Testnet asli.</li>}
-            {isLive ? <li>API key Live belum bisa diisi sampai aktivasi final. Nanti wajib trade-only tanpa withdrawal.</li> : <li>Isi API key testnet di menu API Key, lalu Tes koneksi untuk melihat saldo testnet asli.</li>}
+            {isLive ? <li>API key Live belum bisa diisi sampai aktivasi final. Nanti wajib trade-only tanpa withdrawal.</li> : <li>Isi API key testnet di kartu Akun Exchange, lalu Tes koneksi untuk melihat saldo testnet asli.</li>}
             <li>Tiap kartu bot punya Pause/Lanjut dan Stop Darurat per bot. Pause hanya menjeda; Stop Darurat menampilkan peringatan status transaksi berjalan dengan pilihan batal, tutup saat target TP/SL (bot tidak membuka posisi baru), atau tutup sekarang; setelah posisi tertutup bot terkunci sampai tombol Aktifkan lagi ditekan.</li>
             <li>Stop darurat global di menu Stop Darurat menghentikan semua bot akun kamu.</li>
             {isLive ? <li>Mode Live dipilih, tetapi order uang asli belum berjalan.</li> : <li>Mode Testnet aktif: dana uji, bukan uang asli.</li>}

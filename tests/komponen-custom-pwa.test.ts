@@ -18,9 +18,10 @@ describe("komponen custom pengganti bawaan browser", () => {
   it("tidak ada select/checkbox/search/number/confirm/alert/prompt native di UI", () => {
     const all = tsxFiles("src/web").map(read).join("\n");
     assert.doesNotMatch(all, /<select[\s>]/);
-    assert.doesNotMatch(all, /type="(?:checkbox|radio|search|number|date|time|range|file|color)"/);
+    assert.doesNotMatch(all, /type="(?:checkbox|radio|search|number|date|time|range|color)"/);
     assert.doesNotMatch(all, /window\.(?:confirm|alert|prompt)\s*\(/);
     assert.doesNotMatch(all, /\stitle=/);
+    assert.equal((all.match(/type="file"/g) ?? []).length, 1, "hanya picker foto profil tersembunyi");
   });
 
   it("dropdown, checkbox, dialog, angka, pencarian, kata sandi custom aksesibel", () => {

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
 import type { Bot, BotsData, Risk, Strategy, StrategyRecommendationData } from "../types";
 import { balanceToneClass, num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
-import { AdvancedSection, BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
+import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
 import { BacktestCard } from "../components/BacktestCard";
 import { MoneyInput } from "../components/MoneyInput";
@@ -83,7 +83,7 @@ function StrategySection({
   onApply: () => void;
 }) {
   const [openPanels, setOpenPanels] = useState<ReadonlySet<"rekomendasi" | "pelajari">>(
-    () => new Set(["rekomendasi", "pelajari"]),
+    () => new Set(),
   );
   const baseId = useId().replace(/:/g, "");
   const toggle = (panel: "rekomendasi" | "pelajari") =>
@@ -203,7 +203,7 @@ export default function Bots({
   const [botSort, setBotSort] = useState("terbaru");
   const [selectedBotIds, setSelectedBotIds] = useState<(string | number)[]>([]);
   const [confirmBulkStop, setConfirmBulkStop] = useState(false);
-  const [showBeginner, setShowBeginner] = useState(true);
+  const [showBacktest, setShowBacktest] = useState(false);
   // Satu blok gabungan pengaturan + detail per bot.
   const [openPanel, setOpenPanel] = useState<string | number | null>(null);
   // Sorotan sesaat untuk bot yang ditunjuk dari beranda.
@@ -658,14 +658,19 @@ export default function Bots({
     <div className="page">
       <div className="page-head">
         <h1 className="page-title-big">Bot Saya</h1>
-        <button
-          ref={topCreateButtonRef}
-          type="button"
-          className="btn btn-topup"
-          onClick={openCreateForm}
-        >
-          <span className="plus-circle" aria-hidden><PlusIcon /></span> Tambah Bot
-        </button>
+        <div className="bots-head-actions">
+          <button type="button" className="btn btn-ghost btn-backtest-open" aria-haspopup="dialog" onClick={() => setShowBacktest(true)}>
+            Uji strategi
+          </button>
+          <button
+            ref={topCreateButtonRef}
+            type="button"
+            className="btn btn-topup"
+            onClick={openCreateForm}
+          >
+            <span className="plus-circle" aria-hidden><PlusIcon /></span> Tambah Bot
+          </button>
+        </div>
       </div>
 
       <section className="card" aria-label="Ringkasan bot">
@@ -688,35 +693,35 @@ export default function Bots({
       </section>
 
 
-      <AdvancedSection heading="Uji strategi" description="Backtest memakai data harga lama">
-        <BacktestCard />
-      </AdvancedSection>
-
-      {showBeginner && (
-        <section className="card" aria-label="Panduan pemula">
-          <div className="section-head"><h2 className="card-title">Mode Pemula</h2>
-            <button type="button" className="link-btn" onClick={() => { setShowBeginner(false); try { localStorage.setItem("tuyul-beginner-dismissed", "1"); } catch { /* abaikan */ } }}>Sembunyikan</button>
+      {showBacktest && (
+        <div className="asset-modal-backdrop" role="presentation" onClick={() => setShowBacktest(false)}>
+          <div className="asset-modal backtest-modal" role="dialog" aria-modal="true" aria-label="Uji Strategi dari Data Lama (Backtest)" onClick={(e) => e.stopPropagation()}>
+            <div className="section-head">
+              <h2 className="card-title">Uji Strategi dari Data Lama (Backtest)</h2>
+              <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setShowBacktest(false)}><CloseIcon /></button>
+            </div>
+            <BacktestCard />
           </div>
-          <ol className="help-list muted small">
-            <li>Ini paper/testnet, bukan uang asli. Live terkunci.</li>
-            <li>Buat 1 bot modal kecil, risiko rendah/sedang, lalu pantau Profit/Loss dan posisi terbukanya.</li>
-            <li>Pause hanya menjeda. Stop Darurat menutup posisi dan mengunci bot. Tutup sebagian ada di Atur &amp; Detail.</li>
-          </ol>
-        </section>
+        </div>
       )}
 
-      <AdvancedSection heading="Detail modal & pencarian" description="Sisa modal, posisi terbuka, cari, saring, dan urutkan bot">
-      <section className="card" aria-label="Modal terpakai dan posisi terbuka">
+      <section className="card capital-card" aria-label="Modal terpakai dan posisi terbuka">
         <h2 className="card-title">Modal Terpakai &amp; Posisi Terbuka</h2>
-        <dl className="kv-grid kv-grid-3">
+        <dl className="kv-grid kv-grid-3 capital-summary">
           <div className="kv"><dt>Saldo hasil transaksi</dt><dd>{data.summary.accountEquityIdr == null ? "—" : rp(data.summary.accountEquityIdr)}</dd></div>
           <div className="kv"><dt>Modal dipakai bot</dt><dd>{data.summary.reservedCapitalIdr == null ? "—" : rp(data.summary.reservedCapitalIdr)}</dd></div>
           <div className="kv"><dt>Sisa modal tersedia</dt><dd className={(data.summary.availableCapitalIdr ?? 0) < 0 ? "neg" : "pos"}>{data.summary.availableCapitalIdr == null ? "—" : rp(data.summary.availableCapitalIdr)}</dd></div>
         </dl>
         {data.summary.tier && <p className="muted small">Paket {data.summary.tier.label}: {num(data.summary.tier.usedBots)}/{num(data.summary.tier.maxBots)} bot terpakai.</p>}
         {openBots.length === 0 ? <p className="muted small">Tidak ada posisi terbuka.</p> : (
-          <ul className="pair-bars pair-bars-wide">{openBots.map((bot) => (
-            <li key={bot.id}><span className="pair-name">{bot.pair} · {bot.openPosition?.direction}</span><span className="muted small">masuk {rp(bot.openPosition?.entryPriceIdr ?? 0)} · kini {bot.openPosition?.currentPriceIdr == null ? "—" : rp(bot.openPosition.currentPriceIdr)}</span><strong className={(bot.openPosition?.unrealizedPnlIdr ?? 0) >= 0 ? "pos" : "neg"}>{bot.openPosition?.unrealizedPnlIdr == null ? "—" : rpSigned(bot.openPosition.unrealizedPnlIdr)}</strong></li>
+          <ul className="open-position-list">{openBots.map((bot) => (
+            <li key={bot.id} className="open-position-row">
+              <span className="open-position-main">
+                <span className="pair-name">{bot.pair} <span className={`badge ${bot.openPosition?.direction === "long" ? "badge-green" : "badge-red"}`}>{bot.openPosition?.direction}</span></span>
+                <span className="muted small">Masuk {rp(bot.openPosition?.entryPriceIdr ?? 0)} · Kini {bot.openPosition?.currentPriceIdr == null ? "—" : rp(bot.openPosition.currentPriceIdr)}</span>
+              </span>
+              <strong className={`open-position-pnl ${(bot.openPosition?.unrealizedPnlIdr ?? 0) >= 0 ? "pos" : "neg"}`}>{bot.openPosition?.unrealizedPnlIdr == null ? "—" : rpSigned(bot.openPosition.unrealizedPnlIdr)}</strong>
+            </li>
           ))}</ul>
         )}
       </section>
@@ -739,7 +744,6 @@ export default function Bots({
           </div>
         )}
       </section>
-      </AdvancedSection>
 
       <div className="toast-stack">
 

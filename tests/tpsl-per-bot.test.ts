@@ -179,7 +179,7 @@ describe('TP/SL per bot', () => {
   it('profil tidak lagi membawa pengaturan risiko global', async () => {
     const profile = await api('/api/profile');
     assert.equal(profile.status, 200);
-    assert.deepEqual(Object.keys(profile.body.settings), ['notifications']);
+    assert.deepEqual(Object.keys(profile.body.settings), ['notifications', 'avatarDataUrl']);
     const rejected = await patch('/api/settings', { maxRiskPct: 9 });
     assert.equal(rejected.status, 400);
   });

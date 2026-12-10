@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { AnalyticsData, Period } from "../types";
 import { num, pct, pctPlain, rp, rpSigned } from "../format";
-import { AdvancedSection, ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
+import { ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
 import { DrawdownIcon, ListIcon, ScaleIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 
 const PERIODS: { key: Period; label: string }[] = [
@@ -143,7 +143,6 @@ export default function Analytics() {
           </section>
 
 
-          <AdvancedSection heading="Detail hasil" description="Saldo dari waktu ke waktu, rincian bot, dan pembagian modal">
           {data.equitySeries && data.equity && (() => {
             const firstEquity = data.equitySeries[0]?.equityIdr ?? data.equity.balanceIdr;
             const lastEquity = data.equitySeries[data.equitySeries.length - 1]?.equityIdr ?? data.equity.balanceIdr;
@@ -288,7 +287,6 @@ export default function Analytics() {
               </div>
             )}
           </section>
-          </AdvancedSection>
         </>
       ) : null}
     </div>

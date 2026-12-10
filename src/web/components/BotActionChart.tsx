@@ -93,7 +93,7 @@ export function BotActionChart({
   const inFlightRef = useRef(false);
   const lastFullLoadRef = useRef(0);
   const [displayPrice, setDisplayPrice] = useState<number | null>(null);
-  const [actionsOpen, setActionsOpen] = useState(true);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [actionsPage, setActionsPage] = useState(1);
   const [actionsPerPage, setActionsPerPage] = useState(5);
   const [actionsData, setActionsData] = useState<Pick<BotActionChartData, "actions" | "actionsTotal" | "actionsPage" | "actionsPerPage" | "actionsTotalPages"> | null>(null);

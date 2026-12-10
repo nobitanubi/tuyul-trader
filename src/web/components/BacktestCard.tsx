@@ -34,13 +34,12 @@ export function BacktestCard() {
   };
 
   return (
-    <section className="card">
-      <h2 className="card-title">Uji Strategi dari Data Lama (Backtest)</h2>
+    <section className="backtest-panel">
       <p className="muted small">
         Simulasi strategi memakai data harga lama, termasuk biaya transaksi
         yang sama seperti engine. Bukan janji hasil berikutnya.
       </p>
-      <div className="form">
+      <div className="form backtest-form">
         <label className="field">
           Pair
           <input value={pair} onChange={(e) => setPair(e.target.value)} placeholder="BTC/USDT" />

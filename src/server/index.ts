@@ -290,12 +290,13 @@ const killSwitchOn = (userId: number): boolean =>
 
 interface Settings {
   notifications: boolean;
+  avatarDataUrl: string | null;
 }
 function readSettings(userId: number): Settings {
   // Pengaturan risiko/TP-SL global di Profil sudah dihapus: TP/SL
   // kini per bot (bots.take_profit_pct/stop_loss_pct). Baris settings
   // lama maxRiskPct/maxDrawdownPct di snapshot tidak dibaca lagi.
-  return { notifications: getSetting(userId, 'notifications') === 'true' };
+  return { notifications: getSetting(userId, 'notifications') === 'true', avatarDataUrl: getSetting(userId, 'avatarDataUrl') || null };
 }
 
 // ----------------------------------------------------------------------- seed
@@ -2585,16 +2586,22 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     // boleh meninggalkan perubahan parsial yang ikut tersimpan snapshot.
     const updates: [string, string][] = [];
     for (const key of Object.keys(body)) {
-      if (key !== 'notifications') throw bad(`Field settings tidak dikenal: ${key}`);
+      if (key !== 'notifications' && key !== 'avatarDataUrl') throw bad(`Field settings tidak dikenal: ${key}`);
     }
     if ('notifications' in body) {
       if (typeof body.notifications !== 'boolean') throw bad('notifications harus boolean');
       updates.push(['notifications', String(body.notifications)]);
     }
-    if (updates.length === 0) throw bad('Tidak ada field valid untuk diubah (notifications)');
+    if ('avatarDataUrl' in body) {
+      const v = body.avatarDataUrl;
+      if (v !== null && (typeof v !== 'string' || v.length > 60_000 || !/^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(v)))
+        throw bad('Foto profil harus gambar data URL maksimal 60 KB');
+      updates.push(['avatarDataUrl', v ?? '']);
+    }
+    if (updates.length === 0) throw bad('Tidak ada field valid untuk diubah');
     for (const [key, value] of updates) setSetting(account.id, key, value);
     const settings = readSettings(account.id);
-    audit('settings.update', settings, account.id);
+    audit('settings.update', { notifications: settings.notifications, avatarChanged: 'avatarDataUrl' in body }, account.id);
     return sendJson(res, 200, { settings });
   }
 

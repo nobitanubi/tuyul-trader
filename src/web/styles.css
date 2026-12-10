@@ -2223,3 +2223,46 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   .profile-page .recovery-codes ul{grid-template-columns:minmax(0,1fr)}
   .profile-page .btn-logout{padding:12px;font-size:1rem}
 }
+
+/* Koreksi 10 Des: modal backtest, modal terpakai, paginasi, profil */
+.bots-head-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.btn-backtest-open{white-space:nowrap}
+.backtest-modal{max-height:calc(100dvh - 32px);overflow-y:auto}
+.backtest-panel{min-width:0}
+.backtest-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.backtest-form .field{min-width:0}
+.backtest-form .btn-block{grid-column:1/-1}
+.capital-card .capital-summary{gap:10px}
+.capital-card .capital-summary .kv{min-width:0}
+.capital-card .capital-summary dd{overflow-wrap:anywhere}
+.open-position-list{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column}
+.open-position-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 0;border-top:1px solid rgba(124,108,240,.18)}
+.open-position-main{display:flex;flex-direction:column;gap:3px;min-width:0}
+.open-position-main .pair-name{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.open-position-pnl{flex:0 0 auto;text-align:right;white-space:nowrap}
+.transactions-page .tx-pagination{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:12px;border:1px solid rgba(124,108,240,.22);border-radius:16px;background:rgba(22,24,64,.55)}
+.transactions-page .tx-page-info{grid-column:auto;text-align:center}
+.transactions-page .tx-page-btns{display:flex;gap:8px;justify-content:flex-end}
+.profile-name-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.profile-name-row .profile-name{display:inline}
+.tier-pill-button{border:0;cursor:pointer;margin-top:0;font:inherit}
+.avatar-button{position:relative;padding:0;cursor:pointer;overflow:hidden;font:inherit}
+.avatar-img{width:100%;height:100%;object-fit:cover;display:block}
+.avatar-edit{position:absolute;left:0;right:0;bottom:0;padding:3px 0;font-size:.68rem;line-height:1.2;color:#fff;background:rgba(8,10,35,.72)}
+.exchange-apikey{margin-top:16px;padding-top:16px;border-top:1px solid rgba(124,108,240,.25)}
+.tier-modal{max-width:440px}
+@media (max-width:560px){
+  .bots-head-actions{gap:6px}
+  .bots-head-actions .btn{padding-left:11px;padding-right:11px}
+  .capital-card .capital-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .capital-card .capital-summary dt{font-size:.68rem;line-height:1.3}
+  .capital-card .capital-summary dd{font-size:.92rem}
+  .transactions-page .tx-pagination{grid-template-columns:minmax(0,1fr) auto}
+  .transactions-page .tx-page-info{grid-column:2;text-align:right}
+  .transactions-page .tx-page-btns{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+}
+@media (max-width:360px){
+  .backtest-form{gap:9px}
+  .open-position-row{gap:8px}
+  .open-position-pnl{font-size:.9rem}
+}

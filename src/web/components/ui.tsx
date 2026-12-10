@@ -195,9 +195,9 @@ export function Toast({
   );
 }
 
-/** Menu lanjutan: terbuka default, semua obyek langsung tampil. */
+/** Menu lanjutan: tertutup default. */
 export function AdvancedSection({ heading, description, children }: { heading: string; description: string; children: React.ReactNode }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   return (
     <section className="advanced-section">
       <button type="button" className={`advanced-toggle ${open ? "is-open" : ""}`} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
@@ -600,7 +600,7 @@ export function BotCard({
   // Varian simpel (beranda): Profit/Loss saja, tanpa tombol aksi; seluruh
   // kartu diklik untuk menuju bot ini di halaman Bot.
   const clickable = simple && Boolean(onSelect);
-  const [showTechnical, setShowTechnical] = useState(true);
+  const [showTechnical, setShowTechnical] = useState(false);
   return (
     <article
       id={`bot-card-${bot.id}`}

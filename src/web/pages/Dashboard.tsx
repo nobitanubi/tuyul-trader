@@ -458,8 +458,8 @@ export default function Dashboard({
   // Ekuitas, profit, Profit/Loss bot mengikuti pergerakan realtime.
   useLivePolling(reload, 1_000);
   const [showTopup, setShowTopup] = useState(false);
-  // Daftar Saldo Testnet default tampil; polling tidak mereset keadaan ini.
-  const [testnetOpen, setTestnetOpen] = useState(true);
+  // Daftar Saldo Testnet tertutup default; polling tidak mereset keadaan ini.
+  const [testnetOpen, setTestnetOpen] = useState(false);
   const [amount, setAmount] = useState(250_000);
   const [notice, setNotice] = useToast();
   const [actionError, setActionError] = useToast();

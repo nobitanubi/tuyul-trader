@@ -18,10 +18,10 @@ describe("judul Strategi + akordeon Rekomendasi/Pelajari", () => {
     assert.match(bots, /aria-expanded=\{openPanels\.has\("pelajari"\)\}/);
   });
 
-  it("kedua akordeon default terbuka saat modal dibuka", () => {
+  it("kedua akordeon default tertutup saat modal dibuka", () => {
     assert.match(
       bots,
-      /new Set\(\["rekomendasi", "pelajari"\]\)/,
+      /openPanels, setOpenPanels\] = useState<ReadonlySet<"rekomendasi" \| "pelajari">>\(\s*\(\) => new Set\(\),/,
     );
   });
 

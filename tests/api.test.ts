@@ -432,7 +432,7 @@ describe('API Tuyul Trader', () => {
     try {
       const patched = await patch('/api/settings', next);
       assert.equal(patched.status, 200, JSON.stringify(patched.body));
-      assert.deepEqual(patched.body.settings, next);
+      assert.deepEqual(patched.body.settings, { ...next, avatarDataUrl: orig.avatarDataUrl ?? null });
       const afterPatch = await api('/api/profile');
       assert.equal(afterPatch.body.settings.notifications, next.notifications);
     } finally {

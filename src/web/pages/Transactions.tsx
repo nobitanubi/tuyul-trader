@@ -29,8 +29,8 @@ export default function Transactions() {
   const [filter, setFilter] = useState<TxFilter>("all");
   const [asset, setAsset] = useState("all");
   const [query, setQuery] = useState("");
-  const [showSearch, setShowSearch] = useState(true);
-  const [showFilter, setShowFilter] = useState(true);
+  const [showSearch, setShowSearch] = useState(false);
+  const [showFilter, setShowFilter] = useState(false);
   const [sortByAmount, setSortByAmount] = useState(false);
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(10);
