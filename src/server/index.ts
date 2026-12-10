@@ -2479,6 +2479,24 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     throw new HttpError(405, `Method ${method} tidak diizinkan untuk ${path}`);
   }
 
+  // PATCH /api/profile {name} — nama tampil saja; username login dan
+  // paket tidak diubah lewat endpoint ini.
+  if (method === 'PATCH' && path === '/api/profile') {
+    const body = await readJsonBody(req);
+    const keys = Object.keys(body);
+    if (keys.length !== 1 || keys[0] !== 'name' || typeof body.name !== 'string') {
+      throw bad('Hanya nama tampil yang bisa diubah.');
+    }
+    const name = body.name.trim().replace(/\s+/g, ' ');
+    if (!name || name.length > 60 || /[\u0000-\u001f\u007f]/.test(name)) {
+      throw bad('Nama wajib diisi, maksimal 60 karakter.');
+    }
+    db.prepare('UPDATE users SET name = ? WHERE id = ?').run(name, account.id);
+    audit('profile.update', { name }, account.id);
+    const user = getUser(account.id);
+    return sendJson(res, 200, { name: user.name, username: user.username ?? account.username });
+  }
+
   // GET /api/profile
   if (method === 'GET' && path === '/api/profile') {
     const user = getUser(account.id);

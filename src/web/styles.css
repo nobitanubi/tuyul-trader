@@ -2316,3 +2316,35 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .profile-security-title{margin-top:22px}
 @media (max-width:420px){.profile-page .profile-avatar-block .avatar{width:72px;height:72px;min-width:72px}}
 @media (max-width:360px){.profile-page .profile-avatar-block .avatar{width:68px;height:68px;min-width:68px}}
+
+/* Pengaturan Profil: layout menyeluruh */
+.profile-settings-page{width:min(100%,720px);margin-inline:auto}
+.profile-settings-page .page-head{margin-bottom:12px}
+.profile-settings-card{padding:22px;display:flex;flex-direction:column;gap:22px;overflow:hidden}
+.profile-settings-heading{display:flex;flex-direction:column;gap:3px}
+.profile-settings-heading .profile-settings-title{margin:0;line-height:1.15}
+.profile-settings-heading p{margin:0}
+.profile-settings-photo{margin:0;padding:4px 0 2px}
+.profile-settings-page .profile-settings-avatar{align-self:center;flex:0 0 auto;width:112px;height:112px;min-width:112px}
+.profile-settings-section{padding-top:20px;border-top:1px solid rgba(124,108,240,.22);min-width:0}
+.profile-settings-section>.card-title{margin:0 0 14px}
+.profile-identity-form{gap:14px}
+.profile-identity-form .field small{line-height:1.35;color:var(--muted)}
+.profile-identity-form input[readonly]{opacity:.78;cursor:default}
+.profile-identity-info{display:grid;gap:0;border:1px solid rgba(124,108,240,.2);border-radius:14px;padding:2px 14px;background:rgba(13,18,51,.42)}
+.profile-identity-info>div{display:flex;justify-content:space-between;align-items:center;gap:18px;padding:11px 0;min-width:0}
+.profile-identity-info>div+div{border-top:1px solid rgba(124,108,240,.16)}
+.profile-identity-info span{color:var(--muted);flex:0 0 auto}
+.profile-identity-info strong{text-align:right;overflow-wrap:anywhere;font-weight:400}
+.profile-settings-section .form{gap:14px}
+.profile-security-title{margin-top:0}
+@media (max-width:560px){
+  .profile-settings-card{padding:18px 16px;gap:19px}
+  .profile-settings-page .profile-settings-avatar{width:96px;height:96px;min-width:96px}
+  .profile-identity-info>div{align-items:flex-start}
+}
+@media (max-width:360px){
+  .profile-settings-card{padding:16px 13px}
+  .profile-identity-info{padding-inline:11px}
+  .profile-identity-info>div{gap:10px}
+}

@@ -19,5 +19,9 @@ test("keamanan akun pindah dari menu Pengaturan ke halaman profil user", () => {
   assert.match(src, /profile-security-title">Keamanan akun/);
   assert.match(src, /\{securityPanel\}/);
   assert.match(src, /Ganti kata sandi/);
-  assert.match(src, /<AccountSecurity/);
+  assert.doesNotMatch(src, /Keamanan lanjutan/);
+  assert.doesNotMatch(src, /<AccountSecurity/);
+  assert.match(src, /profile-identity-form/);
+  assert.match(src, /Simpan identitas/);
+  assert.match(src, /api\.patch<\{ name: string; username: string \}>\("\/api\/profile"/);
 });

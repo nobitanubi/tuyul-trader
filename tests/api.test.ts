@@ -429,13 +429,21 @@ describe('API Tuyul Trader', () => {
     originalSettings = orig;
 
     const next = { notifications: !orig.notifications };
+    const originalName = profile.body.name;
     try {
+      const renamed = await patch('/api/profile', { name: '  Nama Uji  Profil  ' });
+      assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+      assert.equal(renamed.body.name, 'Nama Uji Profil');
+      assert.equal((await api('/api/profile')).body.name, 'Nama Uji Profil');
+      assert.equal((await patch('/api/profile', { name: '   ' })).status, 400);
+      assert.equal((await patch('/api/profile', { username: 'lain' })).status, 400);
       const patched = await patch('/api/settings', next);
       assert.equal(patched.status, 200, JSON.stringify(patched.body));
       assert.deepEqual(patched.body.settings, { ...next, avatarDataUrl: orig.avatarDataUrl ?? null });
       const afterPatch = await api('/api/profile');
       assert.equal(afterPatch.body.settings.notifications, next.notifications);
     } finally {
+      await patch('/api/profile', { name: originalName });
       await patch('/api/settings', originalSettings);
     }
   });

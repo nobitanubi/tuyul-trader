@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { ExchangeCredentialStatus, Health, ProfileData } from "../types";
 import { balanceToneClass, rp } from "../format";
-import { AdvancedSection, ErrorBox, Loading, Toast, Toggle, useLivePolling, useToast, useLoad } from "../components/ui";
+import { ErrorBox, Loading, Toast, Toggle, useLivePolling, useToast, useLoad } from "../components/ui";
 import { useTradeMode } from "../components/trade-mode";
 import { ConfirmDialog, PasswordField } from "../components/controls";
-import { AccountSecurity, NotificationSettings } from "../components/AccountSecurity";
+import { NotificationSettings } from "../components/AccountSecurity";
 import { LegalText } from "../components/Legal";
 import { BellIcon, ChevronLeftIcon, ChevronRightIcon, CrownIcon, ExchangeIcon, GlobeIcon, HelpIcon, InfoIcon, LogoutIcon, ProfileIcon, ShieldIcon, StatusDotIcon, WarningIcon } from "../components/icons";
 
@@ -41,6 +41,8 @@ export default function Profile({
   const [showTier, setShowTier] = useState(false);
   const [showProfileSettings, setShowProfileSettings] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [identityName, setIdentityName] = useState<string | null>(null);
+  const [identityBusy, setIdentityBusy] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmAction, setConfirmAction] = useState<"kill" | "deleteKey" | "logout" | null>(null);
   const togglePanel = (key: string) =>
@@ -206,6 +208,20 @@ export default function Profile({
   }
 
 
+  async function saveIdentity() {
+    const name = (identityName ?? data?.name ?? "").trim();
+    if (!name) { setActionError("Nama wajib diisi."); return; }
+    setIdentityBusy(true); setActionError(null); setNotice(null);
+    try {
+      const result = await api.patch<{ name: string; username: string }>("/api/profile", { name });
+      setIdentityName(result.name);
+      setData((prev) => (prev ? { ...prev, name: result.name, username: result.username } : prev));
+      setNotice("Identitas user disimpan.");
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Gagal menyimpan identitas user.");
+    } finally { setIdentityBusy(false); }
+  }
+
   async function changeAvatar(file: File | undefined) {
     if (!file) return;
     if (!file.type.startsWith("image/")) { setActionError("File foto profil harus berupa gambar."); return; }
@@ -323,12 +339,6 @@ authRequired ? (
         Ganti kata sandi
       </button>
     </form>
-    <AdvancedSection heading="Keamanan lanjutan" description="Verifikasi tambahan, sesi login, data pribadi, dan hapus akun">
-    <AccountSecurity
-      username={data.username ?? data.name}
-      onDeleted={onLogout}
-    />
-    </AdvancedSection>
   </>
 ) : (
   <p className="muted small">
@@ -345,12 +355,15 @@ authRequired ? (
     return (
       <div className="page profile-page profile-settings-page">
         <div className="page-head backtest-page-head">
-          <button type="button" className="btn btn-ghost btn-backtest-back" onClick={() => { setShowProfileSettings(false); window.scrollTo({ top: 0, left: 0, behavior: "auto" }); }}>
+          <button type="button" className="btn btn-ghost btn-backtest-back" onClick={() => { setShowProfileSettings(false); setIdentityName(null); window.scrollTo({ top: 0, left: 0, behavior: "auto" }); }}>
             <ChevronLeftIcon /> Kembali ke Profil
           </button>
         </div>
         <section className="card profile-settings-card" aria-label="Pengaturan profil user">
-          <h1 className="page-title-big profile-settings-title">Pengaturan Profil</h1>
+          <div className="profile-settings-heading">
+            <h1 className="page-title-big profile-settings-title">Pengaturan Profil</h1>
+            <p className="muted small">Foto, identitas, dan keamanan akun.</p>
+          </div>
           <div className="profile-settings-photo">
             <button type="button" className="avatar avatar-button profile-settings-avatar" aria-label="Ganti foto profil" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}>
               {data.settings.avatarDataUrl ? <img className="avatar-img" src={data.settings.avatarDataUrl} alt="Foto profil" /> : <ProfileIcon />}
@@ -358,15 +371,31 @@ authRequired ? (
             <button type="button" className="profile-edit-text" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}>{avatarBusy ? "…" : "edit"}</button>
             {avatarFileInput}
           </div>
-          <h2 className="card-title">Identitas user</h2>
-          <dl className="profile-identity">
-            <div><dt>Username</dt><dd>{data.username ?? data.name}</dd></div>
-            <div><dt>Nama</dt><dd>{data.name}</dd></div>
-            <div><dt>Paket</dt><dd>{data.tier}</dd></div>
-            <div><dt>Status exchange</dt><dd>{data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"} · Mode {label.modeName}{isLive ? " (terkunci)" : ""}</dd></div>
-          </dl>
-          <h2 className="card-title profile-security-title">Keamanan akun</h2>
-          {securityPanel}
+          <section className="profile-settings-section" aria-labelledby="profile-identity-title">
+            <h2 id="profile-identity-title" className="card-title">Identitas user</h2>
+            <form className="form profile-identity-form" onSubmit={(e) => { e.preventDefault(); void saveIdentity(); }}>
+              <label className="field">
+                <span>Username</span>
+                <input value={data.username ?? data.name} readOnly aria-readonly="true" autoComplete="username" />
+                <small>Username adalah identitas login dan tidak diubah di sini.</small>
+              </label>
+              <label className="field">
+                <span>Nama</span>
+                <input value={identityName ?? data.name} maxLength={60} autoComplete="name" onChange={(e) => setIdentityName(e.target.value)} />
+              </label>
+              <div className="profile-identity-info">
+                <div><span>Paket</span><strong>{data.tier}</strong></div>
+                <div><span>Status exchange</span><strong>{data.exchangeConnected ? "API Exchange Terhubung" : "API Exchange Belum Terhubung"} · Mode {label.modeName}{isLive ? " (terkunci)" : ""}</strong></div>
+              </div>
+              <button type="submit" className="btn btn-primary btn-block" disabled={identityBusy || !(identityName ?? data.name).trim() || (identityName ?? data.name).trim() === data.name}>
+                {identityBusy ? "Menyimpan…" : "Simpan identitas"}
+              </button>
+            </form>
+          </section>
+          <section className="profile-settings-section" aria-labelledby="profile-security-title">
+            <h2 id="profile-security-title" className="card-title profile-security-title">Keamanan akun</h2>
+            {securityPanel}
+          </section>
         </section>
         <div className="toast-stack">
           <Toast message={notice} tone="ok" onDismiss={() => setNotice(null)} />
@@ -387,7 +416,7 @@ authRequired ? (
         </button>
         <div className="profile-info">
           <div className="profile-name-row">
-            <strong className="profile-name">{data.username ?? data.name}</strong>
+            <strong className="profile-name">{data.name || data.username}</strong>
             <button type="button" className="tier-pill tier-pill-button" aria-haspopup="dialog" onClick={() => setShowTier(true)}><CrownIcon className="inline-icon" /> {data.tier}</button>
           </div>
           <p className="profile-balance-label">{label.equity}</p>
