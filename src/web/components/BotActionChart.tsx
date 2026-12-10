@@ -72,11 +72,13 @@ export function BotActionChart({
   mini = false,
   botStatus,
   emergencyStopped,
+  globalStopped = false,
 }: {
   botId: number | string;
   pair: string;
   botStatus?: string;
   emergencyStopped?: boolean;
+  globalStopped?: boolean;
   /**
    * Varian mini khusus beranda: grafik lebih pendek, tanpa sumbu
    * harga/waktu, legenda, dan detail aksi panjang. Polling live
@@ -379,6 +381,8 @@ export function BotActionChart({
           const status = botStatus ?? data?.bot.status;
           const badge = stopped
             ? { cls: "status-stop", text: "Stop Darurat" }
+            : globalStopped
+              ? { cls: "status-stop", text: "Stop global aktif" }
             : status === "aktif"
               ? currentPrice === null
                 ? { cls: "status-pause", text: "Aktif · Offline" }

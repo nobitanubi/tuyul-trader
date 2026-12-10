@@ -448,7 +448,9 @@ function LiveBalanceLocked() {
 
 export default function Dashboard({
   goBots,
+  globalStopped = false,
 }: {
+  globalStopped?: boolean;
   /** Tanpa argumen: halaman Bot biasa. Dengan id: sorot bot itu. */
   goBots: (botId?: string | number) => void;
 }) {
@@ -621,8 +623,8 @@ export default function Dashboard({
         ) : (
           <div className="stack">
             {activeBots.map((bot) => (
-              <BotCard key={bot.id} bot={bot} simple onSelect={(b) => goBots(b.id)}>
-                <BotActionChart key={`${bot.id}-${bot.pair}`} botId={bot.id} pair={bot.pair} mini botStatus={bot.status} emergencyStopped={bot.emergencyStopped} />
+              <BotCard key={bot.id} bot={bot} simple globalStopped={globalStopped} onSelect={(b) => goBots(b.id)}>
+                <BotActionChart key={`${bot.id}-${bot.pair}`} botId={bot.id} pair={bot.pair} mini botStatus={bot.status} emergencyStopped={bot.emergencyStopped} globalStopped={globalStopped} />
               </BotCard>
             ))}
           </div>

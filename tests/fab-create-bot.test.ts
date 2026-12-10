@@ -1,6 +1,6 @@
 /**
  * Tambah Bot hanya FAB 64x64: selalu tersedia di halaman Bot kecuali
- * modal terbuka. Header Bot Saya berisi Uji strategi + Stop Semua
+ * modal terbuka. Header Bot Saya berisi Uji strategi + tombol global Stop/Jalankan Semua Bot
  * (kill switch global pindahan dari Profil).
  */
 import { describe, it } from "node:test";
@@ -14,24 +14,42 @@ const bots = readFileSync(join(root, "src/web/pages/Bots.tsx"), "utf8");
 const css = readFileSync(join(root, "src/web/styles.css"), "utf8");
 const app = readFileSync(join(root, "src/web/App.tsx"), "utf8");
 
-describe("FAB Tambah Bot + Stop Semua", () => {
-  it("header tanpa Tambah Bot; Stop Semua di kanan Uji strategi", () => {
+describe("FAB Tambah Bot + tombol global semua bot", () => {
+  it("header tanpa Tambah Bot; tombol global di kanan Uji strategi", () => {
     assert.doesNotMatch(bots, /> Tambah Bot<\/button>/);
     assert.match(bots, /btn-backtest-open[\s\S]*?Uji strategi[\s\S]*?btn-stop-all/);
-    assert.match(bots, /Stop Semua · Aktif/);
+    assert.match(bots, /killSwitch \? "Jalankan Semua Bot" : "Stop Semua Bot"/);
+    assert.match(bots, /btn-stop-all\$\{killSwitch \? " is-stopped" : " is-running"\}/);
+    assert.match(bots, /killSwitch \? <PlayIcon[\s\S]*?: <StopIcon/);
+    assert.match(bots, /aria-label=\{[\s\S]*?"Jalankan Semua Bot, stop global aktif"[\s\S]*?"Stop Semua Bot, stop global tidak aktif"/);
     assert.match(bots, /aria-pressed=\{killSwitch \?\? undefined\}/);
-    // Aktifkan wajib konfirmasi; aktif -> ketuk mematikan kembali.
-    assert.match(bots, /heading="Aktifkan Stop Semua\?"/);
+    // Stop wajib konfirmasi; saat berhenti ketuk langsung menjalankan lagi.
+    assert.match(bots, /heading="Stop Semua Bot\?"/);
+    assert.match(bots, /Mulai tick berikutnya, engine tidak mengambil keputusan trading baru untuk akun ini/);
+    assert.match(bots, /Tombol ini tidak menutup posisi yang sudah terbuka\./);
+    assert.match(bots, /tidak menjalankan exit otomatis \(TP\/SL, trailing, tutup sebagian, pembalikan tren, atau Tutup saat target\)/);
+    assert.match(bots, /order Testnet yang sudah terkirim sebelum stop dan masih pending\/unknown tetap dicek saat tick berjalan bila harga, kurs, dan kredensial tersedia/);
+    assert.match(bots, /Fill yang terbukti diterapkan sekali, jadi posisi masih bisa berubah; rekonsiliasi tidak mengirim order baru\./);
+    assert.match(bots, /Tutup manual lewat Atur &amp; Detail tetap tersedia\./);
+    assert.match(bots, /Mengaktifkan stop ini hanya mengubah pengaturan global, bukan status aktif\/jeda\/terkunci tiap bot\./);
+    assert.match(bots, /confirmLabel="Stop Semua Bot"/);
+    assert.doesNotMatch(bots, /Aktifkan Stop Semua|mematikannya lagi/);
+    assert.doesNotMatch(app, /Aktifkan Stop Semua|mematikannya lagi/);
     assert.match(bots, /if \(killSwitch\) void performKillSwitch\(false\);\s*\n\s*else setConfirmKillSwitch\(true\);/);
     assert.match(bots, /api\.post<\{ killSwitch: boolean \}>\("\/api\/kill-switch", \{ enabled: next \}\)/);
-    assert.match(css, /\.btn-stop-all\.is-active\{background:linear-gradient/);
+    assert.match(css, /\.btn-stop-all\.is-running\{background:linear-gradient\(100deg,#e11d48,#ef4444\)\}/);
+    assert.match(css, /\.btn-stop-all\.is-stopped\{background:linear-gradient\(100deg,#8b5cf6 5%,#6366f1 38%,#14b8a6 78%,#22c55e 105%\)\}/);
   });
 
   it("stop global tidak dobel di Profil, banner menunjuk halaman Bot", () => {
     const profile = readFileSync(join(root, "src/web/pages/Profile.tsx"), "utf8");
     assert.doesNotMatch(profile, /killSwitch|Stop Darurat|onKillSwitchChange/);
     assert.match(app, /killSwitch=\{health \? health\.killSwitch : null\}/);
-    assert.match(app, /Matikan lewat tombol Stop Semua di halaman Bot/);
+    assert.match(app, /Stop global aktif: tick tidak mengambil keputusan trading baru\./);
+    assert.match(app, /Tekan Jalankan Semua Bot untuk mengizinkan tick berikutnya\./);
+    assert.match(app, /Buka halaman Bot lalu tekan Jalankan Semua Bot untuk mengizinkan tick berikutnya\./);
+    assert.match(app, /kill-banner is-running" role="status"[\s\S]*?Stop global tidak aktif; bot mengikuti status dan aturan masing-masing\./);
+    assert.doesNotMatch(app, /Matikan lewat tombol Stop Semua/);
     assert.doesNotMatch(app, /Matikan di halaman Profil/);
   });
 
@@ -87,5 +105,27 @@ describe("FAB Tambah Bot + Stop Semua", () => {
       app,
       /\{ key: "dashboard", label: "Dashboard" \},\s*\n\s*\{ key: "analitik", label: "Analitik" \},\s*\n\s*\{ key: "bot", label: "Bot" \},\s*\n\s*\{ key: "transaksi", label: "Transaksi" \},\s*\n\s*\{ key: "profil", label: "Profil" \},/,
     );
+  });
+});
+
+describe("Stop Semua global pada kartu bot", () => {
+  it("banner jelas di halaman Bot dan halaman lain", () => {
+    assert.match(app, /tab === "bot"[\s\S]*?Tekan Jalankan Semua Bot untuk mengizinkan tick berikutnya/);
+    assert.match(app, /Buka halaman Bot lalu tekan Jalankan Semua Bot untuk mengizinkan tick berikutnya/);
+    assert.match(app, /health && tab === "bot"[\s\S]*?Stop global tidak aktif/);
+    assert.match(bots, /Stop global aktif: tick berikutnya tidak mengambil keputusan trading baru/);
+    assert.match(bots, /Stop global dimatikan\. Tick berikutnya kembali mengikuti status dan aturan tiap bot/);
+  });
+
+  it("tombol per bot nonaktif, badge berhenti global, Atur & Detail tetap tersedia", () => {
+    const ui = readFileSync(join(root, "src/web/components/ui.tsx"), "utf8");
+    const chart = readFileSync(join(root, "src/web/components/BotActionChart.tsx"), "utf8");
+    assert.match(ui, /globalStopped && !stopped[\s\S]*?Stop global aktif/);
+    assert.match(ui, /aria-label="Stop global aktif" disabled/);
+    assert.match(ui, /disabled=\{busy \|\| stopped \|\| globalStopped\}/);
+    assert.match(ui, /aria-label="Atur & Detail"[^>]*disabled=\{busy \|\| !onOpenPanel\}/);
+    assert.match(chart, /globalStopped[\s\S]*?Stop global aktif/);
+    assert.match(bots, /globalStopped=\{killSwitch === true\}/);
+    assert.match(bots, /killSwitch \? 0 : data\.summary\.active/);
   });
 });

@@ -4,7 +4,7 @@ import type { AuthMe, Health } from "./types";
 import Login from "./pages/Login";
 import { AppHeader } from "./components/ui";
 import { PwaInstallPrompt } from "./components/PwaInstallPrompt";
-import { ChartIcon, HomeIcon, ProfileIcon, RobotIcon, StopIcon, SwapIcon } from "./components/icons";
+import { ChartIcon, HomeIcon, PlayIcon, ProfileIcon, RobotIcon, StopIcon, SwapIcon } from "./components/icons";
 import { TradeModeProvider } from "./components/trade-mode";
 import Dashboard from "./pages/Dashboard";
 import Transactions from "./pages/Transactions";
@@ -330,11 +330,17 @@ export default function App() {
     <TradeModeProvider accountName={username}>
     <div className="app">
       <AppHeader />
-      {health?.killSwitch && (
-        <p className="kill-banner" role="alert">
-          <StopIcon className="inline-icon" /> Stop Semua aktif — semua bot berhenti trading. Matikan lewat tombol Stop Semua di halaman Bot.
+      {health?.killSwitch ? (
+        <p className="kill-banner is-stopped" role="alert">
+          <StopIcon className="inline-icon" /> Stop global aktif: tick tidak mengambil keputusan trading baru. {tab === "bot"
+            ? "Tekan Jalankan Semua Bot untuk mengizinkan tick berikutnya."
+            : "Buka halaman Bot lalu tekan Jalankan Semua Bot untuk mengizinkan tick berikutnya."}
         </p>
-      )}
+      ) : health && tab === "bot" ? (
+        <p className="kill-banner is-running" role="status">
+          <PlayIcon className="inline-icon" /> Stop global tidak aktif; bot mengikuti status dan aturan masing-masing. Tekan Stop Semua Bot untuk menghentikan keputusan trading baru.
+        </p>
+      ) : null}
 
       <PwaInstallPrompt />
       <main
@@ -346,6 +352,7 @@ export default function App() {
       >
         {tab === "dashboard" && (
           <Dashboard
+            globalStopped={health?.killSwitch === true}
             goBots={(botId) => {
               if (botId != null) skipScrollTopRef.current = true;
               setFocusBotId(botId ?? null);

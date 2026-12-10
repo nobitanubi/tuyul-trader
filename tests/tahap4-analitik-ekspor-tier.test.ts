@@ -1,6 +1,6 @@
 /**
  * Tes tahap 4: label Profit/Loss, analitik lanjutan/ekspor/tanggal,
- * UX bot (bulk/duplikasi), tier nyata + admin terbatas tanpa pembayaran.
+ * UX bot (bulk), tier nyata + admin terbatas tanpa pembayaran.
  * Live tetap terkunci.
  */
 import { describe, it, before, after } from 'node:test';
@@ -103,8 +103,8 @@ describe('unit analitik tahap 4', () => {
     assert.match(bots, /Total Profit\/Loss/);
     assert.doesNotMatch(bots, /diubah di Profil/);
     assert.match(bots, /Cari bot/);
-    assert.match(bots, /Duplikasi bot/);
-    assert.match(bots, /Tutup \{pctClose\}%/);
+    assert.doesNotMatch(bots, /Duplikasi bot/);
+    assert.match(bots, /Tutup \{pctClose\}% posisi/);
     const app = await readFile(join(root, 'src/web/App.tsx'), 'utf8');
     assert.match(app, /tabFromHash/);
   });
@@ -223,18 +223,21 @@ describe('API tahap 4', () => {
     assert.equal(afterGrant.body.tier, 'Premium');
   });
 
-  it('bot: buat, duplikasi jeda, bulk pause/resume, reservasi tampil', async () => {
+  it('bot: buat, bulk pause/resume, reservasi tampil', async () => {
     const created = await post('/api/bots', {
       pair: 'BTC/USDT', strategy: 'scalping', capitalIdr: 1_000_000, risk: 'sedang',
     }, userCookie);
     assert.equal(created.status, 201, JSON.stringify(created.body));
     botId = created.body.bot.id;
-    const dup = await post(`/api/bots/${botId}/duplicate`, {}, userCookie);
-    assert.equal(dup.status, 201);
-    assert.equal(dup.body.bot.status, 'jeda');
-    assert.equal(dup.body.bot.openPosition, null);
+    const second = await post('/api/bots', {
+      pair: 'BTC/USDT', strategy: 'scalping', capitalIdr: 1_000_000, risk: 'sedang',
+    }, userCookie);
+    assert.equal(second.status, 201, JSON.stringify(second.body));
+    assert.equal(second.body.bot.openPosition, null);
+    // Endpoint duplikasi sudah dihapus.
+    assert.equal((await post(`/api/bots/${botId}/duplicate`, {}, userCookie)).status, 404);
 
-    const bulk = await post('/api/bots/bulk', { action: 'pause', ids: [botId, dup.body.bot.id, 999999] }, userCookie);
+    const bulk = await post('/api/bots/bulk', { action: 'pause', ids: [botId, second.body.bot.id, 999999] }, userCookie);
     assert.equal(bulk.status, 200);
     assert.equal(bulk.body.results.filter((r: any) => r.ok).length, 2);
     assert.equal(bulk.body.results.find((r: any) => r.id === 999999).ok, false);

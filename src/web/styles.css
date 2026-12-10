@@ -62,10 +62,17 @@ h2 { font-size: 1.05rem; margin-bottom: 10px; }
   margin: calc(12px + env(safe-area-inset-top)) 16px 0;
   padding: 10px 14px;
   border-radius: 12px;
+  font-size: .9rem;
+}
+.kill-banner.is-stopped {
   background: rgba(251, 113, 133, 0.16);
   border: 1px solid rgba(251, 113, 133, 0.55);
   color: #fecdd3;
-  font-size: .9rem;
+}
+.kill-banner.is-running {
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(74, 222, 128, 0.5);
+  color: #bbf7d0;
 }
 
 /* Layar login */
@@ -1458,6 +1465,54 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
 .status-off { color: var(--muted); border-color: var(--border); }
 .bot-detail-modal { max-height: min(88vh, 720px); overflow-y: auto; }
 .bot-detail-modal .bot-panel { margin-top: 10px; padding-top: 0; border-top: none; }
+/* Tutup posisi manual: subkartu aksi tersendiri.
+   Tombolnya kotak aksi sejajar, bukan pill/badge. */
+.manual-close-card {
+  margin-top: 0; padding: 12px;
+  border: 1px solid rgba(251,113,133,.42); border-radius: 14px;
+  background: linear-gradient(150deg, rgba(251,113,133,.10), rgba(124,108,240,.08));
+}
+.manual-close-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap;
+}
+.manual-close-head h3 { font-size: 1rem; font-weight: 700; }
+.manual-close-head span { color: var(--muted); font-size: .84rem; }
+.manual-close-status { margin: 5px 0 4px; font-size: .9rem; }
+.manual-close-actions {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px; margin-top: 11px;
+}
+.btn.manual-close-btn {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  min-width: 0; min-height: 64px; padding: 10px 6px;
+  border: 2px solid #c4b5fd; border-radius: 12px;
+  background: linear-gradient(160deg, #7c3aed, #4c1d95);
+  color: #fff; font-size: .87rem; line-height: 1.2;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 6px 14px rgba(3,5,24,.42);
+  transition: transform .12s ease, filter .12s ease, box-shadow .12s ease;
+}
+.btn.manual-close-btn svg { width: 18px; height: 18px; flex: 0 0 auto; }
+.btn.manual-close-btn:hover:not(:disabled) {
+  border-color: #ede9fe; filter: brightness(1.14); transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 8px 18px rgba(3,5,24,.48);
+}
+.btn.manual-close-btn:active:not(:disabled) {
+  transform: translateY(1px); filter: brightness(.96);
+  box-shadow: inset 0 2px 5px rgba(0,0,0,.3), 0 2px 7px rgba(3,5,24,.38);
+}
+.btn.manual-close-btn:focus-visible { outline: 3px solid var(--mint); outline-offset: 2px; }
+.btn.manual-close-btn-full {
+  border-color: #fda4af;
+  background: linear-gradient(160deg, #dc2626, #991b1b);
+  color: #fff;
+}
+.btn.manual-close-btn-full:hover:not(:disabled) { border-color: #ffe4e6; }
+@media (max-width: 360px) {
+  .manual-close-card { padding: 10px; }
+  .manual-close-actions { gap: 6px; }
+  .btn.manual-close-btn { padding-inline: 4px; font-size: .8rem; }
+}
 .text-btn {
   background: none; border: none; padding: 2px 0; cursor: pointer;
   color: var(--mint); font: inherit; font-size: .85rem;
@@ -1817,6 +1872,8 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
 .custom-checkbox:disabled { opacity: .45; cursor: not-allowed; }
 .custom-confirm { max-width: 440px; }
 .custom-confirm-message { margin: 0; color: var(--muted); line-height: 1.55; }
+.custom-confirm-list { margin: 6px 0 0; padding-left: 20px; }
+.custom-confirm-list li + li { margin-top: 5px; }
 .custom-confirm-actions { margin-top: 6px; }
 .custom-number-field, .custom-search-field, .custom-password-field { position: relative; display: block; width: 100%; }
 .custom-number-field input { padding-right: 52px !important; }
@@ -2976,9 +3033,12 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .bot-chart-mini .chart-marker-layer{position:relative;inset:auto;grid-column:2;grid-row:1/5;align-self:stretch;min-height:0}
 @media (prefers-reduced-motion:reduce){.chart-html-live-dot{animation:none}}
 
-/* Stop Semua (kill switch global) di header Bot Saya, kanan Uji strategi */
-.btn-stop-all{white-space:nowrap;display:inline-flex;align-items:center;gap:6px;border:1px solid rgba(251,113,133,.55);background:rgba(251,113,133,.08);color:#fda4af}
-.btn-stop-all.is-active{background:linear-gradient(100deg,#e11d48,#ef4444);border-color:transparent;color:#fff}
+/* Tombol global di header Bot Saya, kanan Uji strategi:
+   bot aktif = merah "Stop Semua Bot"; berhenti = gradasi tema
+   hijau "Jalankan Semua Bot". */
+.btn-stop-all{white-space:nowrap;display:inline-flex;align-items:center;gap:6px;border:1px solid transparent;color:#fff}
+.btn-stop-all.is-running{background:linear-gradient(100deg,#e11d48,#ef4444)}
+.btn-stop-all.is-stopped{background:linear-gradient(100deg,#8b5cf6 5%,#6366f1 38%,#14b8a6 78%,#22c55e 105%)}
 .btn-stop-all:disabled{opacity:.55;cursor:not-allowed}
 .tx-new-banner{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap}
 .ctrl-packages-list{display:flex;flex-direction:column;gap:14px;min-width:0}
@@ -2988,3 +3048,6 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .ctrl-package-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;min-width:0}
 .ctrl-package-features{display:flex;flex-direction:column;gap:8px}
 @media (max-width:480px){.ctrl-package-grid{grid-template-columns:1fr 1fr}}
+
+.bot-card.global-stopped{border-color:rgba(251,113,133,.55)}
+.bot-icon-btn-global-stopped{background:rgba(251,113,133,.16);border-color:rgba(251,113,133,.6);color:#fda4af}

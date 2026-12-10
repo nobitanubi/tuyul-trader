@@ -610,6 +610,7 @@ export function BotCard({
   simple = false,
   onSelect,
   highlighted = false,
+  globalStopped = false,
   children,
   panel,
 }: {
@@ -625,6 +626,8 @@ export function BotCard({
   onSelect?: (bot: Bot) => void;
   /** Penanda visual sesaat saat ditunjuk dari beranda. */
   highlighted?: boolean;
+  /** Stop Semua global aktif: status individual tidak diubah, aksi per bot dinonaktifkan. */
+  globalStopped?: boolean;
   /** Membuka satu blok gabungan pengaturan + detail bot. */
   onOpenPanel?: (bot: Bot) => void;
   panelOpen?: boolean;
@@ -642,7 +645,7 @@ export function BotCard({
 }) {
   const stopped = Boolean(bot.emergencyStopped);
   const closeOnTarget = Boolean(bot.closeOnTarget);
-  const active = bot.status === "aktif" && !stopped;
+  const active = bot.status === "aktif" && !stopped && !globalStopped;
   const strategy = strategyLabel[bot.strategy] ?? bot.strategy;
   const stale = bot.pnlRealtime === false;
   // Urutan baca kartu lengkap: identitas -> status -> angka kunci ->
@@ -651,9 +654,10 @@ export function BotCard({
   // kartu diklik untuk menuju bot ini di halaman Bot.
   const clickable = simple && Boolean(onSelect);
   const [showTechnical, setShowTechnical] = useState(false);
-  const hasStatusBadge = stopped || closeOnTarget || Boolean(bot.positionDirection);
+  const hasStatusBadge = globalStopped || stopped || closeOnTarget || Boolean(bot.positionDirection);
   const statusBadges = (
     <>
+      {globalStopped && !stopped && <span className="badge badge-amber badge-stopped">Stop global aktif</span>}
       {stopped && <span className="badge badge-amber badge-stopped">Stop Darurat · Ditutup</span>}
       {closeOnTarget && !stopped && <span className="badge badge-amber badge-stopped">Tutup saat target</span>}
       {bot.positionDirection && (
@@ -667,7 +671,7 @@ export function BotCard({
   return (
     <article
       id={`bot-card-${bot.id}`}
-      className={`bot-card ${simple ? "bot-card-simple" : ""} ${clickable ? "bot-card-clickable" : ""} ${highlighted ? "bot-card-highlight" : ""} ${active ? "active" : ""} ${stopped ? "emergency-stopped" : ""}`}
+      className={`bot-card ${simple ? "bot-card-simple" : ""} ${clickable ? "bot-card-clickable" : ""} ${highlighted ? "bot-card-highlight" : ""} ${active ? "active" : ""} ${stopped ? "emergency-stopped" : ""} ${globalStopped ? "global-stopped" : ""}`}
       role={clickable ? "button" : undefined}
       tabIndex={clickable ? 0 : undefined}
       aria-label={clickable ? `Lihat bot ${bot.pair} di halaman Bot` : undefined}
@@ -700,7 +704,11 @@ export function BotCard({
             <button type="button" className="bot-icon-btn" aria-label="Atur & Detail" aria-haspopup="dialog" aria-expanded={panelOpen} disabled={busy || !onOpenPanel} onClick={() => onOpenPanel?.(bot)}>
               <SlidersIcon />
             </button>
-            {stopped || closeOnTarget ? (
+            {globalStopped ? (
+              <button type="button" className="bot-icon-btn bot-icon-btn-global-stopped" aria-label="Stop global aktif" disabled>
+                <StopIcon />
+              </button>
+            ) : stopped || closeOnTarget ? (
               <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label="Aktifkan lagi" disabled={busy} onClick={() => onReactivate?.(bot)}>
                 <PlayIcon />
               </button>
@@ -709,7 +717,7 @@ export function BotCard({
                 {active ? <PauseIcon /> : <PlayIcon />}
               </button>
             )}
-            <button type="button" className="bot-icon-btn bot-icon-btn-danger" aria-label="Stop Darurat" disabled={busy || stopped} onClick={() => onEmergencyStop?.(bot)}>
+            <button type="button" className="bot-icon-btn bot-icon-btn-danger" aria-label={globalStopped ? "Stop Darurat tidak tersedia saat Stop Semua aktif" : "Stop Darurat"} disabled={busy || stopped || globalStopped} onClick={() => onEmergencyStop?.(bot)}>
               <StopIcon />
             </button>
           </div>

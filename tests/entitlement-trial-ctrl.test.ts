@@ -585,13 +585,12 @@ describe('API paket/trial/feature-lock/ctrl', () => {
     });
     assert.equal(patchSame.status, 200);
 
-    // Bot Live ter-seed (mis. dari masa depan): duplicate ditolak 423.
+    // Bot Live ter-seed (mis. dari masa depan) tetap tampil grandfather.
     let liveBotId = 0;
     seedDb((db) => {
       const uid = (db.prepare("SELECT id FROM users WHERE username = 'gratisuser'").get() as { id: number }).id;
       liveBotId = insertBot(db, uid, { environment: 'live' });
     });
-    assert.equal((await post(`/api/bots/${liveBotId}/duplicate`, {}, gratisCookie)).status, 423);
     const bots = await api('/api/bots', { cookie: gratisCookie });
     assert.equal(bots.body.bots.find((b: any) => b.id === liveBotId).environment, 'live');
     assert.equal(bots.body.entitlement.quotas.live.overQuota, true, 'grandfather over-kuota tampil');

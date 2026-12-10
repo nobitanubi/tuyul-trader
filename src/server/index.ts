@@ -2215,26 +2215,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return sendJson(res, 200, { action, results, bots: await realtimeBots(account.id) });
   }
 
-  // POST /api/bots/:id/duplicate — salin konfigurasi, mulai jeda, tanpa posisi.
-  const duplicateMatch = path.match(/^\/api\/bots\/(\d+)\/duplicate$/);
-  if (method === 'POST' && duplicateMatch) {
-    await readJsonBody(req);
-    const source = toBot(getBotRow(Number(duplicateMatch[1]), account.id));
-    if (source.environment === 'live' && !liveGlobalEnabled()) {
-      throw new HttpError(423, LIVE_LOCKED_REASON);
-    }
-    const quotaError = botQuotaError(db, account.id, source.environment);
-    if (quotaError) throw new HttpError(409, quotaError);
-    assertCapitalReservation(account.id, source.capitalIdr);
-    const inserted = db.prepare(
-      `INSERT INTO bots (user_id, environment, pair, strategy, capital_idr, risk, status, take_profit_pct, stop_loss_pct, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'jeda', ?, ?, ?, ?)`,
-    ).run(account.id, source.environment, source.pair, source.strategy, source.capitalIdr, source.risk,
-      source.takeProfitPct, source.stopLossPct, nowIso(), nowIso());
-    const bot = await realtimeBot(account.id, Number(inserted.lastInsertRowid));
-    audit('bot.duplicate', { sourceId: source.id, id: bot.id, pair: bot.pair, environment: source.environment }, account.id);
-    return sendJson(res, 201, { bot });
-  }
 
   // PATCH /api/bots/:id · POST /api/bots/:id/{toggle,pause,resume,
   // emergency-stop,reactivate} · DELETE /api/bots/:id
@@ -3190,8 +3170,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (body.enabled) {
       createNotification(db, {
         userId: account.id, kind: 'stop',
-        title: 'Stop darurat global aktif',
-        body: 'Semua bot akun ini berhenti trading sampai stop darurat dimatikan di Profil.',
+        title: 'Stop global aktif',
+        body: 'Tick berikutnya tidak mengambil keputusan trading baru untuk akun ini. Tombol ini tidak menutup posisi terbuka; order Testnet yang sudah terkirim tetap dapat direkonsiliasi. Tekan Jalankan Semua Bot di halaman Bot untuk mengizinkan tick berikutnya.',
       });
     }
     return sendJson(res, 200, { killSwitch: body.enabled });

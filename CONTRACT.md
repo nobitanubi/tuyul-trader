@@ -49,7 +49,6 @@ keduanya auto-login demo nobi. Mode deploy tanpa kata sandi awal nobi
 - POST /api/bots/:id/reactivate -> {bot} emergencyStopped:false, status aktif (satu-satunya pembuka kunci stop darurat)
   Semua aksi bot ter-scope akun (bot akun lain 404) + audit log.
 - POST /api/bots/bulk {action:"pause"|"resume"|"stop",ids:number[1..50]} -> {action,results:[{id,ok,error?}],bots} (stop = stop darurat sekarang per bot terpilih)
-- POST /api/bots/:id/duplicate -> 201 {bot} salin konfigurasi+environment, status jeda, tanpa posisi; kuota per environment+reservasi modal ditegakkan; duplicate Live 423 selama global terkunci
 - POST /api/bots/:id/close-position {pct:1..100} -> {bot,closedPosition} tutup manual sebagian/penuh tanpa mengunci bot
 - DELETE /api/bots/:id -> {ok:true}
 - GET /api/ops/status -> {ok,checkedAt,worker,cron,dashboard,snapshot:{bytes,thresholdBytes,overThreshold} (ambang env TUYUL_SNAPSHOT_ALERT_BYTES, alert snapshot_large),alerts:[{kind,severity,title,message,at,botId?}],recentEvents,thresholds} monitoring operasional khusus pemilik/admin di dashboard platform /ctrl (pengguna biasa 403) (heartbeat worker/cron; alert worker mati/belum jalan, cron gagal/basi, Binance error/rate-limit/geo, konflik snapshot, bot lama tidak tick); baca-saja

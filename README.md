@@ -351,7 +351,7 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
   Gratis CSV rentang maks 30 hari kolom dasar; JSON/rentang panjang
   Premium. Ekspor data akun selalu bebas.
 - Bot: cari/filter status-strategi/sortir, pilih massal untuk
-  pause/lanjut/stop darurat, duplikasi konfigurasi (mulai jeda),
+  pause/lanjut/stop darurat,
   tutup posisi 25%/50%/100% dari Atur & Detail, tampilan reservasi
   modal + posisi terbuka, panduan Mode Pemula yang bisa disembunyikan.
 - Deep-link tab/bot lewat hash, mis. `#tab=analitik` atau

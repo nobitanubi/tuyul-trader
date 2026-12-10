@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { CheckIcon, ChevronRightIcon, CloseIcon, EyeIcon, MinusIcon, PlusIcon, SearchIcon, WarningIcon } from "./icons";
 
@@ -193,7 +193,7 @@ export function ConfirmDialog({
 }: {
   open: boolean;
   heading: string;
-  message: string;
+  message: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
   danger?: boolean;
@@ -234,7 +234,7 @@ export function ConfirmDialog({
             <CloseIcon />
           </button>
         </div>
-        <p className="custom-confirm-message"><WarningIcon className="inline-icon" /> {message}</p>
+        <div className="custom-confirm-message"><WarningIcon className="inline-icon" /> {message}</div>
         <div className="live-modal-actions custom-confirm-actions">
           <button ref={cancelRef} type="button" className="btn btn-ghost" disabled={busy} onClick={onCancel}>
             {cancelLabel}

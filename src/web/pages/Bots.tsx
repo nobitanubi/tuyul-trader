@@ -8,7 +8,7 @@ import Backtest from "./Backtest";
 import { MoneyInput } from "../components/MoneyInput";
 import { ConfirmDialog, CustomCheckbox, CustomSelect, NumberField, SearchField } from "../components/controls";
 import { strategyExitLevels } from "../../shared/strategy";
-import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, LockIcon, PieIcon, PlusIcon, SlidersIcon, StopIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, LockIcon, PieIcon, PlayIcon, PlusIcon, SlidersIcon, StopIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { QuotaSplit } from "../components/entitlement";
 import { pairsFromAssetConfig, readSelectedAssets } from "../asset-config";
 
@@ -292,8 +292,9 @@ export default function Bots({
   // Form buat bot baru berupa modal, dibuka FAB Tambah Bot.
   // Konfigurasi aset beranda dibaca ulang tiap modal dibuka, jadi
   // perubahan pilihan aset di beranda langsung berlaku di sini.
-  // Stop Semua = kill switch global yang sama seperti dulu di Profil:
-  // mengaktifkan wajib konfirmasi, mematikan kembali langsung.
+  // Tombol global = kill switch yang sama seperti dulu di Profil.
+  // Saat bot aktif labelnya "Stop Semua Bot" dan wajib konfirmasi;
+  // saat berhenti labelnya "Jalankan Semua Bot" dan langsung jalan lagi.
   const performKillSwitch = async (next: boolean) => {
     setKillBusy(true);
     setActionError(null);
@@ -303,11 +304,11 @@ export default function Bots({
       onKillSwitchChange(res.killSwitch);
       setNotice(
         res.killSwitch
-          ? "Stop Semua AKTIF — semua bot berhenti trading."
-          : "Stop Semua dimatikan — bot bisa trading lagi.",
+          ? "Stop global aktif: tick berikutnya tidak mengambil keputusan trading baru. Tekan Jalankan Semua Bot untuk mengizinkannya lagi."
+          : "Stop global dimatikan. Tick berikutnya kembali mengikuti status dan aturan tiap bot.",
       );
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Gagal mengubah Stop Semua.");
+      setActionError(e instanceof Error ? e.message : "Gagal mengubah status semua bot.");
     } finally {
       setKillBusy(false);
     }
@@ -545,16 +546,6 @@ export default function Bots({
       }
     });
 
-  const duplicate = (bot: Bot) => run(async () => {
-    setBusy(bot.id);
-    try {
-      const { bot: copy } = await api.post<{ bot: Bot }>(`/api/bots/${bot.id}/duplicate`, {});
-      applyBots((prev) => [copy, ...prev]);
-      setOpenPanel(null);
-      setNotice(`Bot ${copy.pair} diduplikasi dalam keadaan jeda. Periksa modalnya lalu aktifkan bila siap.`);
-      void reload();
-    } finally { setBusy(null); }
-  });
 
   const closePartial = (bot: Bot, pctClose: number) => run(async () => {
     setBusy(bot.id);
@@ -681,14 +672,14 @@ export default function Bots({
           </button>
           <button
             type="button"
-            className={`btn btn-stop-all${killSwitch ? " is-active" : ""}`}
+            className={`btn btn-stop-all${killSwitch ? " is-stopped" : " is-running"}`}
             aria-pressed={killSwitch ?? undefined}
             aria-label={
               killSwitch === null
-                ? "Stop Semua, status belum terbaca"
+                ? "Status semua bot belum terbaca"
                 : killSwitch
-                  ? "Stop Semua aktif, ketuk untuk mematikan"
-                  : "Stop Semua, ketuk untuk menghentikan semua bot"
+                  ? "Jalankan Semua Bot, stop global aktif"
+                  : "Stop Semua Bot, stop global tidak aktif"
             }
             disabled={killBusy || killSwitch === null}
             onClick={() => {
@@ -696,7 +687,8 @@ export default function Bots({
               else setConfirmKillSwitch(true);
             }}
           >
-            <StopIcon className="inline-icon" /> {killSwitch ? "Stop Semua · Aktif" : "Stop Semua"}
+            {killSwitch ? <PlayIcon className="inline-icon" /> : <StopIcon className="inline-icon" />}
+            {killSwitch ? "Jalankan Semua Bot" : "Stop Semua Bot"}
           </button>
         </div>
       </div>
@@ -709,7 +701,7 @@ export default function Bots({
           </div>
           <div className="kv">
             <dt>Aktif</dt>
-            <dd className="kpi-value pos">{num(data.summary.active)}</dd>
+            <dd className="kpi-value pos">{num(killSwitch ? 0 : data.summary.active)}</dd>
           </div>
           <div className="kv">
             <dt>Total Profit/Loss</dt>
@@ -795,8 +787,8 @@ export default function Bots({
         {selectedBotIds.length > 0 && (
           <div className="btn-row" role="group" aria-label="Aksi massal bot terpilih">
             <strong>{num(selectedBotIds.length)} dipilih</strong>
-            <button type="button" className="btn btn-ghost" onClick={() => void bulkAction("pause")}>Pause massal</button>
-            <button type="button" className="btn btn-ghost" onClick={() => void bulkAction("resume")}>Lanjut massal</button>
+            <button type="button" className="btn btn-ghost" disabled={killSwitch === true} onClick={() => void bulkAction("pause")}>Pause massal</button>
+            <button type="button" className="btn btn-ghost" disabled={killSwitch === true} onClick={() => void bulkAction("resume")}>Lanjut massal</button>
             <button type="button" className="btn btn-danger-ghost" onClick={() => setConfirmBulkStop(true)}>Stop massal</button>
             <button type="button" className="btn btn-ghost" onClick={() => setSelectedBotIds([])}>Batal pilih</button>
           </div>
@@ -954,6 +946,7 @@ export default function Bots({
             <BotCard
               bot={bot}
               highlighted={highlightBotId === bot.id}
+              globalStopped={killSwitch === true}
               busy={busy === bot.id}
               panelOpen={openPanel === bot.id}
               onOpenPanel={(b) => {
@@ -977,13 +970,35 @@ export default function Bots({
                     </button>
                   </div>
                 <div className="bot-panel">
-                  <div className="btn-row" role="group" aria-label="Duplikasi dan tutup posisi bot">
-                    <button type="button" className="btn btn-ghost" disabled={busy === bot.id} onClick={() => void duplicate(bot)}>Duplikasi bot (jeda)</button>
-                    {bot.openPosition && [25, 50, 100].map((pctClose) => (
-                      <button key={pctClose} type="button" className="btn btn-ghost" disabled={busy === bot.id || bot.openPosition?.currentPriceIdr == null} onClick={() => void closePartial(bot, pctClose)}>Tutup {pctClose}%</button>
-                    ))}
-                  </div>
-                  {bot.openPosition && <p className="muted small">Posisi {bot.openPosition.direction} terbuka · Profit/Loss berjalan {bot.openPosition.unrealizedPnlIdr == null ? "—" : rpSigned(bot.openPosition.unrealizedPnlIdr)}. Tutup sebagian tidak mengunci bot.</p>}
+                  {bot.openPosition && (
+                    <section className="manual-close-card" aria-labelledby={`manual-close-title-${bot.id}`}>
+                      <div className="manual-close-head">
+                        <h3 id={`manual-close-title-${bot.id}`}>Tutup Posisi Manual</h3>
+                        <span>Posisi {bot.openPosition.direction} terbuka</span>
+                      </div>
+                      <p className="manual-close-status">
+                        Profit/Loss berjalan{" "}
+                        <span className={bot.openPosition.unrealizedPnlIdr == null || bot.openPosition.unrealizedPnlIdr === 0 ? "muted" : bot.openPosition.unrealizedPnlIdr > 0 ? "pos" : "neg"}>
+                          {bot.openPosition.unrealizedPnlIdr == null ? "—" : rpSigned(bot.openPosition.unrealizedPnlIdr)}
+                        </span>
+                      </p>
+                      <p className="muted small">Pilih persentase posisi yang ingin ditutup sekarang. Tutup sebagian tidak mengunci bot.</p>
+                      <div className="manual-close-actions" role="group" aria-label="Pilih persentase tutup posisi manual">
+                        {[25, 50, 100].map((pctClose) => (
+                          <button
+                            key={pctClose}
+                            type="button"
+                            className={`btn manual-close-btn${pctClose === 100 ? " manual-close-btn-full" : ""}`}
+                            disabled={busy === bot.id || bot.openPosition?.currentPriceIdr == null}
+                            onClick={() => void closePartial(bot, pctClose)}
+                          >
+                            <CloseIcon />
+                            <span>Tutup {pctClose}% posisi</span>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
                   <form
                     className="form edit-form"
                     onSubmit={(e) => {
@@ -1079,7 +1094,7 @@ export default function Bots({
                 </div>
               ) : undefined}
             >
-              <BotActionChart key={`${bot.id}-${bot.pair}`} botId={bot.id} pair={bot.pair} botStatus={bot.status} emergencyStopped={bot.emergencyStopped} />
+              <BotActionChart key={`${bot.id}-${bot.pair}`} botId={bot.id} pair={bot.pair} botStatus={bot.status} emergencyStopped={bot.emergencyStopped} globalStopped={killSwitch === true} />
             </BotCard>
             </div>
           ))}
@@ -1261,9 +1276,17 @@ export default function Bots({
       />
       <ConfirmDialog
         open={confirmKillSwitch}
-        heading="Aktifkan Stop Semua?"
-        message="Semua bot berhenti trading sampai kamu mematikannya lagi lewat tombol Stop Semua."
-        confirmLabel="Aktifkan Stop Semua"
+        heading="Stop Semua Bot?"
+        message={(
+          <ul className="custom-confirm-list">
+            <li>Mulai tick berikutnya, engine tidak mengambil keputusan trading baru untuk akun ini: tidak membuka/menambah posisi dan tidak menjalankan exit otomatis (TP/SL, trailing, tutup sebagian, pembalikan tren, atau Tutup saat target).</li>
+            <li>Tombol ini tidak menutup posisi yang sudah terbuka.</li>
+            <li>Pengecualian: order Testnet yang sudah terkirim sebelum stop dan masih pending/unknown tetap dicek saat tick berjalan bila harga, kurs, dan kredensial tersedia. Fill yang terbukti diterapkan sekali, jadi posisi masih bisa berubah; rekonsiliasi tidak mengirim order baru.</li>
+            <li>Tutup manual lewat Atur &amp; Detail tetap tersedia.</li>
+            <li>Mengaktifkan stop ini hanya mengubah pengaturan global, bukan status aktif/jeda/terkunci tiap bot. Jalankan Semua Bot mengizinkan tick berikutnya mengikuti status tiap bot lagi.</li>
+          </ul>
+        )}
+        confirmLabel="Stop Semua Bot"
         danger
         busy={killBusy}
         onCancel={() => setConfirmKillSwitch(false)}
