@@ -42,6 +42,7 @@ export default function Profile({
   const [credBusy, setCredBusy] = useState(false);
   const [openPanels, setOpenPanels] = useState<ReadonlySet<string>>(() => new Set());
   const [showTier, setShowTier] = useState(false);
+  const [trialBusy, setTrialBusy] = useState(false);
   const [showProfileSettings, setShowProfileSettings] = useState(false);
   const [showTutorial, setShowTutorial] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -63,6 +64,22 @@ export default function Profile({
       if (data.exchangeCredentials) setCredStatus(data.exchangeCredentials);
     }
   }, [data]);
+
+  async function activateTrial() {
+    setTrialBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      await api.post("/api/entitlement/trial-live/activate", {});
+      await reload({ silent: true });
+      setNotice("Paket trial aktif.");
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Paket trial belum bisa diaktifkan.");
+      await reload({ silent: true });
+    } finally {
+      setTrialBusy(false);
+    }
+  }
 
   async function patchSettings(body: Partial<ProfileData["settings"]>) {
     setBusy(true);
@@ -344,11 +361,12 @@ export default function Profile({
             <button
               type="button"
               className="btn btn-ghost btn-block"
-              disabled
-              aria-disabled="true"
+              disabled={trialBusy || !(trial?.buttonAvailable ?? (trialPkg?.active && trial?.status === "available"))}
+              aria-busy={trialBusy}
               aria-describedby={trialReasonId}
+              onClick={() => void activateTrial()}
             >
-              <LockIcon className="inline-icon" /> Aktifkan {trialPkg?.name ?? "Trial Live"}
+              {trialBusy ? "Memeriksa…" : <>Aktifkan paket trial</>}
             </button>
           </section>
           <section className={`subscription-option subscription-option-premium${tierKey === "premium" ? " is-active" : ""}`} aria-label={`Paket ${premiumPkg?.name ?? "Premium"}`}>

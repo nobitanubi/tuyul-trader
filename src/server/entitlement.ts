@@ -442,6 +442,11 @@ export interface AccountEntitlement {
     resetAt: string | null;
     resetCount: number;
     canActivate: boolean;
+    /** Status katalog Paket Trial (halaman Paket /ctrl), sumber tombol aktivasi. */
+    packageActive: boolean;
+    packageName: string;
+    /** Tombol tersedia bila katalog Trial aktif dan trial akun masih tersedia. */
+    buttonAvailable: boolean;
     durationDays: number;
     liveQuota: number;
     lockReason: string | null;
@@ -619,10 +624,18 @@ export function accountEntitlement(
       resetAt: row?.trial_live_reset_at ?? null,
       resetCount: row?.trial_live_reset_count ?? 0,
       canActivate,
+      packageActive: pkg("trial").active,
+      packageName: pkg("trial").name,
+      buttonAvailable: pkg("trial").active && trialStatus === "available",
       durationDays: pkg("trial").durationDays ?? 3,
       liveQuota: pkg("trial").liveQuota,
       lockReason,
       requirements: [
+        {
+          key: "trial_package_active",
+          label: `Paket ${pkg("trial").name} aktif di katalog platform`,
+          status: pkg("trial").active ? "met" : "unmet",
+        },
         {
           key: "live_global_enabled",
           label: "Mode Live dibuka platform",
@@ -795,12 +808,12 @@ export function activateTrialLive(
   if (entitlement.trial.status === "active") {
     return { ok: true, alreadyActive: true, entitlement };
   }
-  if (!liveGlobalEnabled()) {
-    return { ok: false, status: 423, error: LIVE_LOCKED_REASON, entitlement };
-  }
   const trialPkg = entitlementPackage(db, "trial");
   if (!trialPkg.active) {
     return { ok: false, status: 409, error: `${trialPkg.name} sedang dinonaktifkan pemilik platform.`, entitlement };
+  }
+  if (!liveGlobalEnabled()) {
+    return { ok: false, status: 423, error: LIVE_LOCKED_REASON, entitlement };
   }
   // --- tidak terjangkau selama Live global terkunci ---
   if (isPremium(entitlement)) {
@@ -873,6 +886,58 @@ export function activateTrialLive(
     alreadyActive: false,
     entitlement: accountEntitlement(db, accountId, nowMs),
   };
+}
+
+/**
+ * Tombol "Aktifkan paket trial" di /ctrl Pengguna. Owner hanya
+ * memeriksa kesiapan aktivasi target; hitungan TIDAK dimulai dari
+ * sini karena aktivasi final wajib ditekan pengguna sendiri setelah
+ * Live global dibuka dan API key Live-nya terverifikasi. Semua
+ * penolakan tidak membakar trial dan tercatat audit.
+ */
+export function requestTrialActivationByCtrl(
+  db: DatabaseSync,
+  actorId: number,
+  targetId: number,
+  targetUsername: string,
+  now?: Date | number | string,
+): TrialActivationResult {
+  const nowMs = toMs(now);
+  const entitlement = accountEntitlement(db, targetId, nowMs);
+  const trial = entitlement.trial;
+  const blocked = (status: number, code: string, error: string): TrialActivationResult => {
+    try {
+      db.prepare(
+        "INSERT INTO audit_log (user_id, action, detail, created_at) VALUES (?, 'ctrl.trial_activate_blocked', ?, ?)",
+      ).run(actorId, JSON.stringify({
+        username: targetUsername, code, packageActive: trial.packageActive,
+      }), new Date(nowMs).toISOString());
+    } catch { /* audit tidak boleh mengubah hasil kesiapan */ }
+    return { ok: false, status, error, entitlement };
+  };
+  if (trial.status === "active") return { ok: true, alreadyActive: true, entitlement };
+  if (!trial.packageActive) {
+    return blocked(409, "trial_package_inactive",
+      `Paket ${trial.packageName} sedang dinonaktifkan di katalog Paket, jadi tombol aktivasi tidak tersedia.`);
+  }
+  if (trial.status === "not_applicable") {
+    return blocked(409, "trial_not_applicable",
+      trial.lockReason ?? "Paket aktif pengguna sudah termasuk kuota Live; trial tidak perlu diaktifkan.");
+  }
+  if (trial.status === "expired") {
+    return blocked(409, "trial_expired",
+      trial.lockReason ?? "Trial sudah pernah dipakai dan habis.");
+  }
+  if (!liveGlobalEnabled()) {
+    return blocked(423, "live_global_locked",
+      `Paket ${trial.packageName} aktif di katalog, tetapi Live global masih terkunci. Trial belum dimulai dan tidak terbakar.`);
+  }
+  if (!trial.canActivate) {
+    return blocked(409, "trial_requirements_unmet",
+      trial.lockReason ?? "Syarat aktivasi trial belum terpenuhi.");
+  }
+  return blocked(409, "final_activation_required",
+    "Semua syarat terpenuhi. Hitungan trial baru dimulai saat pengguna sendiri menekan aktivasi final di aplikasinya.");
 }
 
 /**

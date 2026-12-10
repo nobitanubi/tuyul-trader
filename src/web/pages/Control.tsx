@@ -3,10 +3,10 @@ import { api, ApiError } from "../api";
 import type { AuthMe, ControlOverview, OpsStatus } from "../types";
 import { num } from "../format";
 import { ErrorBox, Loading, Toast, useLivePolling, useLoad, useToast } from "../components/ui";
-import { ChartIcon, CheckIcon, CrownIcon, ListIcon, LockIcon, ProfileIcon, RobotIcon, ShieldIcon, StatusDotIcon } from "../components/icons";
+import { ChartIcon, ChevronRightIcon, CrownIcon, ListIcon, ProfileIcon, RobotIcon, ShieldIcon, StatusDotIcon } from "../components/icons";
 import { ConfirmDialog, PasswordField } from "../components/controls";
 import { QrCode } from "../components/QrCode";
-import { FEATURE_LABELS, quotaText, trialStatusLabel } from "../components/entitlement";
+import { quotaText, trialStatusLabel } from "../components/entitlement";
 import Login from "./Login";
 import ControlPayments from "../components/ControlPayments";
 
@@ -42,7 +42,7 @@ function auditDetailText(detail: string | Record<string, unknown> | null | undef
   return parts.length ? parts.join(" · ") : null;
 }
 
-type CtrlAction = { username: string; kind: "tier" | "resetTrial" };
+type CtrlAction = { username: string; kind: "tier" | "resetTrial" | "activateTrial" };
 
 type CtrlPage = "ringkasan" | "pengguna" | "paket" | "pembayaran" | "sistem" | "audit";
 
@@ -72,6 +72,7 @@ function ControlDashboard({ username }: { username: string | null }) {
   const [notice, setNotice] = useToast();
   const [actionError, setActionError] = useToast();
   const [page, setPage] = useState<CtrlPage>(() => ctrlPageFromHash());
+  const [expandedUsers, setExpandedUsers] = useState<ReadonlySet<string>>(() => new Set());
 
   useEffect(() => {
     const onHashChange = () => {
@@ -135,6 +136,9 @@ function ControlDashboard({ username }: { username: string | null }) {
         setNotice(nextTier === "premium"
           ? `Premium diberikan manual ke ${target.username}.`
           : `Paket ${target.username} diubah manual ke Gratis.`);
+      } else if (action.kind === "activateTrial") {
+        await api.post(`/api/ctrl/users/${encodeURIComponent(target.username)}/trial/activate`, {});
+        setNotice(`Trial ${target.username} sudah aktif.`);
       } else {
         await api.post(`/api/ctrl/users/${encodeURIComponent(target.username)}/trial/reset`, {});
         setNotice(`Trial Live ${target.username} direset.`);
@@ -312,69 +316,106 @@ function ControlDashboard({ username }: { username: string | null }) {
           {data.users.map((u) => {
             const tierBusy = busyKey === `${u.username}:tier`;
             const resetBusy = busyKey === `${u.username}:resetTrial`;
+            const activateBusy = busyKey === `${u.username}:activateTrial`;
+            const anyBusy = tierBusy || resetBusy || activateBusy;
+            const expanded = expandedUsers.has(u.username);
+            const detailId = `ctrl-user-detail-${u.username.replace(/[^a-z0-9_-]/gi, "-")}`;
+            // Satu sumber katalog: overview.packages dari halaman Paket.
+            // Fallback entitlement user hanya untuk respons lama.
+            const trialPackage = data.packages?.find((pkg) => pkg.key === "trial")
+              ?? u.entitlement?.packages?.find((pkg) => pkg.key === "trial");
+            const trialPackageActive = trialPackage?.active ?? u.trial?.packageActive ?? false;
+            const trialPackageName = trialPackage?.name ?? u.trial?.packageName ?? "Trial Live";
+            const trialButtonAvailable = trialPackageActive && u.trial?.status === "available";
+            const trialButtonReason = !trialPackageActive
+              ? `Paket ${trialPackageName} nonaktif di katalog Paket.`
+              : u.trial?.lockReason ?? null;
             return (
-              <li key={u.username} className="ctrl-user-card">
-                <div className="ctrl-user-head">
-                  <span className="pair-name">{u.username}{u.isAdmin ? " · pemilik/admin" : ""}</span>
-                  <span className={`badge ${u.tierKey === "premium" ? "badge-purple" : "badge-muted"}`}>
-                    {u.tier} ({u.tierKey})
+              <li key={u.username} className={`ctrl-user-card${expanded ? " is-expanded" : ""}`}>
+                <button
+                  type="button"
+                  className="ctrl-user-toggle"
+                  aria-expanded={expanded}
+                  aria-controls={detailId}
+                  onClick={() => setExpandedUsers((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(u.username)) next.delete(u.username);
+                    else next.add(u.username);
+                    return next;
+                  })}
+                >
+                  <span className="ctrl-user-summary">
+                    <span className="ctrl-user-head">
+                      <span className="pair-name">{u.username}{u.isAdmin ? " · pemilik/admin" : ""}</span>
+                      <span className={`badge ${u.tierKey === "premium" ? "badge-purple" : "badge-muted"}`}>
+                        {u.tier} ({u.tierKey})
+                      </span>
+                    </span>
+                    <span className="muted small">Terdaftar {fmtDateTime(u.createdAt)}</span>
                   </span>
-                </div>
-                <p className="muted small">Terdaftar {fmtDateTime(u.createdAt)}</p>
-                <dl className="ctrl-user-grid">
-                  <div>
-                    <dt>Trial Live</dt>
-                    <dd>
-                      {u.trial ? trialStatusLabel(u.trial) : "—"}
-                      {u.trial?.expiresAt ? ` · berakhir ${fmtDateTime(u.trial.expiresAt)}` : ""}
-                      {u.trial && u.trial.resetCount > 0 ? ` · reset ${num(u.trial.resetCount)}×` : ""}
-                    </dd>
+                  <ChevronRightIcon className="ctrl-user-chevron" />
+                </button>
+                {expanded && (
+                  <div id={detailId} className="ctrl-user-detail">
+                    <dl className="ctrl-user-grid">
+                      <div>
+                        <dt>{trialPackageName}</dt>
+                        <dd>
+                          {u.trial ? trialStatusLabel(u.trial) : "—"}
+                          {` · katalog ${trialPackageActive ? "aktif" : "nonaktif"}`}
+                          {u.trial?.expiresAt ? ` · berakhir ${fmtDateTime(u.trial.expiresAt)}` : ""}
+                          {u.trial && u.trial.resetCount > 0 ? ` · reset ${num(u.trial.resetCount)}×` : ""}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Kuota Testnet</dt>
+                        <dd>{u.quotas ? quotaText(u.quotas.testnet) : u.botCount !== undefined && u.maxBots !== undefined ? `${num(u.botCount)}/${num(u.maxBots)} bot` : "—"}</dd>
+                      </div>
+                      <div>
+                        <dt>Kuota Live</dt>
+                        <dd>{u.quotas ? quotaText(u.quotas.live) : "—"}</dd>
+                      </div>
+                      <div>
+                        <dt>Koneksi exchange</dt>
+                        <dd>
+                          Testnet {u.testnetConnected ? "terhubung" : "belum"} · Live {u.liveConnected ? "terhubung" : "belum"}
+                        </dd>
+                      </div>
+                    </dl>
+                    {trialButtonReason && (
+                      <p className="muted small ctrl-trial-reason">{trialButtonReason}</p>
+                    )}
+                    <div className="btn-row ctrl-user-actions">
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={anyBusy}
+                        aria-busy={tierBusy}
+                        onClick={() => setPendingAction({ username: u.username, kind: "tier" })}
+                      >
+                        {tierBusy ? "Mengubah…" : u.tierKey === "premium" ? "Jadikan Gratis" : "Berikan Premium"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={anyBusy || !trialButtonAvailable}
+                        aria-busy={activateBusy}
+                        onClick={() => setPendingAction({ username: u.username, kind: "activateTrial" })}
+                      >
+                        {activateBusy ? "Memeriksa…" : "Aktifkan paket trial"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={anyBusy}
+                        aria-busy={resetBusy}
+                        onClick={() => setPendingAction({ username: u.username, kind: "resetTrial" })}
+                      >
+                        {resetBusy ? "Mereset…" : "Reset Trial"}
+                      </button>
+                    </div>
                   </div>
-                  <div>
-                    <dt>Kuota Testnet</dt>
-                    <dd>{u.quotas ? quotaText(u.quotas.testnet) : u.botCount !== undefined && u.maxBots !== undefined ? `${num(u.botCount)}/${num(u.maxBots)} bot` : "—"}</dd>
-                  </div>
-                  <div>
-                    <dt>Kuota Live</dt>
-                    <dd>{u.quotas ? quotaText(u.quotas.live) : "—"}</dd>
-                  </div>
-                  <div>
-                    <dt>Koneksi exchange</dt>
-                    <dd>
-                      Testnet {u.testnetConnected ? "terhubung" : "belum"} · Live {u.liveConnected ? "terhubung" : "belum"}
-                    </dd>
-                  </div>
-                </dl>
-                {u.features && (
-                  <ul className="ctrl-feature-list" aria-label={`Fitur ${u.username}`}>
-                    {FEATURE_LABELS.map(({ key, label }) => (
-                      <li key={key} className={u.features?.[key].allowed ? "is-allowed" : "is-locked"}>
-                        {u.features?.[key].allowed ? <CheckIcon /> : <LockIcon />}
-                        <span>{label}</span>
-                      </li>
-                    ))}
-                  </ul>
                 )}
-                <div className="btn-row ctrl-user-actions">
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={tierBusy || resetBusy}
-                    aria-busy={tierBusy}
-                    onClick={() => setPendingAction({ username: u.username, kind: "tier" })}
-                  >
-                    {tierBusy ? "Mengubah…" : u.tierKey === "premium" ? "Jadikan Gratis" : "Berikan Premium"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={tierBusy || resetBusy}
-                    aria-busy={resetBusy}
-                    onClick={() => setPendingAction({ username: u.username, kind: "resetTrial" })}
-                  >
-                    {resetBusy ? "Mereset…" : "Reset Trial"}
-                  </button>
-                </div>
               </li>
             );
           })}
@@ -427,23 +468,29 @@ function ControlDashboard({ username }: { username: string | null }) {
       <ConfirmDialog
         open={pendingAction !== null && Boolean(pendingUser)}
         heading={
-          pendingAction?.kind === "resetTrial"
-            ? "Reset Trial Live?"
-            : pendingUser?.tierKey === "premium"
+          pendingAction?.kind === "activateTrial"
+            ? "Aktifkan paket trial?"
+            : pendingAction?.kind === "resetTrial"
+              ? "Reset Trial Live?"
+              : pendingUser?.tierKey === "premium"
               ? "Jadikan Gratis?"
               : "Berikan Premium?"
         }
         message={
-          pendingAction?.kind === "resetTrial"
-            ? `Trial Live ${pendingAction.username} direset manual oleh pemilik platform. Pengguna bisa memakai trial lagi sesuai syarat aktivasi.`
-            : pendingUser?.tierKey === "premium"
+          pendingAction?.kind === "activateTrial"
+            ? `Kesiapan trial ${pendingAction.username} diperiksa dari katalog Paket. Hitungan hanya dimulai setelah Live global dibuka, API key Live pengguna terverifikasi, dan pengguna menekan aktivasi final sendiri; pemeriksaan ini tidak membakar trial.`
+            : pendingAction?.kind === "resetTrial"
+              ? `Trial Live ${pendingAction.username} direset manual oleh pemilik platform. Pengguna bisa memakai trial lagi sesuai syarat aktivasi.`
+              : pendingUser?.tierKey === "premium"
               ? `Paket ${pendingUser.username} diubah manual dari Premium ke Gratis. Kuota dan fitur lanjutan mengikuti paket Gratis.`
               : `Premium diberikan manual ke ${pendingAction?.username ?? ""} (20 bot Live + 5 bot Testnet dan fitur lanjutan). Eksekusi Live global tetap mengikuti status kunci platform.`
         }
         confirmLabel={
-          pendingAction?.kind === "resetTrial"
-            ? "Reset Trial"
-            : pendingUser?.tierKey === "premium"
+          pendingAction?.kind === "activateTrial"
+            ? "Aktifkan paket trial"
+            : pendingAction?.kind === "resetTrial"
+              ? "Reset Trial"
+              : pendingUser?.tierKey === "premium"
               ? "Jadikan Gratis"
               : "Berikan Premium"
         }

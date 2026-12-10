@@ -58,6 +58,9 @@ export interface TrialEntitlement {
   resetAt: string | null;
   resetCount: number;
   canActivate: boolean;
+  packageActive?: boolean;
+  packageName?: string;
+  buttonAvailable?: boolean;
   durationDays?: number;
   liveQuota?: number;
   lockReason: string | null;
@@ -517,6 +520,7 @@ export interface ControlUser {
   tier: string;
   tierKey: string;
   trial?: TrialEntitlement;
+  entitlement?: Entitlement;
   quotas?: Entitlement["quotas"];
   features?: EntitlementFeatures;
   testnetConnected?: boolean;
@@ -549,6 +553,7 @@ export interface ControlOverview {
     activeBots: number;
   };
   users: ControlUser[];
+  packages?: EntitlementPackage[];
   ops: OpsStatus;
   system: { mode?: Mode; liveGlobalEnabled?: boolean; liveLocked: boolean; checkedAt: string };
   audit?: ControlAuditEntry[];

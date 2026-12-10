@@ -2671,16 +2671,16 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .ctrl-system-grid dt,.ctrl-user-grid dt{color:var(--muted);font-size:.8rem}
 .ctrl-system-grid dd,.ctrl-user-grid dd{margin:2px 0 0;line-height:1.45;overflow-wrap:anywhere}
 .ctrl-user-list{display:flex;flex-direction:column;gap:12px;margin:8px 0 0;padding:0;list-style:none}
-.ctrl-user-card{min-width:0;padding:15px;border:1px solid rgba(124,108,240,.28);border-radius:16px;background:rgba(13,18,51,.42)}
+.ctrl-user-card{min-width:0;padding:0;border:1px solid rgba(124,108,240,.28);border-radius:16px;background:rgba(13,18,51,.42);overflow:hidden}
+.ctrl-user-toggle{display:flex;align-items:center;gap:10px;width:100%;min-width:0;padding:13px 15px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.ctrl-user-summary{display:flex;flex:1;flex-direction:column;gap:5px;min-width:0}
 .ctrl-user-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0}
 .ctrl-user-head .pair-name{overflow-wrap:anywhere}
-.ctrl-user-card>p{margin:5px 0 11px}
-.ctrl-feature-list{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 12px;padding:0;list-style:none}
-.ctrl-feature-list li{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;border:1px solid rgba(124,108,240,.3);font-size:.8rem;line-height:1.35}
-.ctrl-feature-list svg{width:13px;height:13px;flex:0 0 auto}
-.ctrl-feature-list .is-allowed{color:#7ff0c8;border-color:rgba(95,225,190,.45)}
-.ctrl-feature-list .is-locked{color:#fde68a;border-color:rgba(250,204,21,.38)}
-.ctrl-user-actions{margin-top:4px}
+.ctrl-user-chevron{width:18px;height:18px;flex:0 0 auto;color:var(--muted);transition:transform .18s ease}
+.ctrl-user-card.is-expanded .ctrl-user-chevron{transform:rotate(90deg)}
+.ctrl-user-detail{padding:13px 15px 15px;border-top:1px solid rgba(124,108,240,.18)}
+.ctrl-trial-reason{margin:0 0 12px;line-height:1.5;overflow-wrap:anywhere}
+.ctrl-user-actions{margin-top:4px;flex-wrap:wrap}
 .ctrl-audit-list{display:flex;flex-direction:column;gap:0;margin:6px 0 0;padding:0;list-style:none}
 .ctrl-audit-list li{padding:10px 0;border-top:1px solid rgba(124,108,240,.16);min-width:0}
 .ctrl-audit-list li:first-child{border-top:0}
@@ -3084,4 +3084,175 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   .ctrl-nav{gap:6px}
   .ctrl-nav-item{padding:9px 4px;font-size:.76rem;border-radius:12px}
   .ctrl-nav-item svg{width:18px;height:18px}
+}
+
+/* ===== Optimasi Profil iPhone SE 375x667 + HP terkecil 320px =====
+   Audit semua objek Profil: kartu user, kuota, menu + panel
+   (Akun Exchange/API key, Notifikasi, Bahasa, Bantuan/tutorial,
+   Legal, Tentang), Pengaturan Profil (foto/identitas/paket/
+   ganti kata sandi/keamanan), modal paket + pembayaran, dialog
+   konfirmasi, toast, logout, header, nav bawah. Hanya layout:
+   tidak overflow, proporsional, target sentuh >= 44px untuk
+   aksi utama, input 16px agar iOS tidak auto-zoom saat fokus.
+   Fungsi/data tidak diubah. */
+@media (max-width: 420px) {
+  /* Header + nav terkait halaman Profil */
+  .app-header { padding-left: 10px; padding-right: 10px; }
+  .app-header .page-head { gap: 7px; }
+  .notif-bell { width: 40px; height: 40px; }
+  .mode-btn { min-height: 38px; padding: 6px 9px; }
+  .kill-banner { margin-left: 10px; margin-right: 10px; font-size: .85rem; line-height: 1.45; }
+  .bottom-nav { width: calc(100% - 12px); padding: 8px 4px 7px; }
+  .nav-item { min-height: 52px; justify-content: flex-end; font-size: .7rem; }
+  .nav-bot-circle { width: 60px; height: 60px; margin-top: -36px; }
+  .toast-stack { width: calc(100% - 20px); bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .toast { padding: 11px 12px; font-size: .88rem; }
+  .toast-close { width: 36px; height: 36px; }
+  .pwa-install-prompt { width: calc(100vw - 20px); padding: 12px; gap: 10px; }
+  .pwa-install-icon { width: 42px; height: 42px; }
+  .pwa-install-actions .btn { min-height: 44px; }
+
+  /* Halaman Profil utama */
+  .profile-page { gap: 10px; }
+  .profile-page .profile-head { gap: 10px; padding: 12px; }
+  .profile-page .profile-avatar-block { min-width: 76px; }
+  .profile-page .profile-avatar-block .avatar { width: 72px; height: 72px; min-width: 72px; }
+  .profile-page .profile-name { font-size: 1.22rem; }
+  .profile-page .tier-pill { min-height: 36px; padding: 7px 12px; font-size: .82rem; }
+  .profile-page .profile-balance-label { margin-top: 7px; font-size: .78rem; }
+  .profile-page .profile-balance { font-size: 1.18rem; }
+  .profile-page .profile-exchange-status { font-size: .8rem; }
+  /* Kuota di kartu user: baris label-nilai ringkas, bukan tiga
+     kotak bertumpuk tinggi di kolom info yang sempit. */
+  .profile-page .profile-head .quota-split { gap: 6px; margin-top: 8px; }
+  .profile-page .profile-head .quota-split-item {
+    flex-direction: row; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 7px 9px; border-radius: 11px;
+  }
+  .profile-page .profile-head .quota-split-label { flex: 0 0 auto; font-size: .7rem; }
+  .profile-page .profile-head .quota-split-item strong { font-size: .82rem; text-align: right; }
+  .profile-page .settings-label { font-size: 1rem; }
+  .profile-page .menu-row { min-height: 56px; padding: 11px 12px; gap: 10px; }
+  .profile-page .menu-icon { width: 32px; height: 32px; }
+  .profile-page .menu-icon svg { width: 25px; height: 25px; }
+  .profile-page .menu-label { font-size: .98rem; }
+  .profile-page .menu-chevron svg { width: 20px; height: 20px; }
+  .profile-page .menu-panel { padding: 12px; margin-top: 8px; }
+  .profile-page .card-title { font-size: 1rem; }
+  .profile-page .btn-logout { min-height: 52px; padding: 13px 16px; font-size: 1.05rem; margin-top: 4px; }
+
+  /* Tombol, input, toggle di seluruh Profil */
+  .profile-page .btn { min-height: 44px; }
+  .profile-page .btn-ghost, .profile-page .btn-danger-ghost { padding: 10px 12px; }
+  .profile-page .field input {
+    min-height: 46px; font-size: 1rem; padding: 10px 12px;
+  }
+  .profile-page .custom-password-field input { padding-right: 52px !important; }
+  .profile-page .custom-password-field > button,
+  .profile-page .custom-search-field > button { width: 36px; height: 36px; right: 5px; }
+  .profile-page .pref-row { min-height: 48px; padding: 7px 0; }
+  .profile-page .toggle { width: 56px; height: 36px; }
+  .profile-page .toggle-knob { width: 26px; height: 26px; }
+  .profile-page .toggle.on .toggle-knob { transform: translateX(22px); }
+  .profile-page .legal-text { max-height: 52dvh; font-size: .88rem; padding-right: 8px; }
+  .profile-page .session-list li { padding: 10px; }
+  .profile-page .recovery-codes { padding: 11px 12px; }
+  .profile-page .totp-qr-wrap { width: min(220px, 100%); padding: 10px; }
+  .profile-page .totp-manual-toggle { min-height: 40px; padding: 8px 6px; }
+
+  /* Akun Exchange / API key */
+  .profile-page .exchange-apikey { margin-top: 13px; padding-top: 13px; }
+  .profile-page .exchange-key-actions { grid-template-columns: 44px minmax(0, 1fr) minmax(0, 1fr); gap: 7px; }
+  .profile-page .exchange-key-actions .btn { min-height: 46px; padding: 9px 6px; font-size: .88rem; }
+  .profile-page .exchange-key-actions .exchange-key-delete { width: 44px; height: 44px; min-height: 44px; }
+
+  /* Pengaturan Profil */
+  .profile-settings-page .btn-backtest-back { min-height: 44px; }
+  .profile-settings-card { padding: 16px 12px; gap: 17px; }
+  .profile-settings-heading .profile-settings-title { font-size: 1.45rem; }
+  .profile-identity-form { column-gap: 10px; }
+  .profile-identity-form .field input { height: 46px; min-height: 46px; }
+  .profile-settings-section { padding-top: 16px; }
+  .profile-settings-section > .password-change-form { gap: 11px 8px; }
+  .profile-package-card { flex-wrap: wrap; gap: 10px; padding: 13px 12px; }
+  .profile-package-icon { width: 40px; height: 40px; border-radius: 13px; }
+  .profile-package-main { flex: 1 1 150px; }
+  .profile-package-name { font-size: 1.22rem; }
+  .profile-package-action { margin-left: auto; min-height: 36px; }
+
+  /* Modal paket + pembayaran + konfirmasi */
+  .profile-page .asset-modal-backdrop {
+    padding: calc(10px + env(safe-area-inset-top)) 10px calc(10px + env(safe-area-inset-bottom));
+  }
+  .profile-page .asset-modal { padding: 14px 12px; max-height: min(92dvh, 820px); }
+  .profile-page .subscription-modal { gap: 13px; }
+  .profile-page .asset-modal .icon-btn { width: 44px; height: 44px; flex: 0 0 auto; }
+  .profile-page .quota-split-item { padding: 9px 10px; }
+  .subscription-option { padding: 13px 12px; }
+  .subscription-features { font-size: .88rem; gap: 8px; }
+  .payment-checkout { padding: 12px; gap: 12px; }
+  .payment-plan, .payment-method { min-height: 52px; padding: 11px 12px; }
+  .payment-plan-price { white-space: normal; text-align: right; overflow-wrap: anywhere; }
+  .payment-invoice { padding: 13px 12px; }
+  .payment-total { font-size: 1.38rem; }
+  .payment-breakdown-row { gap: 10px; }
+  .payment-breakdown-row dt { flex: 0 0 auto; }
+  .payment-breakdown-row dd { min-width: 0; }
+  .payment-qris-image { width: min(280px, 100%); }
+  .payment-actions .btn { flex: 1 1 130px; min-height: 46px; }
+  .payment-proof-field input[type="file"] {
+    min-height: 46px; padding: 9px 10px; font-size: .9rem;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .payment-history-item { padding: 11px 12px; }
+  .profile-page .custom-confirm-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-page .custom-confirm-actions .btn { min-height: 46px; }
+
+  /* Bantuan / tutorial */
+  .tutorial-hero { gap: 11px; padding: 14px; }
+  .tutorial-hero-icon { width: 46px; height: 46px; border-radius: 14px; }
+  .tutorial-hero-icon svg { width: 28px; height: 28px; }
+  .tutorial-title { font-size: 1.5rem; }
+  .tutorial-search .custom-search-field input { min-height: 48px; font-size: 1rem; }
+  .tutorial-category-row .chip { min-height: 40px; padding: 8px 13px; }
+  .tutorial-topic-toggle { min-height: 60px; padding: 11px 12px; gap: 10px; }
+  .tutorial-topic-panel { padding: 0 12px 14px; }
+  .tutorial-scene { padding: 12px; gap: 9px; min-height: 118px; }
+  .tutorial-done-row { min-height: 48px; }
+}
+
+@media (max-width: 360px) {
+  .app-header .app-title { font-size: .92rem; }
+  .brand-mark { width: 30px; height: 30px; }
+  .notif-bell { width: 38px; height: 38px; }
+  .mode-btn { min-height: 36px; padding: 5px 7px; font-size: .76rem; }
+  .nav-item { font-size: .68rem; }
+  .nav-bot-circle { width: 56px; height: 56px; margin-top: -33px; }
+  .nav-bot-circle svg { width: 33px; height: 33px; }
+
+  .profile-page .profile-head { gap: 9px; padding: 11px; }
+  .profile-page .profile-avatar-block { min-width: 68px; }
+  .profile-page .profile-avatar-block .avatar { width: 64px; height: 64px; min-width: 64px; }
+  .profile-page .profile-name { font-size: 1.14rem; }
+  .profile-page .profile-balance { font-size: 1.1rem; }
+  .profile-page .profile-exchange-status { font-size: .77rem; }
+  .profile-page .profile-head .quota-split-label { font-size: .66rem; }
+  .profile-page .profile-head .quota-split-item strong { font-size: .79rem; }
+  .profile-page .menu-row { min-height: 54px; padding: 10px 11px; }
+  .profile-page .menu-label { font-size: .95rem; }
+  .profile-page .menu-panel { padding: 11px; }
+
+  .profile-settings-card { padding: 15px 11px; }
+  .profile-settings-heading .profile-settings-title { font-size: 1.34rem; }
+  .profile-identity-form { --identity-photo-size: clamp(128px, 40vw, 146px); column-gap: 9px; }
+  .profile-package-icon { width: 36px; height: 36px; }
+  .profile-package-name { font-size: 1.14rem; }
+  .profile-package-detail { font-size: .82rem; }
+
+  .profile-page .asset-modal { padding: 13px 11px; }
+  .subscription-option { padding: 12px 11px; }
+  .payment-checkout { padding: 11px; }
+  .payment-total { font-size: 1.28rem; }
+  .tutorial-title { font-size: 1.38rem; }
+  .tutorial-topic-title { font-size: .95rem; }
 }

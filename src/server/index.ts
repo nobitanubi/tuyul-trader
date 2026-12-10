@@ -102,6 +102,7 @@ import {
 import {
   accountEntitlement,
   activateTrialLive,
+  requestTrialActivationByCtrl,
   EntitlementPackageError,
   listEntitlementPackages,
   updateEntitlementPackage,
@@ -2717,7 +2718,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // tercatat audit.
   if (
     path === '/api/ctrl/overview' ||
-    /^\/api\/ctrl\/users\/[^/]+\/(tier|trial\/reset)$/.test(path) || /^\/api\/ctrl\/packages\/(gratis|trial|premium)$/.test(path) ||
+    /^\/api\/ctrl\/users\/[^/]+\/(tier|trial\/(reset|activate))$/.test(path) || /^\/api\/ctrl\/packages\/(gratis|trial|premium)$/.test(path) ||
     /^\/api\/ctrl\/packages\/(gratis|trial|premium)$/.test(path)
   ) {
     requireCtrlAdmin(account.id);
@@ -2771,8 +2772,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           }
         } catch { /* detail non-JSON tidak diteruskan */ }
         const detail: Record<string, unknown> = {};
-        for (const key of ['username', 'tier', 'resetCount', 'startedAt', 'expiresAt', 'invoiceId', 'method', 'totalAmountIdr', 'planName', 'decision', 'packageKey', 'name', 'testnetQuota', 'liveQuota', 'durationDays', 'priceIdr', 'active']) {
-          if (typeof parsed[key] === 'string' || typeof parsed[key] === 'number') {
+        for (const key of ['username', 'tier', 'resetCount', 'startedAt', 'expiresAt', 'invoiceId', 'method', 'totalAmountIdr', 'planName', 'decision', 'packageKey', 'name', 'testnetQuota', 'liveQuota', 'durationDays', 'priceIdr', 'active', 'code', 'packageActive']) {
+          if (typeof parsed[key] === 'string' || typeof parsed[key] === 'number' || typeof parsed[key] === 'boolean') {
             detail[key] = parsed[key];
           }
         }
@@ -2843,6 +2844,31 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         tier: tierLabel(key),
         tierInfo: accountTier(db, target.id),
         entitlement: accountEntitlement(db, target.id),
+      });
+    }
+    const activateMatch = path.match(/^\/api\/ctrl\/users\/([^/]+)\/trial\/activate$/);
+    if (method === 'POST' && activateMatch) {
+      await readJsonBody(req);
+      const username = decodeURIComponent(activateMatch[1]).trim().toLowerCase();
+      const target = db.prepare(
+        'SELECT id, username FROM users WHERE lower(username) = ?',
+      ).get(username) as { id: number; username: string } | undefined;
+      if (!target) throw new HttpError(404, 'Pengguna tidak ditemukan');
+      const result = requestTrialActivationByCtrl(db, account.id, target.id, target.username);
+      if (!result.ok) {
+        return sendJson(res, result.status, {
+          error: result.error,
+          username: target.username,
+          trial: result.entitlement.trial,
+          entitlement: result.entitlement,
+        });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        alreadyActive: result.alreadyActive,
+        username: target.username,
+        trial: result.entitlement.trial,
+        entitlement: result.entitlement,
       });
     }
     const resetMatch = path.match(/^\/api\/ctrl\/users\/([^/]+)\/trial\/reset$/);

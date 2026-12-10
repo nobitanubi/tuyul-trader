@@ -27,7 +27,7 @@ export const KNOWN_API_PATHS = [
 
 const KNOWN_API_PATTERNS = [
   /^\/api\/bots\/\d+\/activity-chart$/,
-  /^\/api\/ctrl\/users\/[^/]+\/(tier|trial\/reset)$/,
+  /^\/api\/ctrl\/users\/[^/]+\/(tier|trial\/(reset|activate))$/,
   /^\/api\/ctrl\/packages\/(gratis|trial|premium)$/,
   /^\/api\/payments\/\d+\/(proof|cancel)$/,
   /^\/api\/ctrl\/payments\/(plans\/\d+|\d+\/(proof|review))$/,

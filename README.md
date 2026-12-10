@@ -247,7 +247,10 @@ Akun, keamanan & notifikasi (tahap 3):
   catatan pemberian admin dimigrasi jadi Gratis. Dashboard platform
   `/ctrl` hanya untuk `TUYUL_ADMIN_USERNAMES` (default akun legacy
   nobi): totals/trial/kuota per pengguna, ubah tier + reset trial
-  manual tercatat audit, tanpa data sensitif. Data kontrol wajib
+  manual tercatat audit, tanpa data sensitif. Kartu Pengguna berbentuk
+  akordeon; tombol Aktifkan paket trial mengikuti status aktif katalog
+  Trial yang sama dengan halaman Paket dan hanya memeriksa kesiapan
+  dari sisi owner—hitungan tetap dimulai aktivasi final pengguna. Data kontrol wajib
   2FA aktif; owner/admin yang belum mengaktifkannya menyelesaikan
   setup QR + kode verifikasi langsung di `/ctrl`, bukan lewat Profil
   aplikasi klien.
