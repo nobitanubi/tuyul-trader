@@ -82,18 +82,25 @@ function StrategySection({
   data: StrategyRecommendationData | null;
   onApply: () => void;
 }) {
-  const [open, setOpen] = useState<"rekomendasi" | "pelajari" | null>(null);
+  const [openPanels, setOpenPanels] = useState<ReadonlySet<"rekomendasi" | "pelajari">>(
+    () => new Set(["rekomendasi", "pelajari"]),
+  );
   const baseId = useId().replace(/:/g, "");
   const toggle = (panel: "rekomendasi" | "pelajari") =>
-    setOpen((current) => (current === panel ? null : panel));
+    setOpenPanels((current) => {
+      const next = new Set(current);
+      if (next.has(panel)) next.delete(panel);
+      else next.add(panel);
+      return next;
+    });
   return (
     <section className="strategy-guide" aria-label="Strategi">
       <h3 className="strategy-guide-title">Strategi</h3>
       <div className="strategy-accordion" role="group" aria-label="Rekomendasi dan pelajari strategi">
         <button
           type="button"
-          className={`strategy-accordion-btn${open === "rekomendasi" ? " is-open" : ""}`}
-          aria-expanded={open === "rekomendasi"}
+          className={`strategy-accordion-btn${openPanels.has("rekomendasi") ? " is-open" : ""}`}
+          aria-expanded={openPanels.has("rekomendasi")}
           aria-controls={`${baseId}-rekomendasi`}
           onClick={() => toggle("rekomendasi")}
         >
@@ -102,8 +109,8 @@ function StrategySection({
         </button>
         <button
           type="button"
-          className={`strategy-accordion-btn${open === "pelajari" ? " is-open" : ""}`}
-          aria-expanded={open === "pelajari"}
+          className={`strategy-accordion-btn${openPanels.has("pelajari") ? " is-open" : ""}`}
+          aria-expanded={openPanels.has("pelajari")}
           aria-controls={`${baseId}-pelajari`}
           onClick={() => toggle("pelajari")}
         >
@@ -111,12 +118,12 @@ function StrategySection({
           <ChevronRightIcon className="strategy-accordion-chevron" />
         </button>
       </div>
-      {open === "rekomendasi" && (
+      {openPanels.has("rekomendasi") && (
         <div id={`${baseId}-rekomendasi`} className="strategy-accordion-panel">
           <RecommendationBox pair={pair} loading={loading} data={data} onApply={onApply} />
         </div>
       )}
-      {open === "pelajari" && (
+      {openPanels.has("pelajari") && (
         <div id={`${baseId}-pelajari`} className="strategy-accordion-panel strategy-learn">
           <div className="strategy-learn-item">
             <h4>Scalping</h4>
@@ -196,9 +203,7 @@ export default function Bots({
   const [botSort, setBotSort] = useState("terbaru");
   const [selectedBotIds, setSelectedBotIds] = useState<(string | number)[]>([]);
   const [confirmBulkStop, setConfirmBulkStop] = useState(false);
-  const [showBeginner, setShowBeginner] = useState(() => {
-    try { return localStorage.getItem("tuyul-beginner-dismissed") !== "1"; } catch { return true; }
-  });
+  const [showBeginner, setShowBeginner] = useState(true);
   // Satu blok gabungan pengaturan + detail per bot.
   const [openPanel, setOpenPanel] = useState<string | number | null>(null);
   // Sorotan sesaat untuk bot yang ditunjuk dari beranda.

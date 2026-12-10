@@ -244,6 +244,8 @@ export interface KlinesOptions {
   /** Batas waktu candle (epoch ms) untuk paginasi historis/backtest. */
   startTimeMs?: number;
   endTimeMs?: number;
+  /** Panggilan historis/backtest: jangan tolak candle lama. */
+  historical?: boolean;
 }
 
 /**
@@ -264,7 +266,7 @@ export async function getKlines(
   const ticker = normalizeSymbol(symbol);
   const safeInterval = (KLINE_INTERVALS as readonly string[]).includes(interval) ? interval : "1m";
   const safeLimit = Math.min(1000, Math.max(1, Math.floor(limit) || 60));
-  const historical = options.startTimeMs !== undefined || options.endTimeMs !== undefined;
+  const historical = options.historical === true || options.startTimeMs !== undefined || options.endTimeMs !== undefined;
   const key = `${ticker}:${safeInterval}:${safeLimit}`;
   const cached = historical ? undefined : klinesCache.get(key);
   if (cached && cached.expiresAt > now) return cached.value;
@@ -293,6 +295,13 @@ export async function getKlines(
     }
     if (candles.length === 0) throw new Error("klines kosong");
     candles.sort((a, b) => a.ts.localeCompare(b.ts));
+    if (!historical) {
+      const intervalMs = { "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 }[safeInterval] ?? 60_000;
+      const latestMs = new Date(candles[candles.length - 1].ts).getTime();
+      if (latestMs < now - Math.max(3 * intervalMs, 180_000)) {
+        throw new Error("klines basi: candle terakhir terlalu tua");
+      }
+    }
     const value: KlinesResult = {
       symbol, source: "binance-testnet", ts: new Date(now).toISOString(),
       interval: safeInterval, candles, error: null,
@@ -327,7 +336,7 @@ export async function getHistoricalKlines(
   let safeInterval = interval;
   while (byTs.size < wanted) {
     const batchLimit = Math.min(1000, wanted - byTs.size);
-    const batch = await getKlines(symbol, interval, batchLimit, now, { endTimeMs });
+    const batch = await getKlines(symbol, interval, batchLimit, now, { endTimeMs, historical: true });
     safeInterval = batch.interval;
     if (batch.candles.length === 0) {
       lastError = batch.error ?? null;

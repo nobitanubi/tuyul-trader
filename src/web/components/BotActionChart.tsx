@@ -6,8 +6,10 @@ import { ChartMarkerIcon, ChartMarkerShape, ChevronLeftIcon, ChevronRightIcon, C
 import { useTradeMode } from "./trade-mode";
 import { CustomSelect } from "./controls";
 import { computeIndicators } from "../../shared/strategy";
+import { buildChartSeries, mergeLivePoint } from "../chart-series";
 
 const POLL_MS = 1_000;
+const FULL_REFRESH_MS = 60_000;
 
 const MARKERS: Record<string, { action: ChartAction; className: string; label: string }> = {
   buy: { action: "buy", className: "marker-buy", label: "Beli" },
@@ -89,8 +91,9 @@ export function BotActionChart({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const visibleRef = useRef(true);
   const inFlightRef = useRef(false);
+  const lastFullLoadRef = useRef(0);
   const [displayPrice, setDisplayPrice] = useState<number | null>(null);
-  const [actionsOpen, setActionsOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(true);
   const [actionsPage, setActionsPage] = useState(1);
   const [actionsPerPage, setActionsPerPage] = useState(5);
   const [actionsData, setActionsData] = useState<Pick<BotActionChartData, "actions" | "actionsTotal" | "actionsPage" | "actionsPerPage" | "actionsTotalPages"> | null>(null);
@@ -133,20 +136,16 @@ export function BotActionChart({
       const next = await api.get<BotActionChartData>(
         `/api/bots/${botId}/activity-chart${liveOnly ? "?live=1" : ""}`,
       );
+      if (!liveOnly) lastFullLoadRef.current = Date.now();
       setData((prev) =>
         liveOnly && prev
           ? { ...next, candles: prev.candles, candlesSource: prev.candlesSource }
           : next,
       );
       if (next.currentPrice !== null) {
-        setLivePoints((prev) => {
-          const point = { ts: next.ts, price: next.currentPrice as number };
-          const last = prev[prev.length - 1];
-          if (last && last.ts === point.ts) return prev;
-          // Jendela geser 60 menit mengikuti klines.
-          const cutoff = Date.now() - 60 * 60_000;
-          return [...prev.filter((p) => new Date(p.ts).getTime() >= cutoff), point].slice(-240);
-        });
+        setLivePoints((prev) =>
+          mergeLivePoint(prev, { ts: next.ts, price: next.currentPrice as number }),
+        );
       }
       setError(null);
     } catch (e) {
@@ -173,11 +172,16 @@ export function BotActionChart({
   useEffect(() => {
     void load(false);
     const tick = () => {
-      if (!document.hidden && visibleRef.current) void load(true);
+      if (document.hidden || !visibleRef.current) return;
+      // Klines awal tidak boleh membeku selama komponen/PWA hidup:
+      // muat ulang penuh tiap menit agar jendela 60 menit bergeser.
+      void load(Date.now() - lastFullLoadRef.current < FULL_REFRESH_MS);
     };
     const timer = window.setInterval(tick, POLL_MS);
     const onVisibility = () => {
-      if (!document.hidden && visibleRef.current) void load(true);
+      if (!document.hidden && visibleRef.current) {
+        void load(Date.now() - lastFullLoadRef.current < FULL_REFRESH_MS);
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
     let observer: IntersectionObserver | null = null;
@@ -185,7 +189,9 @@ export function BotActionChart({
       observer = new IntersectionObserver(
         (entries) => {
           visibleRef.current = entries.some((e) => e.isIntersecting);
-          if (visibleRef.current && !document.hidden) void load(true);
+          if (visibleRef.current && !document.hidden) {
+            void load(Date.now() - lastFullLoadRef.current < FULL_REFRESH_MS);
+          }
         },
         { threshold: 0.05 },
       );
@@ -230,12 +236,8 @@ export function BotActionChart({
   }, [data?.currentPrice]);
 
   const candles = data?.candles ?? [];
-  const series: LivePoint[] = [
-    ...candles.map((c) => ({ ts: c.ts, price: c.close })),
-    ...livePoints.filter(
-      (p) => candles.length === 0 || new Date(p.ts).getTime() > new Date(candles[candles.length - 1].ts).getTime(),
-    ),
-  ];
+  const referenceMs = data ? new Date(data.ts).getTime() : Date.now();
+  const series: LivePoint[] = buildChartSeries(candles, livePoints, referenceMs);
   const currentPrice = data?.currentPrice ?? null;
   const firstPrice = series[0]?.price ?? null;
   const lastPrice = currentPrice ?? series[series.length - 1]?.price ?? null;
@@ -353,7 +355,7 @@ export function BotActionChart({
     .filter((m): m is NonNullable<typeof m> => m !== null)
     .slice(0, 24);
   const lastEvent = data?.events[0] ?? null;
-  const unavailable = data !== null && series.length === 0 && currentPrice === null;
+  const unavailable = data !== null && series.length === 0;
 
   return (
     <div className={`bot-chart ${mini ? "bot-chart-mini" : ""}`} ref={rootRef} aria-label={`Grafik pergerakan bot ${pair}`}>

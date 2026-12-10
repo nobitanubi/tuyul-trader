@@ -37,10 +37,17 @@ export default function Profile({
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [secretInput, setSecretInput] = useState("");
   const [credBusy, setCredBusy] = useState(false);
-  const [openPanel, setOpenPanel] = useState<string | null>(null);
+  const [openPanels, setOpenPanels] = useState<ReadonlySet<string>>(
+    () => new Set(["exchange", "apikey", "security", "notifications", "risk", "language", "help", "legal", "about"]),
+  );
   const [confirmAction, setConfirmAction] = useState<"kill" | "deleteKey" | "logout" | null>(null);
   const togglePanel = (key: string) =>
-    setOpenPanel((prev) => (prev === key ? null : key));
+    setOpenPanels((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
   useEffect(() => {
     if (health.data) setKillSwitch(health.data.killSwitch);
@@ -229,14 +236,14 @@ export default function Profile({
       <button
         type="button"
         className="menu-row"
-        aria-expanded={openPanel === key}
+        aria-expanded={openPanels.has(key)}
         onClick={() => togglePanel(key)}
       >
         <span className="menu-icon" aria-hidden>{icon}</span>
         <span className="menu-label">{label}</span>
         <span className="menu-chevron" aria-hidden><ChevronRightIcon /></span>
       </button>
-      {openPanel === key && <div className="menu-panel card">{panel}</div>}
+      {openPanels.has(key) && <div className="menu-panel card">{panel}</div>}
     </div>
   );
 

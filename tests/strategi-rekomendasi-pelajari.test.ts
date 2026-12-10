@@ -14,18 +14,14 @@ describe("judul Strategi + akordeon Rekomendasi/Pelajari", () => {
     assert.match(bots, /<h3 className="strategy-guide-title">Strategi<\/h3>/);
     assert.match(bots, /> Rekomendasi/);
     assert.match(bots, /> Pelajari/);
-    assert.match(bots, /aria-expanded=\{open === "rekomendasi"\}/);
-    assert.match(bots, /aria-expanded=\{open === "pelajari"\}/);
+    assert.match(bots, /aria-expanded=\{openPanels\.has\("rekomendasi"\)\}/);
+    assert.match(bots, /aria-expanded=\{openPanels\.has\("pelajari"\)\}/);
   });
 
-  it("kedua akordeon default tertutup saat modal dibuka", () => {
+  it("kedua akordeon default terbuka saat modal dibuka", () => {
     assert.match(
       bots,
-      /useState<"rekomendasi" \| "pelajari" \| null>\(null\)/,
-    );
-    assert.doesNotMatch(
-      bots,
-      /useState<"rekomendasi" \| "pelajari" \| null>\("(?:rekomendasi|pelajari)"\)/,
+      /new Set\(\["rekomendasi", "pelajari"\]\)/,
     );
   });
 

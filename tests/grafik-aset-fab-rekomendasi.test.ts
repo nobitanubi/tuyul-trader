@@ -29,7 +29,7 @@ describe("grafik per aset tidak tertukar", () => {
       if (url.includes("/klines")) {
         const rows = Array.from({ length: 60 }, (_, i) => {
           const close = base * (1 + (symbol === "BTCUSDT" ? i : -i) * 0.0001);
-          return [1_700_000_000_000 + i * 60_000, String(close), String(close), String(close), String(close)];
+          return [Math.floor(Date.now() / 60_000) * 60_000 - (59 - i) * 60_000, String(close), String(close), String(close), String(close)];
         });
         return new Response(JSON.stringify(rows), { status: 200 });
       }
