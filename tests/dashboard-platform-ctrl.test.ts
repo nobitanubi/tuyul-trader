@@ -17,6 +17,7 @@ describe('dashboard platform /ctrl', () => {
     assert.match(control, /\/api\/ctrl\/overview/);
     assert.match(control, /Status Sistem/);
     assert.match(control, /Akses ditolak/);
+    assert.doesNotMatch(control, />Aplikasi pengguna</);
   });
 
   it('klien pengguna tidak menampilkan panel admin/status sistem', () => {

@@ -331,9 +331,9 @@ export function getOpsStatus(
   if (activeBots.length > 0 && worker.state === "never") {
     alerts.push({
       kind: "worker_never", severity: "warning",
-      title: "Worker 24 jam belum jalan",
+      title: "Worker 24 jam belum dipasang",
       message:
-        "Belum ada heartbeat worker. Bot hanya bergerak saat dashboard dibuka atau cron tick jalan. Jalankan worker di VPS (lihat docs/WORKER-VPS.md).",
+        "Ini bukan error aplikasi: worker VPS memang belum pernah jalan, jadi bot hanya bergerak saat dashboard dibuka atau cron harian jalan. Pasang worker di VPS bila ingin bot jalan 24 jam (lihat docs/WORKER-VPS.md).",
       at: null,
     });
   }
@@ -383,13 +383,29 @@ export function getOpsStatus(
   const seenKinds = new Set<string>();
   for (const event of events) {
     const ageMs = now - Date.parse(event.created_at);
+    // Konflik snapshot sesekali adalah pengaman konkurensi yang
+    // bekerja: tick dilewati tanpa menimpa state baru dan siklus
+    // berikutnya membaca state terbaru. Itu dicatat di recentEvents,
+    // bukan alert. Alert hanya bila beruntun (>=10 dalam 1 jam),
+    // yang menandakan kontensi nyata dan tick sering terlewat.
+    const conflictBurst =
+      event.kind === "snapshot_conflict" &&
+      events.filter(
+        (e) => e.kind === "snapshot_conflict" && now - Date.parse(e.created_at) <= 3_600_000,
+      ).length >= 10;
     const relevant =
       (event.kind.startsWith("binance_") && ageMs <= 3_600_000) ||
-      ((event.kind === "snapshot_conflict" || event.kind === "cron_failed" || event.kind === "engine_error") &&
-        ageMs <= 24 * 3_600_000);
+      (((event.kind === "cron_failed" || event.kind === "engine_error") &&
+        ageMs <= 24 * 3_600_000) ||
+        conflictBurst);
     if (!relevant || seenKinds.has(event.kind)) continue;
     seenKinds.add(event.kind);
-    const count = events.filter((e) => e.kind === event.kind).length;
+    const count =
+      event.kind === "snapshot_conflict"
+        ? events.filter(
+            (e) => e.kind === event.kind && now - Date.parse(e.created_at) <= 3_600_000,
+          ).length
+        : events.filter((e) => e.kind === event.kind).length;
     const titles: Record<string, string> = {
       binance_rate_limit: "Binance rate-limit",
       binance_geo_block: "Binance geo-block",
@@ -403,7 +419,10 @@ export function getOpsStatus(
       kind: event.kind,
       severity: event.severity === "critical" ? "critical" : "warning",
       title: titles[event.kind] ?? "Kejadian operasional",
-      message: count > 1 ? `${event.message} (${count}x dalam 24 jam terakhir)` : event.message,
+      message:
+        count > 1
+          ? `${event.message} (${count}x dalam ${event.kind === "snapshot_conflict" ? "1 jam" : "24 jam"} terakhir)`
+          : event.message,
       at: event.created_at,
     });
   }

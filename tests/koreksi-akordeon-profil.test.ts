@@ -12,8 +12,12 @@ describe("koreksi akordeon dan profil", () => {
     const bots = read("src/web/pages/Bots.tsx");
     assert.doesNotMatch(bots, /Mode Pemula|Detail modal & pencarian|heading="Uji strategi"/);
     assert.match(bots, /btn-backtest-open[\s\S]*?Uji strategi[\s\S]*?Tambah Bot/);
-    assert.match(bots, /aria-label="Uji Strategi dari Data Lama \(Backtest\)"/);
-    assert.equal((bots.match(/<BacktestCard \/>/g) ?? []).length, 1);
+    assert.doesNotMatch(bots, /backtest-modal|aria-haspopup="dialog" onClick=\{\(\) => setShowBacktest/);
+    assert.match(bots, /showBacktestPage[\s\S]*?<Backtest onBack=/);
+    const backtestPage = read("src/web/pages/Backtest.tsx");
+    assert.match(backtestPage, /Kembali ke Bot/);
+    assert.match(backtestPage, /aria-label="Uji Strategi dari Data Lama \(Backtest\)"/);
+    assert.equal((backtestPage.match(/<BacktestCard \/>/g) ?? []).length, 1);
     assert.match(read("src/web/components/BacktestCard.tsx"), /backtest-form/);
     assert.match(read("src/web/styles.css"), /\.backtest-form\{display:grid;grid-template-columns:repeat\(2/);
     assert.match(bots, /capital-card/); assert.match(bots, /open-position-list/);

@@ -158,10 +158,27 @@ describe('monitoring & alert operasional', () => {
     recordOpsEvent(db, { kind: 'binance_geo_block', userId: 99, message: 'geo akun lain', dedupeKey: 'geo99', nowMs: now - 60_000 });
     const status = getOpsStatus(db, 7, { nowMs: now, thresholds });
     assert.equal(status.ok, false);
-    for (const kind of ['worker_down', 'binance_rate_limit', 'snapshot_conflict', 'cron_failed']) {
+    for (const kind of ['worker_down', 'binance_rate_limit', 'cron_failed']) {
       assert.ok(status.alerts.some((a) => a.kind === kind), kind);
     }
+    // Konflik snapshot tunggal = pengaman bekerja, bukan alert;
+    // tetap tercatat di recentEvents.
+    assert.ok(!status.alerts.some((a) => a.kind === 'snapshot_conflict'));
+    assert.ok(status.recentEvents.some((e) => e.kind === 'snapshot_conflict'));
     assert.ok(!status.alerts.some((a) => a.kind === 'binance_geo_block'));
+    db.close();
+  });
+
+  it('konflik snapshot beruntun tetap jadi alert', () => {
+    const db = opsDb();
+    for (let i = 0; i < 10; i++) {
+      recordOpsEvent(db, {
+        kind: 'snapshot_conflict', source: '/api/engine/tick', message: 'konflik',
+        dedupeKey: `burst-${i}`, nowMs: now - i * 60_000,
+      });
+    }
+    const status = getOpsStatus(db, 7, { nowMs: now, thresholds });
+    assert.ok(status.alerts.some((a) => a.kind === 'snapshot_conflict'));
     db.close();
   });
 

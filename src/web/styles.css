@@ -2224,10 +2224,12 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   .profile-page .btn-logout{padding:12px;font-size:1rem}
 }
 
-/* Koreksi 10 Des: modal backtest, modal terpakai, paginasi, profil */
+/* Koreksi 10 Des: halaman backtest, modal terpakai, paginasi, profil */
 .bots-head-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
 .btn-backtest-open{white-space:nowrap}
-.backtest-modal{max-height:calc(100dvh - 32px);overflow-y:auto}
+.backtest-page-head{justify-content:flex-start}
+.btn-backtest-back{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.backtest-page-title{margin:0 0 8px}
 .backtest-panel{min-width:0}
 .backtest-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .backtest-form .field{min-width:0}
@@ -2266,3 +2268,5 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   .open-position-row{gap:8px}
   .open-position-pnl{font-size:.9rem}
 }
+.transactions-page .tx-activity-card .activity-info strong{overflow-wrap:anywhere}
+.transactions-page .tx-activity-card .activity-amount{font-variant-numeric:tabular-nums}

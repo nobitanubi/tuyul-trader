@@ -82,7 +82,6 @@ function ControlDashboard({ username }: { username: string | null }) {
             {data.system.liveLocked ? " · eksekusi Live terkunci" : ""}
           </p>
         </div>
-        <a className="btn btn-ghost" href="/">Aplikasi pengguna</a>
       </header>
 
       <div className="toast-stack">
@@ -106,8 +105,7 @@ function ControlDashboard({ username }: { username: string | null }) {
         <p className="muted small">
           Worker 24 jam: <strong>{OPS_STATE_LABEL[data.ops.worker.state]}</strong>
           {" "}({fmtAge(data.ops.worker.ageMs)})
-          {" • "}Cron tick: <strong>{OPS_STATE_LABEL[data.ops.cron.state]}</strong>
-          {" "}({fmtAge(data.ops.cron.ageMs)})
+          {" • "}Cron harian terakhir: <strong>{fmtAge(data.ops.cron.ageMs)}</strong>
         </p>
         {data.ops.alerts.length === 0 ? (
           <p className="notice ok">Tidak ada alert operasional.</p>

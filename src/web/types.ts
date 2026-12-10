@@ -73,6 +73,8 @@ export interface Tx {
   executionCostIdr?: number | null;
   source?: string | null;
   orderStatus?: string | null;
+  botId?: number | null;
+  strategy?: string | null;
 }
 
 export interface ConsentInfo {

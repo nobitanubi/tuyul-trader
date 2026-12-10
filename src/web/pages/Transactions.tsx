@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { TransactionsData, TxFilter } from "../types";
-import { num, relativeDateTime, rp, rpSigned } from "../format";
+import { num, relativeDateTime, rpSigned } from "../format";
 import { ErrorBox, Loading, useLivePolling, useLoad } from "../components/ui";
 import { CustomSelect, SearchField } from "../components/controls";
 import { ChartIcon, DrawdownIcon, RobotIcon, SearchIcon, SlidersIcon, StopIcon, SwapIcon, ChevronLeftIcon, ChevronRightIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
@@ -16,14 +16,13 @@ const FILTERS: { key: TxFilter; label: string }[] = [
 ];
 
 const sideLabel: Record<string, string> = {
-  BUY: "BUY · LONG",
-  SELL: "SELL · TUTUP LONG",
-  STOP_LOSS: "STOP LOSS LONG",
-  SHORT: "SELL · SHORT PAPER",
-  COVER: "BUY · TUTUP SHORT",
-  COVER_STOP_LOSS: "STOP LOSS SHORT",
+  BUY: "Beli (Long)",
+  SELL: "Jual (Tutup Long)",
+  STOP_LOSS: "Stop loss",
+  SHORT: "Sell (Short paper)",
+  COVER: "Tutup Short",
+  COVER_STOP_LOSS: "Stop loss",
 };
-const isOpenSide = (side: string) => side === "BUY" || side === "SHORT";
 
 export default function Transactions() {
   const [filter, setFilter] = useState<TxFilter>("all");
@@ -179,48 +178,30 @@ export default function Transactions() {
               Tidak ada transaksi untuk filter ini.
             </p>
           ) : (
-            <ul className="tx-cards">
-              {pageItems.map((tx) => (
-                <li key={tx.id} className="tx-card">
-                  <span
-                    className={`activity-icon ${
-                      !isOpenSide(tx.side) && tx.amountIdr >= 0
-                        ? "icon-green"
-                        : "icon-red"
-                    }`}
-                    aria-hidden
-                  >
-                    <RobotIcon />
-                  </span>
-                  <div className="tx-info">
-                    <strong className="tx-pair">
-                      {sideLabel[tx.side] ?? tx.side} {tx.pair}
-                    </strong>
-                    <p className="muted small">
-                      {relativeDateTime(tx.createdAt)} • {rp(tx.priceIdr)}/
-                      {tx.pair.split("/")[1] ?? "USDT"}
-                    </p>
-                    {(tx.feeIdr != null || tx.source) && (
+            <div className="card tx-activity-card">
+              <ul className="activity-list">
+                {pageItems.map((tx) => (
+                  <li key={tx.id} className="activity-row">
+                    <span
+                      className={`activity-icon ${tx.amountIdr >= 0 ? "icon-green" : "icon-red"}`}
+                      aria-hidden
+                    >
+                      <RobotIcon />
+                    </span>
+                    <div className="activity-info">
+                      <strong>{sideLabel[tx.side] ?? tx.side} {tx.pair}</strong>
                       <p className="muted small">
-                        {tx.source === "testnet" ? "Testnet" : tx.source === "paper-testnet-failed" ? "Paper (order testnet gagal)" : tx.source === "paper-short" ? "Paper short" : "Paper"}
-                        {tx.orderStatus === "partially_filled" ? " • terisi sebagian" : tx.orderStatus === "testnet_failed" ? " • testnet gagal" : ""}
-                        {tx.feeIdr != null ? ` • fee ${rp(tx.feeIdr)}` : ""}
-                        {tx.executionCostIdr ? ` • spread/slippage ${rp(tx.executionCostIdr)}` : ""}
+                        {relativeDateTime(tx.createdAt)} · Bot {tx.pair}
+                        {tx.strategy ? ` • ${tx.strategy}` : ""}
                       </p>
-                    )}
-                  </div>
-                  <strong
-                    className={`tx-amount ${
-                      !isOpenSide(tx.side) && tx.amountIdr >= 0 ? "pos" : "neg"
-                    }`}
-                  >
-                    {isOpenSide(tx.side)
-                      ? `—${rp(Math.abs(tx.amountIdr))}`
-                      : rpSigned(tx.amountIdr)}
-                  </strong>
-                </li>
-              ))}
-            </ul>
+                    </div>
+                    <strong className={`activity-amount ${tx.amountIdr >= 0 ? "pos" : "neg"}`}>
+                      {rpSigned(tx.amountIdr)}
+                    </strong>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
           <nav className="tx-pagination" aria-label="Paginasi riwayat transaksi">

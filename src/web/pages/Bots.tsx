@@ -4,7 +4,7 @@ import type { Bot, BotsData, Risk, Strategy, StrategyRecommendationData } from "
 import { balanceToneClass, num, pct, pctPlain, rp, rpSigned, riskLabel, strategyLabel } from "../format";
 import { BotCard, ErrorBox, Loading, Toast, useLivePolling, useToast, useLoad } from "../components/ui";
 import { BotActionChart } from "../components/BotActionChart";
-import { BacktestCard } from "../components/BacktestCard";
+import Backtest from "./Backtest";
 import { MoneyInput } from "../components/MoneyInput";
 import { ConfirmDialog, CustomCheckbox, CustomSelect, NumberField, SearchField } from "../components/controls";
 import { strategyExitLevels } from "../../shared/strategy";
@@ -203,7 +203,7 @@ export default function Bots({
   const [botSort, setBotSort] = useState("terbaru");
   const [selectedBotIds, setSelectedBotIds] = useState<(string | number)[]>([]);
   const [confirmBulkStop, setConfirmBulkStop] = useState(false);
-  const [showBacktest, setShowBacktest] = useState(false);
+  const [showBacktestPage, setShowBacktestPage] = useState(false);
   // Satu blok gabungan pengaturan + detail per bot.
   const [openPanel, setOpenPanel] = useState<string | number | null>(null);
   // Sorotan sesaat untuk bot yang ditunjuk dari beranda.
@@ -643,6 +643,7 @@ export default function Bots({
     });
   };
 
+  if (showBacktestPage) return <Backtest onBack={() => { setShowBacktestPage(false); window.scrollTo({ top: 0, left: 0, behavior: "auto" }); }} />;
   if (loading && !data) return <Loading label="Memuat daftar bot…" />;
   if (error && !data) return <ErrorBox message={error} onRetry={reload} />;
   if (!data) return null;
@@ -659,7 +660,7 @@ export default function Bots({
       <div className="page-head">
         <h1 className="page-title-big">Bot Saya</h1>
         <div className="bots-head-actions">
-          <button type="button" className="btn btn-ghost btn-backtest-open" aria-haspopup="dialog" onClick={() => setShowBacktest(true)}>
+          <button type="button" className="btn btn-ghost btn-backtest-open" onClick={() => { setShowBacktestPage(true); window.scrollTo({ top: 0, left: 0, behavior: "auto" }); }}>
             Uji strategi
           </button>
           <button
@@ -692,18 +693,6 @@ export default function Bots({
         </dl>
       </section>
 
-
-      {showBacktest && (
-        <div className="asset-modal-backdrop" role="presentation" onClick={() => setShowBacktest(false)}>
-          <div className="asset-modal backtest-modal" role="dialog" aria-modal="true" aria-label="Uji Strategi dari Data Lama (Backtest)" onClick={(e) => e.stopPropagation()}>
-            <div className="section-head">
-              <h2 className="card-title">Uji Strategi dari Data Lama (Backtest)</h2>
-              <button type="button" className="icon-btn" aria-label="Tutup" onClick={() => setShowBacktest(false)}><CloseIcon /></button>
-            </div>
-            <BacktestCard />
-          </div>
-        </div>
-      )}
 
       <section className="card capital-card" aria-label="Modal terpakai dan posisi terbuka">
         <h2 className="card-title">Modal Terpakai &amp; Posisi Terbuka</h2>

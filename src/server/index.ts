@@ -766,6 +766,7 @@ interface TxRow {
   execution_cost_idr?: number | null;
   source?: string | null;
   order_status?: string | null;
+  bot_strategy?: string | null;
 }
 const toTx = (r: TxRow) => ({
   id: r.id,
@@ -781,6 +782,8 @@ const toTx = (r: TxRow) => ({
   executionCostIdr: r.execution_cost_idr ?? null,
   source: r.source ?? null,
   orderStatus: r.order_status ?? null,
+  botId: r.bot_id,
+  strategy: r.bot_strategy ?? null,
 });
 
 // Profit/Loss terealisasi = penutupan long/short (BUY/SHORT membuka posisi).
@@ -789,10 +792,12 @@ const isClosed = (side: string): boolean => ['SELL', 'STOP_LOSS', 'COVER', 'COVE
 function allTransactions(userId: number): TxRow[] {
   return db
     .prepare(
-      `SELECT id, pair, side, amount_idr, price_idr, created_at, bot_id,
-              quantity, fee_idr, notional_idr, reference_price_idr,
-              execution_cost_idr, source, order_status
-       FROM transactions WHERE user_id = ? ORDER BY created_at DESC, id DESC`,
+      `SELECT t.id, t.pair, t.side, t.amount_idr, t.price_idr, t.created_at, t.bot_id,
+              t.quantity, t.fee_idr, t.notional_idr, t.reference_price_idr,
+              t.execution_cost_idr, t.source, t.order_status, b.strategy AS bot_strategy
+       FROM transactions t
+       LEFT JOIN bots b ON b.id = t.bot_id AND b.user_id = t.user_id
+       WHERE t.user_id = ? ORDER BY t.created_at DESC, t.id DESC`,
     )
     .all(userId) as unknown as TxRow[];
 }
