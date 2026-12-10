@@ -193,15 +193,18 @@ describe('API tahap 4', () => {
     const profile = await api('/api/profile', { cookie: userCookie });
     assert.equal(profile.body.tier, 'Gratis');
     assert.equal(profile.body.tierInfo.maxBots, 5);
-    assert.equal(profile.body.isAdmin, false);
-    assert.equal((await api('/api/admin/overview', { cookie: userCookie })).status, 403);
+    assert.equal('isAdmin' in profile.body, false);
+    assert.equal((await api('/api/ctrl/overview', { cookie: userCookie })).status, 403);
+    assert.equal((await api('/api/ops/status', { cookie: userCookie })).status, 403);
 
-    const overview = await api('/api/admin/overview', { cookie: adminCookie });
+    const overview = await api('/api/ctrl/overview', { cookie: adminCookie });
     assert.equal(overview.status, 200);
     assert.ok(overview.body.users.some((u: any) => u.username === 'pengguna4' && u.tier === 'Gratis'));
     assert.doesNotMatch(JSON.stringify(overview.body), /password|secret|hash/i);
+    assert.ok(overview.body.ops?.worker);
+    assert.equal(overview.body.system.liveLocked, true);
 
-    const grant = await api('/api/admin/users/pengguna4/tier', {
+    const grant = await api('/api/ctrl/users/pengguna4/tier', {
       method: 'PATCH', body: JSON.stringify({ tier: 'premium' }), cookie: adminCookie,
     });
     assert.equal(grant.status, 200);

@@ -680,7 +680,7 @@ export function BotCard({
           {showTechnical ? "Sembunyikan detail teknis" : "Lihat detail teknis"}
         </button>
       )}
-      {showTechnical && bot.marketIndicators && (
+      {(simple || showTechnical) && bot.marketIndicators && (
         <p className="bot-indicators" aria-label="Indikator pergerakan harga pasar">
           <span className={bot.marketIndicators.trend === "naik" ? "pos" : bot.marketIndicators.trend === "turun" ? "neg" : "muted"}>
             {bot.marketIndicators.trend === "naik" ? <TrendUpIcon className="inline-icon" /> : bot.marketIndicators.trend === "turun" ? <TrendDownIcon className="inline-icon" /> : <SwapIcon className="inline-icon" />}

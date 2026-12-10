@@ -2420,12 +2420,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
 
 
-  // Panel admin terbatas: hanya username admin (env TUYUL_ADMIN_USERNAMES,
-  // default akun legacy nobi). Tanpa data sensitif/kredensial, tanpa
+  // Dashboard platform /ctrl: hanya username pemilik/admin (env
+  // TUYUL_ADMIN_USERNAMES, default akun legacy nobi). Otorisasi di
+  // server untuk semua endpoint kontrol; pengguna biasa ditolak 403
+  // walau tahu path-nya. Tanpa data sensitif/kredensial, tanpa
   // pembayaran: pemberian tier manual tercatat audit.
-  if (path === '/api/admin/overview' || /^\/api\/admin\/users\/[^/]+\/tier$/.test(path)) {
-    if (!isAdminUsername(account.username)) throw new HttpError(403, 'Panel admin hanya untuk admin.');
-    if (method === 'GET' && path === '/api/admin/overview') {
+  if (path === '/api/ctrl/overview' || /^\/api\/ctrl\/users\/[^/]+\/tier$/.test(path)) {
+    if (!isAdminUsername(account.username)) throw new HttpError(403, 'Dashboard platform hanya untuk pemilik/admin.');
+    if (method === 'GET' && path === '/api/ctrl/overview') {
       const users = (db.prepare(
         `SELECT u.id, u.username, u.name, u.tier, u.tier_granted_at, u.created_at,
                 COUNT(b.id) AS bot_count
@@ -2445,12 +2447,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           users: users.length,
           premium: users.filter((u) => u.tierKey === 'premium').length,
           bots: users.reduce((sum, u) => sum + u.botCount, 0),
+          activeBots: (db.prepare(
+            "SELECT COUNT(*) AS c FROM bots WHERE status = 'aktif' AND emergency_stopped = 0 AND close_on_target = 0",
+          ).get() as { c: number }).c,
         },
         users,
-        note: 'Fondasi monetisasi tanpa pembayaran eksternal: tier hanya diubah manual admin dan tercatat audit.',
+        ops: getOpsStatus(db, account.id),
+        system: { mode: mode(account), liveLocked: true, checkedAt: nowIso() },
+        note: 'Fondasi monetisasi tanpa pembayaran eksternal: tier hanya diubah manual pemilik platform dan tercatat audit.',
       });
     }
-    const tierMatch = path.match(/^\/api\/admin\/users\/([^/]+)\/tier$/);
+    const tierMatch = path.match(/^\/api\/ctrl\/users\/([^/]+)\/tier$/);
     if (method === 'PATCH' && tierMatch) {
       const body = await readJsonBody(req);
       if (body.tier !== 'gratis' && body.tier !== 'premium') throw bad('tier harus gratis atau premium');
@@ -2460,7 +2467,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       const key = normalizeTier(body.tier);
       db.prepare('UPDATE users SET tier = ?, tier_granted_at = ? WHERE id = ?')
         .run(tierLabel(key), key === 'premium' ? nowIso() : null, target.id);
-      audit('admin.tier', { username: target.username, tier: key }, account.id);
+      audit('ctrl.tier', { username: target.username, tier: key }, account.id);
       return sendJson(res, 200, { username: target.username, tier: tierLabel(key), tierInfo: accountTier(db, target.id) });
     }
     throw new HttpError(405, `Method ${method} tidak diizinkan untuk ${path}`);
@@ -2476,7 +2483,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       username: user.username ?? account.username,
       tier: accountTier(db, account.id).label,
       tierInfo: accountTier(db, account.id),
-      isAdmin: isAdminUsername(account.username),
       balanceIdr: equity.balanceIdr,
       contributedIdr: equity.contributedIdr,
       balanceTs: equity.ts,
@@ -2678,11 +2684,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return sendJson(res, 200, price);
   }
 
-  // GET /api/ops/status — monitoring operasional akun ini: heartbeat
-  // worker/cron, alert (worker mati, cron gagal/basi, Binance
-  // error/rate-limit/geo, konflik snapshot, bot lama tidak tick).
-  // Baca-saja, tidak memutasi snapshot.
+  // GET /api/ops/status — status sistem khusus dashboard platform
+  // /ctrl: heartbeat worker/cron + alert operasional. Pengguna biasa
+  // ditolak di server, bukan hanya disembunyikan di UI.
   if (method === 'GET' && path === '/api/ops/status') {
+    if (!isAdminUsername(account.username)) {
+      throw new HttpError(403, 'Status sistem hanya untuk pemilik/admin.');
+    }
     return sendJson(res, 200, getOpsStatus(db, account.id));
   }
 
@@ -2775,9 +2783,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     '/api/cron/tick', '/api/engine/tick',
     '/api/testnet-balance', '/api/bot-activity', '/api/bots/:id/activity-chart',
     '/api/strategy-recommendation', '/api/ops/status', '/api/backtest',
-    '/api/transactions/export', '/api/bots/bulk', '/api/admin/overview',
+    '/api/transactions/export', '/api/bots/bulk', '/api/ctrl/overview',
   ];
-  if (knownPaths.includes(path) || botMatch || marketMatch || /^\/api\/bots\/\d+\/(duplicate|activity-chart)$/.test(path) || /^\/api\/admin\/users\/[^/]+\/tier$/.test(path) || /^\/api\/notifications\/\d+\/read$/.test(path) || /^\/api\/auth\/sessions\/[0-9a-f]{16}$/.test(path)) {
+  if (knownPaths.includes(path) || botMatch || marketMatch || /^\/api\/bots\/\d+\/(duplicate|activity-chart)$/.test(path) || /^\/api\/ctrl\/users\/[^/]+\/tier$/.test(path) || /^\/api\/notifications\/\d+\/read$/.test(path) || /^\/api\/auth\/sessions\/[0-9a-f]{16}$/.test(path)) {
     throw new HttpError(405, `Method ${method} tidak diizinkan untuk ${path}`);
   }
   throw new HttpError(404, 'Endpoint tidak ditemukan');

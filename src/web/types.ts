@@ -336,7 +336,6 @@ export interface ProfileData {
   username?: string;
   tier: string;
   tierInfo?: TierInfo;
-  isAdmin?: boolean;
   balanceIdr: number;
   exchangeConnected: boolean;
   exchangeCredentials?: ExchangeCredentialStatus;
@@ -400,4 +399,12 @@ export interface BotActionChartData {
   actionsPage: number;
   actionsPerPage: number;
   actionsTotalPages: number;
+}
+
+export interface ControlOverview {
+  totals: { users: number; premium: number; bots: number; activeBots: number };
+  users: { username: string; tier: string; tierKey: string; maxBots: number; botCount: number; createdAt: string; isAdmin: boolean }[];
+  ops: OpsStatus;
+  system: { mode: Mode; liveLocked: boolean; checkedAt: string };
+  note: string;
 }

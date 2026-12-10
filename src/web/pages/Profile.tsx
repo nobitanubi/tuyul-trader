@@ -39,8 +39,6 @@ export default function Profile({
   const [credBusy, setCredBusy] = useState(false);
   const [openPanel, setOpenPanel] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<"kill" | "deleteKey" | "logout" | null>(null);
-  const [adminData, setAdminData] = useState<{ totals: { users: number; premium: number; bots: number }; users: { username: string; tier: string; tierKey: string; maxBots: number; botCount: number; createdAt: string; isAdmin: boolean }[]; note: string } | null>(null);
-  const [adminError, setAdminError] = useState<string | null>(null);
   const togglePanel = (key: string) =>
     setOpenPanel((prev) => (prev === key ? null : key));
 
@@ -48,14 +46,6 @@ export default function Profile({
     if (health.data) setKillSwitch(health.data.killSwitch);
   }, [health.data]);
 
-  useEffect(() => {
-    if (!data?.isAdmin) return;
-    let alive = true;
-    api.get<typeof adminData>("/api/admin/overview")
-      .then((next) => { if (alive) setAdminData(next); })
-      .catch((e) => { if (alive) setAdminError(e instanceof Error ? e.message : "Panel admin gagal dimuat."); });
-    return () => { alive = false; };
-  }, [data?.isAdmin]);
 
   useEffect(() => {
     if (data) {
@@ -271,40 +261,16 @@ export default function Profile({
       </section>
 
 
-      <AdvancedSection heading="Paket & admin" description="Batas jumlah bot dan pengelolaan pengguna">
+      <AdvancedSection heading="Paket saya" description="Batas jumlah bot akun ini">
       <section className="card" aria-label="Paket dan batas bot">
         <h2 className="card-title">Paket {data.tier}</h2>
         <p className="muted small">
           {data.tierInfo
             ? `Kuota bot ${data.tierInfo.usedBots}/${data.tierInfo.maxBots} terpakai, sisa ${data.tierInfo.remainingBots}. Gratis maks 5 bot, Premium maks 20 bot.`
             : "Kuota bot mengikuti tier akun."}
-          {" "}Belum ada pembayaran/upgrade berbayar; Premium hanya diberikan manual oleh admin.
+          {" "}Belum ada pembayaran/upgrade berbayar; Premium hanya diberikan manual oleh pemilik platform.
         </p>
       </section>
-      {data.isAdmin && (
-        <section className="card" aria-label="Panel admin">
-          <h2 className="card-title">Panel Admin Terbatas</h2>
-          {adminError ? <p className="notice err" role="alert">{adminError}</p> : !adminData ? <p className="muted small">Memuat panel admin…</p> : (
-            <>
-              <p className="muted small">{adminData.totals.users} pengguna · {adminData.totals.premium} Premium · {adminData.totals.bots} bot. {adminData.note}</p>
-              <ul className="pair-bars pair-bars-wide">{adminData.users.map((u) => (
-                <li key={u.username}>
-                  <span className="pair-name">{u.username}{u.isAdmin ? " · admin" : ""}</span>
-                  <span className="muted small">{u.tier} · {u.botCount}/{u.maxBots} bot</span>
-                  <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => {
-                    setBusy(true); setAdminError(null);
-                    api.patch(`/api/admin/users/${encodeURIComponent(u.username)}/tier`, { tier: u.tierKey === "premium" ? "gratis" : "premium" })
-                      .then(() => api.get<typeof adminData>("/api/admin/overview"))
-                      .then((next) => { setAdminData(next); reload(); setNotice(`Tier ${u.username} diubah manual.`); })
-                      .catch((e) => setAdminError(e instanceof Error ? e.message : "Ubah tier gagal."))
-                      .finally(() => setBusy(false));
-                  }}>{u.tierKey === "premium" ? "Jadikan Gratis" : "Berikan Premium"}</button>
-                </li>
-              ))}</ul>
-            </>
-          )}
-        </section>
-      )}
       </AdvancedSection>
       <div className="toast-stack">
 

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
-import type { AnalyticsData, BacktestResult, OpsStatus, Period, Risk, Strategy } from "../types";
+import type { AnalyticsData, BacktestResult, Period, Risk, Strategy } from "../types";
 import { num, pct, pctPlain, rp, rpSigned } from "../format";
 import { AdvancedSection, ErrorBox, LineChart, Loading, useLivePolling, useLoad } from "../components/ui";
 import { CustomSelect } from "../components/controls";
@@ -47,59 +47,6 @@ function Donut({ allocation }: { allocation: { pair: string; pct: number }[] }) 
 
 const fmtMinutes = (m: number | null | undefined) => m == null ? "—" : m < 60 ? `${num(Math.round(m))} menit` : m < 1440 ? `${(m/60).toLocaleString("id-ID",{maximumFractionDigits:1})} jam` : `${(m/1440).toLocaleString("id-ID",{maximumFractionDigits:1})} hari`;
 const signedOrDash = (v: number | null | undefined) => v == null ? "—" : rpSigned(v);
-
-function fmtAge(ageMs: number | null): string {
-  if (ageMs === null) return "belum pernah";
-  if (ageMs < 60_000) return `${Math.max(1, Math.round(ageMs / 1000))} detik lalu`;
-  if (ageMs < 3_600_000) return `${Math.round(ageMs / 60_000)} menit lalu`;
-  return `${(ageMs / 3_600_000).toFixed(1).replace(".", ",")} jam lalu`;
-}
-
-const OPS_STATE_LABEL: Record<OpsStatus["worker"]["state"], string> = {
-  alive: "hidup",
-  stale: "basi/mati",
-  never: "belum pernah jalan",
-  stopped: "berhenti",
-  standby: "standby",
-};
-
-/** Kartu monitoring operasional: heartbeat worker/cron + alert. */
-function OpsCard() {
-  const { data, error, reload } = useLoad<OpsStatus>(() => api.get("/api/ops/status"), []);
-  useLivePolling(reload, 15_000);
-  return (
-    <section className="card">
-      <h2 className="card-title">Status Sistem</h2>
-      {error && !data ? (
-        <p className="notice err" role="alert">{error}</p>
-      ) : data ? (
-        <>
-          <p className="muted small">
-            Worker 24 jam: <strong>{OPS_STATE_LABEL[data.worker.state]}</strong>
-            {" "}({fmtAge(data.worker.ageMs)})
-            {" • "}Cron tick: <strong>{OPS_STATE_LABEL[data.cron.state]}</strong>
-            {" "}({fmtAge(data.cron.ageMs)})
-          </p>
-          {data.alerts.length === 0 ? (
-            <p className="notice ok">Tidak ada alert operasional.</p>
-          ) : (
-            data.alerts.map((alert, i) => (
-              <p
-                key={`${alert.kind}-${alert.botId ?? i}`}
-                className={`notice ${alert.severity === "info" ? "ok" : "err"}`}
-                role="alert"
-              >
-                <strong>{alert.title}.</strong> {alert.message}
-              </p>
-            ))
-          )}
-        </>
-      ) : (
-        <p className="muted small">Memuat status operasional…</p>
-      )}
-    </section>
-  );
-}
 
 /** Kartu backtest + walk-forward candle historis Binance Testnet. */
 function BacktestCard() {
@@ -453,8 +400,7 @@ export default function Analytics() {
           </AdvancedSection>
         </>
       ) : null}
-      <AdvancedSection heading="Uji strategi & status sistem" description="Backtest memakai data lama; status sistem untuk pemeriksaan teknis">
-        <OpsCard />
+      <AdvancedSection heading="Uji strategi" description="Backtest memakai data harga lama">
         <BacktestCard />
       </AdvancedSection>
     </div>
