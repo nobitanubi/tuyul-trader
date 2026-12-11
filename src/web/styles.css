@@ -58,21 +58,73 @@ h2 { font-size: 1.05rem; margin-bottom: 10px; }
   flex-direction: column;
 }
 
+/* Banner status Stop global: overlay melayang tepat di bawah header,
+   tidak mengambil ruang layout. z-index di bawah header/FAB (40),
+   PWA prompt (55), modal (60), dan toast (70), tetapi di atas konten
+   serta nav bawah (30) bila area tampilannya beririsan saat scroll. */
 .kill-banner {
-  margin: calc(12px + env(safe-area-inset-top)) 16px 0;
-  padding: 10px 14px;
-  border-radius: 12px;
+  position: fixed;
+  top: calc(var(--app-header-height, 118px) + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 35;
+  width: min(528px, calc(100vw - 32px));
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 10px 10px 14px;
+  border-radius: 14px;
   font-size: .9rem;
+  box-shadow: 0 16px 38px rgba(2, 4, 18, .58);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  animation: kill-banner-in .25s ease both;
+}
+.kill-banner-text {
+  flex: 1;
+  min-width: 0;
+  padding-top: 4px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.kill-banner-close {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin: -2px -2px -2px 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  opacity: .82;
+}
+.kill-banner-close svg { width: 18px; height: 18px; }
+.kill-banner-close:hover { opacity: 1; background: rgba(255, 255, 255, .08); }
+.kill-banner-close:focus-visible {
+  opacity: 1;
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 .kill-banner.is-stopped {
-  background: rgba(251, 113, 133, 0.16);
-  border: 1px solid rgba(251, 113, 133, 0.55);
+  background: rgba(61, 20, 32, .96);
+  border: 1px solid rgba(251, 113, 133, 0.62);
   color: #fecdd3;
 }
 .kill-banner.is-running {
-  background: rgba(34, 197, 94, 0.14);
-  border: 1px solid rgba(74, 222, 128, 0.5);
+  background: rgba(13, 43, 30, .96);
+  border: 1px solid rgba(74, 222, 128, 0.55);
   color: #bbf7d0;
+}
+@keyframes kill-banner-in {
+  from { opacity: 0; transform: translate(-50%, -8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kill-banner { animation: none; }
 }
 
 /* Layar login */
@@ -1333,7 +1385,6 @@ html { scroll-padding-top: calc(140px + env(safe-area-inset-top)); }
 .app-header .app-title { font-size: 1.35rem; }
 .app-header .live-locked-note { margin-top: 10px; }
 .main { padding-top: 14px; }
-.kill-banner { margin-top: 12px; }
 @media (max-width: 640px) {
   .app-header { padding-left: 12px; padding-right: 12px; }
   .main { padding-top: 12px; }
@@ -1825,6 +1876,14 @@ body.mode-testnet .mode-btn-on-testnet { box-shadow: inset 0 0 0 1px rgba(46,230
 }
 .bot-card.emergency-stopped .bot-pair { color: #fecdd3; }
 .badge-stopped { white-space: nowrap; }
+/* Sisa Stop Darurat exit-only: belum ditutup, warna peringatan
+   oranye gelap beda dari kartu terkunci penuh. */
+.bot-card.emergency-exit-only {
+  background: linear-gradient(160deg, rgba(92, 48, 10, .94), rgba(38, 24, 18, .97));
+  border-color: rgba(251, 191, 36, .85);
+  box-shadow: inset 0 0 0 1px rgba(251, 191, 36, .25), 0 10px 28px rgba(3, 5, 24, .38);
+}
+.bot-card.emergency-exit-only .bot-pair { color: #fde68a; }
 
 /* Komponen custom pengganti bawaan browser: dropdown, checkbox,
    dialog konfirmasi, stepper angka, pencarian, kata sandi. */
@@ -3101,7 +3160,11 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   .app-header .page-head { gap: 7px; }
   .notif-bell { width: 40px; height: 40px; }
   .mode-btn { min-height: 38px; padding: 6px 9px; }
-  .kill-banner { margin-left: 10px; margin-right: 10px; font-size: .85rem; line-height: 1.45; }
+  .kill-banner {
+    top: calc(var(--app-header-height, 118px) + 8px);
+    width: calc(100vw - 20px);
+    font-size: .85rem;
+  }
   .bottom-nav { width: calc(100% - 12px); padding: 8px 4px 7px; }
   .nav-item { min-height: 52px; justify-content: flex-end; font-size: .7rem; }
   .nav-bot-circle { width: 60px; height: 60px; margin-top: -36px; }
@@ -3256,3 +3319,192 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   .tutorial-title { font-size: 1.38rem; }
   .tutorial-topic-title { font-size: .95rem; }
 }
+
+/* ===== Profil layar kecil: urutan vertikal satu kolom =====
+   Koreksi lanjutan iPhone SE 375px + HP 320px: objek utama
+   Profil, Pengaturan Profil, modal paket/pembayaran, keamanan,
+   dan tutorial ditumpuk vertikal, bukan berdampingan sempit.
+   Ikon kecil di dalam baris navigasi/checkbox tetap inline agar
+   fungsi dan target sentuh tidak berubah. Desktop tidak disentuh. */
+@media (max-width: 420px) {
+  /* Kartu user: foto, nama, badge, saldo, status, lalu kuota. */
+  .profile-page .profile-head {
+    flex-direction: column; align-items: stretch; gap: 12px;
+  }
+  .profile-page .profile-avatar-block {
+    align-self: center; width: 100%; min-height: 44px;
+  }
+  .profile-page .profile-info { width: 100%; }
+  .profile-page .profile-name-row {
+    flex-direction: column; align-items: flex-start; gap: 7px;
+  }
+  .profile-page .tier-pill { align-self: flex-start; }
+  .profile-page .quota-split,
+  .profile-page .profile-info .quota-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .profile-page .profile-head .quota-split-item,
+  .profile-page .quota-split-item {
+    flex-direction: column; align-items: stretch; justify-content: flex-start;
+  }
+  .profile-page .profile-head .quota-split-item strong { text-align: left; }
+
+  /* Menu/panel dan semua form utama satu kolom. */
+  .profile-page .menu-stack,
+  .profile-page .menu-panel,
+  .profile-page .form {
+    display: flex; flex-direction: column;
+  }
+  .profile-page .menu-panel > *,
+  .profile-page .form > * { min-width: 0; max-width: 100%; }
+  .profile-page .btn-row {
+    display: grid; grid-template-columns: minmax(0, 1fr);
+  }
+  .profile-page .btn-row .btn,
+  .profile-page .btn-row .btn:only-child {
+    width: 100%; justify-self: stretch; justify-content: center;
+  }
+
+  /* API key: hapus, tes koneksi, simpan bertumpuk vertikal. */
+  .profile-page .exchange-key-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .profile-page .exchange-key-actions .btn { width: 100%; }
+  .profile-page .exchange-key-actions .exchange-key-delete {
+    width: 100%; height: 46px; min-height: 46px; aspect-ratio: auto;
+  }
+
+  /* Pengaturan Profil: kembali, foto, username, nama, paket, simpan. */
+  .profile-settings-page .page-head {
+    flex-direction: column; align-items: stretch;
+  }
+  .profile-settings-page .btn-backtest-back {
+    width: 100%; justify-content: center;
+  }
+  .profile-identity-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "photo" "username" "name" "package" "save";
+    row-gap: 12px;
+  }
+  .profile-identity-form .profile-settings-photo {
+    justify-self: center; width: auto; height: auto;
+  }
+  .profile-settings-page .profile-identity-form .profile-settings-avatar {
+    width: 112px; height: 112px; min-width: 112px;
+  }
+  .profile-identity-form .profile-settings-photo .profile-edit-text {
+    position: static; transform: none; margin-top: 5px; min-height: 36px;
+  }
+  .profile-identity-form .profile-package-card { margin-top: 4px; }
+  .profile-identity-info > div {
+    flex-direction: column; align-items: stretch; gap: 3px;
+  }
+  .profile-identity-info strong { text-align: left; }
+
+  /* Kartu paket: ikon, isi, lalu aksi Lihat opsi. */
+  .profile-package-card {
+    flex-direction: column; align-items: stretch; flex-wrap: nowrap;
+  }
+  .profile-package-main { flex: none; width: 100%; }
+  .profile-package-action {
+    width: 100%; min-height: 44px; margin-left: 0;
+    justify-content: center;
+  }
+
+  /* Kata sandi sekarang, baru, konfirmasi, tombol: vertikal. */
+  .profile-settings-section > .password-change-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .profile-settings-section > .password-change-form > .password-current-field {
+    grid-column: auto;
+  }
+
+  /* Keamanan/notifikasi: label di atas kontrol/aksinya. */
+  .profile-page .pref-row {
+    flex-direction: column; align-items: stretch; gap: 8px;
+  }
+  .profile-page .pref-row .toggle { align-self: flex-start; }
+  .profile-page .session-list li { flex-direction: column; }
+  .profile-page .session-list .btn { width: 100%; align-self: stretch; }
+  .profile-page .recovery-codes ul {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Modal paket: judul, tombol tutup, kuota, opsi paket vertikal. */
+  .profile-page .asset-modal .section-head {
+    flex-direction: column; align-items: stretch;
+  }
+  .profile-page .asset-modal .section-head .icon-btn { align-self: flex-end; }
+  .profile-page .subscription-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .subscription-option-head { grid-template-columns: minmax(0, 1fr); }
+  .subscription-option-icon { grid-column: 1; grid-row: 1; }
+  .subscription-active-badge {
+    grid-column: 1; grid-row: 2; justify-self: start;
+  }
+  .subscription-option-head > div { grid-column: 1; grid-row: 3; }
+
+  /* Pembayaran: pilihan, rincian, dan aksi satu kolom. */
+  .payment-plan-list, .payment-method-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .payment-plan, .payment-method {
+    flex-direction: column; align-items: stretch;
+  }
+  .payment-plan-price { text-align: left; white-space: normal; }
+  .payment-breakdown-row { flex-direction: column; gap: 2px; }
+  .payment-breakdown-row dd { text-align: left; }
+  .payment-actions { flex-direction: column; }
+  .payment-actions .btn { flex: none; width: 100%; }
+  .payment-history-item { flex-direction: column; }
+  .payment-history-side {
+    flex-direction: column; align-items: stretch;
+  }
+  .payment-history-amount { white-space: normal; }
+  .profile-page .custom-confirm-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Tutorial/Bantuan: hero, progres, kategori, topik, visual vertikal. */
+  .tutorial-hero { flex-direction: column; align-items: stretch; }
+  .tutorial-hero-badges {
+    flex-direction: column; align-items: flex-start;
+  }
+  .tutorial-progress-head { flex-direction: column; }
+  .tutorial-reset-progress { align-self: stretch; justify-content: center; }
+  .tutorial-category-row {
+    flex-direction: column; flex-wrap: nowrap; overflow-x: visible;
+  }
+  .tutorial-category-row .chip {
+    width: 100%; min-height: 44px; justify-content: center;
+  }
+  .tutorial-scene { flex-direction: column; }
+  .tutorial-scene-three,
+  .tutorial-strategy-grid,
+  .tutorial-controls-mock,
+  .tutorial-mode-mock,
+  .tutorial-package-mock,
+  .tutorial-kpi-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tutorial-asset-list > div { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 360px) {
+  .profile-settings-page .profile-identity-form .profile-settings-avatar {
+    width: 96px; height: 96px; min-width: 96px;
+  }
+}
+
+/* Ringkasan risiko bersih Atur & Detail (TP bersih/SL kotor). */
+.risk-summary {
+  border: 1px solid rgba(167,139,250,.45);
+  background: rgba(139,92,246,.10);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 6px;
+  font-size: .9rem; line-height: 1.5;
+}
+.risk-summary p { margin: 0; }

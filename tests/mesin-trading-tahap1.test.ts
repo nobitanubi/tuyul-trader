@@ -58,7 +58,13 @@ describe('risiko portofolio + reservasi modal', () => {
   it('batas rugi harian, eksposur, maks trade, circuit breaker', () => {
     assert.equal(validatePortfolioRisk(base).allowed, true);
     assert.equal(validatePortfolioRisk({ ...base, dailyRealizedPnlIdr: -300_000 }).allowed, false);
-    assert.equal(validatePortfolioRisk({ ...base, totalExposureIdr: 7_500_000 }).allowed, false);
+    // Tahap 4: eksposur 7,5jt + order 1jt melewati cap 80% (8jt)
+    // -> dipotong ke sisa cap 500rb, bukan ditolak utuh.
+    const clipped = validatePortfolioRisk({ ...base, totalExposureIdr: 7_500_000 });
+    assert.equal(clipped.allowed, true);
+    assert.equal(clipped.clippedOrderAmountIdr, 500_000);
+    // Sisa cap di bawah notional minimum -> ditolak.
+    assert.equal(validatePortfolioRisk({ ...base, totalExposureIdr: 7_995_000 }).allowed, false);
     assert.equal(validatePortfolioRisk({ ...base, tradesToday: 50 }).allowed, false);
     assert.equal(validatePortfolioRisk({
       ...base, consecutiveLosses: 5, circuitBreakerUntilMs: 2_000_000,
@@ -83,8 +89,8 @@ describe('risiko portofolio + reservasi modal', () => {
 describe('strategi tahap 1', () => {
   it('grid multi-level: tambah level lebih dalam, keluar per level', () => {
     const add = decide({
-      strategy: 'grid', price: 99,
-      history: [...Array(18).fill(100), 98.9],
+      strategy: 'grid', price: 98.7,
+      history: [...Array(18).fill(100), 98.6], // deviasi > 2 band (level 2)
       position: { qty: 1, avgPrice: 100, direction: 'long', level: 1 },
       config: { gridBandPct: 0.45, takeProfitPct: 10, stopLossPct: 5 },
     });

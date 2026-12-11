@@ -34,6 +34,8 @@ export function edgeGateConfigFromEnv(
 }
 export interface EdgeGateInput {
   capitalIdr: number;
+  /** Interval candle backtest; selain 1m timescale-nya beda dari entry live. */
+  interval?: string;
   totalReturnPct: number;
   maxDrawdownPct: number;
   buyHoldReturnPct: number;
@@ -64,6 +66,25 @@ export function evaluateEdge(
 ): EdgeEvaluation {
   const wf = result.walkForward;
   const oos = wf?.outOfSample;
+  // Bukti edge untuk entry live hanya dari basis yang sama:
+  // candle 1m tertutup. Interval lain tetap dilaporkan sebagai
+  // hasil timescale berbeda, tidak bisa berstatus terbukti.
+  if (result.interval !== undefined && result.interval !== "1m") {
+    return {
+      status: "belum_cukup_data", config,
+      metrics: {
+        outOfSampleTrades: oos?.closedTrades ?? 0,
+        netPnlIdr: oos?.netPnlIdr ?? null,
+        profitFactor: oos?.profitFactor ?? null,
+        maxDrawdownPct: oos?.maxDrawdownPct ?? null,
+        profitableFoldPct: wf?.profitableFoldPct ?? null,
+        monteCarloP5FinalEquityIdr: oos?.monteCarlo.p5FinalEquityIdr ?? null,
+      },
+      reasons: [
+        `Timescale backtest ${result.interval} berbeda dari entry live candle 1m tertutup; jalankan interval 1m untuk bukti edge yang sebanding.`,
+      ],
+    };
+  }
   const metrics: EdgeEvaluation["metrics"] = {
     outOfSampleTrades: oos?.closedTrades ?? 0,
     netPnlIdr: oos?.netPnlIdr ?? null,

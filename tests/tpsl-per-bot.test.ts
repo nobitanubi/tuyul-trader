@@ -134,8 +134,8 @@ describe('TP/SL per bot', () => {
     const created = await post('/api/bots', { pair: 'BTC/USDT', strategy: 'scalping', capitalIdr: 1_000_000, risk: 'rendah' });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const bot = created.body.bot;
-    assert.equal(bot.takeProfitPct, 0.48); // 0,6 x risiko rendah 0,8
-    assert.equal(bot.stopLossPct, 0.24);
+    assert.equal(bot.takeProfitPct, 0.5); // lantai roundtrip: SL min 0,25, TP bersih min 2x lantai
+    assert.equal(bot.stopLossPct, 0.25);
 
     // Risiko diganti tanpa TP/SL eksplisit -> auto-isi ulang.
     const riskChanged = await patch(`/api/bots/${bot.id}`, { risk: 'tinggi' });
@@ -167,6 +167,8 @@ describe('TP/SL per bot', () => {
       { takeProfitPct: 0.5, stopLossPct: 0.5 },
       { takeProfitPct: 0.4, stopLossPct: 0.5 },
       { stopLossPct: -1 },
+      { takeProfitPct: 0.02, stopLossPct: 0.01 }, // di bawah lantai roundtrip 0,25%
+      { takeProfitPct: 0.3, stopLossPct: 0.2 },
     ]) {
       const res = await patch(`/api/bots/${bot.id}`, badBody);
       assert.equal(res.status, 400, JSON.stringify(badBody));
@@ -234,8 +236,8 @@ describe('TP/SL per bot', () => {
 
   it('form detail: TP/SL auto saat risiko dipilih, manual bebas; Profil tanpa batas risiko', async () => {
     const bots = readFileSync(join(root, 'src/web/pages/Bots.tsx'), 'utf8');
-    assert.match(bots, /Take Profit \/ TP \(%\)/);
-    assert.match(bots, /Stop Loss \/ SL \(%\)/);
+    assert.match(bots, /Take Profit \/ TP bersih \(%\)/);
+    assert.match(bots, /Stop Loss \/ SL kotor \(%\)/);
     assert.match(bots, /strategyExitLevels\(editStrategy, nextRisk/);
     assert.match(bots, /edit manual tidak ditimpa kecuali risiko diganti lagi/);
     assert.match(bots, /takeProfitPct,\s*\n\s*stopLossPct,/);

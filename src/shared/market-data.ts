@@ -44,6 +44,10 @@ function mainnetUrl(path: string, params: Record<string, string>): URL {
   return assertMainnetDataUrl(url);
 }
 const cache = new Map<string, { expiresAt: number; value: unknown }>();
+/** Negative cache kegagalan mainnet (harga/klines): tick banyak bot
+ *  tidak mengulang fetch timeout yang sama secara sekuensial. */
+export const MARKET_NEGATIVE_CACHE_MS = 3_000;
+const failureCache = new Map<string, number>();
 async function fetchJson(url: URL, options: MarketDataOptions): Promise<unknown> {
   assertMainnetDataUrl(url);
   const fetchFn = options.fetchFn ?? fetch;
@@ -70,15 +74,20 @@ export async function getMainnetPrice(symbol: string, options: MarketDataOptions
   const key = `price:${ticker}`;
   const hit = cache.get(key);
   if (!options.fetchFn && hit && hit.expiresAt > now) return hit.value as MainnetPriceResult;
+  if (!options.fetchFn && (failureCache.get(key) ?? 0) > now) {
+    return { symbol, price: null, source: "unavailable", ts: new Date(now).toISOString(), error: null, reason: "Data mainnet baru saja gagal diambil (negative cache singkat)." };
+  }
   try {
     const data = await fetchJson(mainnetUrl("/api/v3/ticker/price", { symbol: ticker }), options) as { price?: string };
     const price = Number(data.price);
     if (!Number.isFinite(price) || price <= 0) throw new Error("Harga mainnet tidak valid.");
-    const value: MainnetPriceResult = { symbol, price, source: "binance-mainnet", ts: new Date(now).toISOString(), error: null, reason: null };
-    cache.set(key, { value, expiresAt: now + (options.cacheTtlMs ?? 2_000) });
+    const fetchedAt = options.now ?? Date.now();
+    const value: MainnetPriceResult = { symbol, price, source: "binance-mainnet", ts: new Date(fetchedAt).toISOString(), error: null, reason: null };
+    cache.set(key, { value, expiresAt: fetchedAt + (options.cacheTtlMs ?? 2_000) });
     return value;
   } catch (err) {
-    return { symbol, price: null, source: "unavailable", ts: new Date(now).toISOString(), error: null, reason: reasonOf(err) };
+    if (!options.fetchFn) failureCache.set(key, Date.now() + MARKET_NEGATIVE_CACHE_MS);
+    return { symbol, price: null, source: "unavailable", ts: new Date().toISOString(), error: null, reason: reasonOf(err) };
   }
 }
 
@@ -175,4 +184,4 @@ export async function getMarketPrice(
     ts: mainnet.ts, error: mainnet.error, marketSource: "mainnet", reason: mainnet.reason,
   };
 }
-export function clearMarketDataCacheForTest(): void { cache.clear(); }
+export function clearMarketDataCacheForTest(): void { cache.clear(); failureCache.clear(); }

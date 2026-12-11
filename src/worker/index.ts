@@ -7,14 +7,19 @@
 // Mode state (TUYUL_WORKER_MODE=auto|sqlite|supabase, lihat
 // src/worker/config.ts & docs/WORKER-VPS.md):
 // - supabase: state yang sama dengan deploy Vercel. Tiap siklus
-//   muat snapshot -> tick -> simpan bersyarat versi; konflik tidak
-//   menimpa state baru dan tick tidak diulang (anti order dobel),
-//   kejadian konflik dicatat best-effort ke snapshot terbaru.
+//   muat snapshot -> tick -> simpan bersyarat versi; persister
+//   snapshot dipasang seperti serverless agar intent order testnet
+//   terpersist SEBELUM Binance (versi snapshot diperbarui setelah
+//   persist intent). Konflik simpan akhir tidak menimpa state baru
+//   dan tick tidak diulang (anti order dobel); intent pending yang
+//   sudah terpersist direkonsiliasi siklus berikut.
 // - sqlite: file DB lokal yang sama dengan API lokal.
 //
-// Keamanan konkurensi: lease heartbeat — instance worker kedua
-// yang melihat worker lain masih hidup masuk standby dan tidak
-// trading. Kegagalan beruntun -> backoff eksponensial+jitter.
+// Keamanan konkurensi: lease singleton + fencing token — klaim
+// atomik/CAS sebelum tick, heartbeat berkala memperpanjang lease
+// selama tick panjang, standby tidak trading dan tidak menulis
+// snapshot, worker lama yang diambil alih gagal fencing sebelum
+// order. Kegagalan beruntun -> backoff eksponensial+jitter.
 // Shutdown SIGINT/SIGTERM menunggu tick berjalan selesai (batas
 // TUYUL_WORKER_SHUTDOWN_TIMEOUT_MS) lalu mencatat status stopped.
 //
@@ -30,20 +35,27 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { initDb } from "../server/index.js";
-import { runEngineTick, type TickSummary } from "../server/engine.js";
+import type { TickSummary } from "../server/engine.js";
 import {
-  liveWorkerInstance,
   recordHeartbeat,
   recordOpsEvent,
+  releaseWorkerLease,
+  renewWorkerLease,
 } from "../server/monitoring.js";
 import {
   loadSnapshotVersioned,
-  saveSnapshotConditional,
-  serializeDb,
+  SNAPSHOT_SCHEMA_VERSION,
   supabaseConfig,
   type SupabaseConfig,
 } from "../server/store.js";
 import { nextDelayMs, parseWorkerConfig, type WorkerConfig } from "./config.js";
+import {
+  cycleOnDb as cycleOnDbShared,
+  cycleSupabase as cycleSupabaseShared,
+  mergeIntoSnapshot,
+  type CycleResult,
+  type WorkerCycleOptions,
+} from "./cycle.js";
 
 const args = new Set(process.argv.slice(2));
 const CHECK_ONLY = args.has("--check");
@@ -62,6 +74,9 @@ const state = {
   ticking: false,
   stopping: false,
   standby: false,
+  fencingToken: null as number | null,
+  leaderInstanceId: null as string | null,
+  leaseExpiresAtMs: null as number | null,
   tickCount: 0,
   consecutiveFailures: 0,
   lastTickStartedAtMs: null as number | null,
@@ -83,95 +98,35 @@ function openSqlite(): DatabaseSync {
   sqliteDb = new DatabaseSync(dbFile);
   sqliteDb.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
   initDb(sqliteDb);
+  const marker = sqliteDb.prepare(
+    "SELECT value FROM settings WHERE user_id = 0 AND key = 'tuyulSchemaVersion'",
+  ).get() as { value: string } | undefined;
+  if (marker && Number(marker.value) > SNAPSHOT_SCHEMA_VERSION) {
+    throw new Error(
+      `Skema DB versi ${marker.value} lebih baru dari yang didukung worker ini (maks ${SNAPSHOT_SCHEMA_VERSION}); perbarui worker dulu.`,
+    );
+  }
   return sqliteDb;
 }
 
-interface CycleResult {
-  ok: boolean;
-  standby: boolean;
-  conflict: boolean;
-  summary: TickSummary | null;
-  error: string | null;
-}
-
-/** Satu siklus di atas db yang diberikan (sqlite persisten / snapshot in-memory). */
-async function cycleOnDb(db: DatabaseSync): Promise<CycleResult> {
-  const leader = liveWorkerInstance(db, config.instanceId, config.leaseStaleMs);
-  if (leader) {
-    state.standby = true;
-    recordHeartbeat(db, {
-      source: "worker", instanceId: config.instanceId, status: "standby",
-      startedAtMs, detail: { mode: config.mode, leader: leader.instanceId },
-    });
-    log(`standby: worker ${leader.instanceId} masih hidup (heartbeat ${leader.lastSeenAt}), tidak trading`);
-    return { ok: true, standby: true, conflict: false, summary: null, error: null };
-  }
-  state.standby = false;
-  const summary = await runEngineTick(db, { bucketMs: config.intervalMs, source: "worker" });
-  recordHeartbeat(db, {
-    source: "worker", instanceId: config.instanceId, status: "ok",
-    startedAtMs, ticked: true, tickOk: true,
-    detail: {
-      mode: config.mode, intervalMs: config.intervalMs,
-      botsChecked: summary.botsChecked, orders: summary.orders,
-      holds: summary.holds, rejected: summary.rejected,
+function cycleOptions(): WorkerCycleOptions {
+  return {
+    instanceId: config.instanceId,
+    leaseStaleMs: config.leaseStaleMs,
+    intervalMs: config.intervalMs,
+    startedAtMs,
+    mode: config.mode,
+    heartbeatMs: config.heartbeatMs,
+    tickBudgetMs: config.tickTimeoutMs,
+    log,
+    onStandby: (standby) => { state.standby = standby; },
+    onLease: (info) => {
+      state.standby = info.standby;
+      state.fencingToken = info.fencingToken;
+      state.leaderInstanceId = info.leaderInstanceId;
+      state.leaseExpiresAtMs = info.leaseExpiresAtMs;
     },
-  });
-  return { ok: true, standby: false, conflict: false, summary, error: null };
-}
-
-/** Catat konflik/heartbeat ke snapshot terbaru (best-effort, sekali). */
-async function mergeIntoSnapshot(
-  cfg: SupabaseConfig,
-  apply: (db: DatabaseSync) => void,
-): Promise<void> {
-  try {
-    const { data: snapshot, version } = await loadSnapshotVersioned(cfg);
-    const memoryDb = new DatabaseSync(":memory:");
-    try {
-      initDb(memoryDb, snapshot);
-      apply(memoryDb);
-      await saveSnapshotConditional(cfg, serializeDb(memoryDb), version);
-    } finally {
-      memoryDb.close();
-    }
-  } catch {
-    /* best-effort: konflik berikutnya akan dicatat lagi */
-  }
-}
-
-async function cycleSupabase(cfg: SupabaseConfig): Promise<CycleResult> {
-  const { data: snapshot, version } = await loadSnapshotVersioned(cfg);
-  const memoryDb = new DatabaseSync(":memory:");
-  let result: CycleResult;
-  try {
-    initDb(memoryDb, snapshot);
-    result = await cycleOnDb(memoryDb);
-    const saved = await saveSnapshotConditional(cfg, serializeDb(memoryDb), version);
-    if (!saved) {
-      // State berubah bersamaan (dashboard/cron/user). Snapshot hasil
-      // tick dibuang, tick TIDAK diulang (order eksternal bisa dobel);
-      // siklus berikutnya membaca state terbaru.
-      log("konflik snapshot: hasil tick dibuang, tidak menimpa state baru");
-      await mergeIntoSnapshot(cfg, (db) => {
-        recordOpsEvent(db, {
-          kind: "snapshot_conflict", severity: "warning", source: "worker",
-          message: "Worker: simpan snapshot konflik dengan perubahan bersamaan; tick dilewati tanpa menimpa state baru.",
-          dedupeKey: "snapshot_conflict:worker",
-        });
-        recordHeartbeat(db, {
-          source: "worker", instanceId: config.instanceId, status: "degraded",
-          startedAtMs, ticked: true, tickOk: false,
-          error: "konflik snapshot, tick dilewati",
-          detail: { mode: config.mode },
-        });
-      });
-      return { ok: false, standby: result.standby, conflict: true, summary: null, error: "konflik snapshot" };
-    }
-    return result;
-  } finally {
-    memoryDb.close();
-  }
+  };
 }
 
 async function runCycle(): Promise<CycleResult> {
@@ -180,8 +135,8 @@ async function runCycle(): Promise<CycleResult> {
   try {
     const result =
       config.mode === "supabase"
-        ? await cycleSupabase(supabaseConfig() as SupabaseConfig)
-        : await cycleOnDb(openSqlite());
+        ? await cycleSupabaseShared(supabaseConfig() as SupabaseConfig, cycleOptions())
+        : await cycleOnDbShared(openSqlite(), cycleOptions());
     state.lastTickFinishedAtMs = Date.now();
     if (result.ok) {
       state.consecutiveFailures = 0;
@@ -224,7 +179,7 @@ async function runCycle(): Promise<CycleResult> {
         });
       } catch { /* abaikan */ }
     }
-    return { ok: false, standby: false, conflict: false, summary: null, error: message };
+    return { ok: false, standby: false, conflict: false, summary: null, error: message, fencingToken: state.fencingToken, leaderInstanceId: state.leaderInstanceId, leaseExpiresAtMs: state.leaseExpiresAtMs };
   } finally {
     state.ticking = false;
   }
@@ -240,10 +195,16 @@ function healthPayload(): { status: number; body: Record<string, unknown> } {
     state.ticking && state.lastTickStartedAtMs !== null
       ? now - state.lastTickStartedAtMs
       : null;
+  // Standby hanya sehat bila leader pemegang lease terbukti segar;
+  // standby berdenyut sendiri (atau dua standby) bukan health sehat.
+  const standbyHealthy =
+    state.standby &&
+    state.leaseExpiresAtMs !== null &&
+    state.leaseExpiresAtMs > now;
   const healthy =
     !state.stopping &&
-    (state.standby ||
-      (tickAgeMs !== null && tickAgeMs <= staleMs)) &&
+    (standbyHealthy ||
+      (!state.standby && tickAgeMs !== null && tickAgeMs <= staleMs)) &&
     (tickRunningMs === null || tickRunningMs <= config.tickTimeoutMs);
   return {
     status: healthy ? 200 : 503,
@@ -253,6 +214,8 @@ function healthPayload(): { status: number; body: Record<string, unknown> } {
       mode: config.mode,
       instanceId: config.instanceId,
       standby: state.standby,
+      leaderInstanceId: state.leaderInstanceId,
+      leaseExpiresAt: state.leaseExpiresAtMs ? new Date(state.leaseExpiresAtMs).toISOString() : null,
       uptimeSec: Math.round((now - startedAtMs) / 1000),
       intervalMs: config.intervalMs,
       tickCount: state.tickCount,
@@ -289,18 +252,19 @@ let loopTimer: NodeJS.Timeout | null = null;
 let heartbeatTimer: NodeJS.Timeout | null = null;
 let inFlight: Promise<CycleResult> | null = null;
 
-function scheduleNext(): void {
+function scheduleNext(elapsedMs = 0): void {
   if (state.stopping) return;
-  const delay = nextDelayMs(config, state.consecutiveFailures);
+  const delay = nextDelayMs(config, state.consecutiveFailures, Math.random, elapsedMs);
   loopTimer = setTimeout(() => void loop(), delay);
 }
 
 async function loop(): Promise<void> {
   if (state.stopping) return;
+  const startedAt = Date.now();
   inFlight = runCycle();
   await inFlight;
   inFlight = null;
-  scheduleNext();
+  scheduleNext(Date.now() - startedAt);
 }
 
 function startHeartbeatTimer(): void {
@@ -320,14 +284,26 @@ function startHeartbeatTimer(): void {
       return;
     }
     try {
+      if (!state.standby && state.fencingToken !== null) {
+        const held = renewWorkerLease(
+          openSqlite(), config.instanceId, state.fencingToken, config.leaseStaleMs,
+        );
+        if (!held) {
+          state.standby = true;
+          state.fencingToken = null;
+          log("lease diambil alih worker lain; instance ini standby (fencing)");
+          return;
+        }
+        state.leaseExpiresAtMs = Date.now() + config.leaseStaleMs;
+      }
       recordHeartbeat(openSqlite(), {
         source: "worker", instanceId: config.instanceId,
         status: state.standby ? "standby" : state.lastError ? "degraded" : "ok",
         startedAtMs, error: state.lastError,
-        detail: { mode: config.mode, intervalMs: config.intervalMs },
+        detail: { mode: config.mode, intervalMs: config.intervalMs, fencingToken: state.fencingToken },
       });
     } catch { /* abaikan */ }
-  }, config.heartbeatMs);
+  }, Math.max(250, Math.min(config.heartbeatMs, Math.floor(config.leaseStaleMs / 3))));
 }
 
 async function shutdown(signal: string): Promise<void> {
@@ -340,27 +316,43 @@ async function shutdown(signal: string): Promise<void> {
   if (loopTimer) clearTimeout(loopTimer);
   if (heartbeatTimer) clearInterval(heartbeatTimer);
   if (inFlight) {
-    await Promise.race([
-      inFlight.catch(() => undefined),
-      new Promise((r) => setTimeout(r, config.shutdownTimeoutMs)),
+    const settled = await Promise.race([
+      inFlight.catch(() => undefined).then(() => true),
+      new Promise<false>((r) => setTimeout(() => r(false), config.shutdownTimeoutMs)),
     ]);
+    if (!settled) {
+      // Tick masih berjalan (mungkin order sedang terbang): JANGAN
+      // melepas lease/menutup DB di bawahnya dan jangan keluar
+      // seolah rapi. Intent order sudah terpersist sebelum Binance,
+      // jadi siklus berikut merekonsiliasi; lease dibiarkan
+      // kedaluwarsa agar standby mengambil alih. Keluar nonzero
+      // agar supervisor me-restart.
+      log("shutdown timeout: tick belum selesai, keluar tanpa melepas lease; intent pending direkonsiliasi siklus berikut");
+      process.exit(1);
+    }
   }
   try {
     if (config.mode === "sqlite") {
+      if (state.fencingToken !== null) {
+        releaseWorkerLease(openSqlite(), config.instanceId, state.fencingToken);
+      }
       recordHeartbeat(openSqlite(), {
         source: "worker", instanceId: config.instanceId, status: "stopped",
         startedAtMs, detail: { mode: config.mode },
       });
-    } else {
+    } else if (state.fencingToken !== null) {
+      // Standby tidak menulis snapshot, termasuk saat shutdown.
       const cfg = supabaseConfig();
+      const token = state.fencingToken;
       if (cfg) {
         await Promise.race([
-          mergeIntoSnapshot(cfg, (db) =>
+          mergeIntoSnapshot(cfg, (db) => {
+            releaseWorkerLease(db, config.instanceId, token);
             recordHeartbeat(db, {
               source: "worker", instanceId: config.instanceId, status: "stopped",
               startedAtMs, detail: { mode: config.mode },
-            }),
-          ),
+            });
+          }),
           new Promise((r) => setTimeout(r, 5_000)),
         ]);
       }

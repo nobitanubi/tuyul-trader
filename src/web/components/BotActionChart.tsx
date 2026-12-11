@@ -72,12 +72,14 @@ export function BotActionChart({
   mini = false,
   botStatus,
   emergencyStopped,
+  emergencyExitOnly,
   globalStopped = false,
 }: {
   botId: number | string;
   pair: string;
   botStatus?: string;
   emergencyStopped?: boolean;
+  emergencyExitOnly?: boolean;
   globalStopped?: boolean;
   /**
    * Varian mini khusus beranda: grafik lebih pendek, tanpa sumbu
@@ -378,9 +380,13 @@ export function BotActionChart({
         </div>
         {!mini && (() => {
           const stopped = emergencyStopped ?? data?.bot.emergencyStopped;
+          const exitOnly = (emergencyExitOnly ?? data?.bot.emergencyExitOnly) && !stopped;
+          const remainingQty = data?.bot.openPosition?.quantity ?? null;
           const status = botStatus ?? data?.bot.status;
           const badge = stopped
             ? { cls: "status-stop", text: "Stop Darurat" }
+            : exitOnly
+              ? { cls: "status-stop", text: `Sisa${remainingQty !== null ? ` ${remainingQty.toLocaleString("id-ID", { maximumFractionDigits: 8 })} ${pair.split("/")[0]}` : ""} exit-only` }
             : globalStopped
               ? { cls: "status-stop", text: "Stop global aktif" }
             : status === "aktif"
@@ -388,7 +394,12 @@ export function BotActionChart({
                 ? { cls: "status-pause", text: "Aktif · Offline" }
                 : { cls: "status-on", text: "Aktif · Live 1 dtk" }
               : status === "jeda"
-                ? { cls: "status-pause", text: "Pause" }
+                ? {
+                    cls: "status-pause",
+                    text: data?.bot.openPosition
+                      ? "Jeda — exit dikawal"
+                      : "Jeda — entry berhenti",
+                  }
                 : { cls: "status-off", text: "Nonaktif" };
           return (
             <span className={`status-pill ${badge.cls}`} role="status" aria-label={`Status bot: ${badge.text}`}>

@@ -80,8 +80,10 @@ describe("validasi order testnet per pair", () => {
     }
   });
 
-  it("modal terdeploy penuh = hold jelas, bukan nilai order tidak valid", () => {
-    assert.match(engine, /modal bot sudah terpakai penuh di posisi terbuka/);
-    assert.match(engine, /isOpen && !\(orderAmountIdr > 0\)/);
+  it("modal terdeploy penuh = hold/reject jelas sisa cap, bukan nilai order tidak valid", () => {
+    // Tahap 4: order di-clip ke sisa cap; sisa di bawah notional
+    // minimum ditolak/ditahan dengan alasan eksplisit.
+    assert.match(engine, /di bawah minimum notional/);
+    assert.match(engine, /clippedOrderAmountIdr/);
   });
 });

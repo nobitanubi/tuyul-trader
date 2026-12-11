@@ -79,7 +79,7 @@ describe('ctrl Pengguna akordeon + aliran katalog Trial', () => {
     assert.match(control, /aria-controls=\{detailId\}/);
     assert.match(control, /data\.packages\?\.find\(\(pkg\) => pkg\.key === "trial"\)/);
     assert.match(control, /trialButtonAvailable = trialPackageActive && u\.trial\?\.status === "available"/);
-    assert.match(control, /Aktifkan paket trial/);
+    assert.match(control, /Periksa kesiapan trial/);
     assert.match(control, /\/trial\/activate/);
     assert.doesNotMatch(control, /ctrl-feature-list|FEATURE_LABELS/);
     for (const chip of ['Worker 24 jam', 'Backtest lanjutan', 'Analitik lanjutan', 'Ekspor JSON', 'Web Push']) {
@@ -87,7 +87,8 @@ describe('ctrl Pengguna akordeon + aliran katalog Trial', () => {
       assert.doesNotMatch(userSection, new RegExp(chip), chip);
     }
     const profile = read('src/web/pages/Profile.tsx');
-    assert.match(profile, /trial\?\.buttonAvailable/);
+    // Tahap 5: tombol klien nonaktif selama canActivate false (bukan klik lalu 423).
+    assert.match(profile, /trial\?\.canActivate/);
     assert.match(profile, /\/api\/entitlement\/trial-live\/activate/);
     assert.match(profile, /Aktifkan paket trial/);
   });

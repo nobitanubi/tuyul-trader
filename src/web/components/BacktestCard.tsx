@@ -30,6 +30,16 @@ const ASSUMPTION_PRESENTATION: { match: string; title: string; text: string }[] 
     text: "Strategi, fee taker 0,10%, spread, dan slippage sama seperti engine paper.",
   },
   {
+    match: "Timescale:",
+    title: "Timescale",
+    text: "Interval 1m adalah basis yang sama dengan entry live (candle tertutup). Interval lain berarti jendela indikator berdurasi lain dan hasilnya tidak langsung sebanding dengan live; bukti edge hanya dari 1m.",
+  },
+  {
+    match: "TP/SL beku",
+    title: "TP/SL beku",
+    text: "TP/SL, ambang entry, dan grid band dibekukan selama backtest (parameter yang diisi, atau profil dasar strategi+risiko) dan tidak berubah mengikuti volatilitas candle.",
+  },
+  {
     match: "harga close candle",
     title: "Harga yang dinilai",
     text: "Hanya harga penutupan (close) tiap candle yang dinilai. Sentuhan TP/SL di tengah candle (high/low) tidak disimulasikan.",
@@ -57,10 +67,12 @@ export function BacktestCard() {
   const [pair, setPair] = useState(saved.pair ?? "BTC/USDT");
   const [strategy, setStrategy] = useState<Strategy>(saved.strategy ?? "scalping");
   const [risk, setRisk] = useState<Risk>(saved.risk ?? "sedang");
-  const [interval, setIntervalValue] = useState(saved.interval ?? "15m");
+  const [interval, setIntervalValue] = useState(saved.interval ?? "1m");
   const [limit, setLimit] = useState(saved.limit ?? 500);
   const [capitalIdr, setCapitalIdr] = useState(saved.capitalIdr ?? 10_000_000);
   const [source, setSource] = useState(saved.source ?? "mainnet");
+  const [takeProfitPct, setTakeProfitPct] = useState("");
+  const [stopLossPct, setStopLossPct] = useState("");
   const [result, setResult] = useState<BacktestResult | null>(saved.result ?? null);
   useEffect(() => {
     try { sessionStorage.setItem(BACKTEST_STATE_KEY, JSON.stringify({ pair, strategy, risk, interval, limit, capitalIdr, source, result } satisfies BacktestState)); } catch { /* penyimpanan penuh/nonaktif: hasil tetap di state halaman */ }
@@ -87,6 +99,8 @@ export function BacktestCard() {
         pair: pair.trim().toUpperCase(), strategy, risk, interval, source,
         limit: advancedAllowed ? limit : Math.min(limit, 500),
         capitalIdr,
+        ...(takeProfitPct.trim() ? { takeProfitPct: Number(takeProfitPct.replace(",", ".")) } : {}),
+        ...(stopLossPct.trim() ? { stopLossPct: Number(stopLossPct.replace(",", ".")) } : {}),
         walkForward: advancedAllowed,
         ...(advancedAllowed ? { folds: 4 } : {}),
       });
@@ -146,7 +160,7 @@ export function BacktestCard() {
             value={interval}
             ariaLabel="Interval candle backtest"
             onChange={setIntervalValue}
-            options={["1m", "5m", "15m", "1h", "4h", "1d"].map((v) => ({ value: v, label: v }))}
+            options={["1m", "5m", "15m", "1h", "4h", "1d"].map((v) => ({ value: v, label: v === "1m" ? "1m · sama dengan entry live" : `${v} · timescale berbeda` }))}
           />
         </label>
         <label className="field">
@@ -162,6 +176,14 @@ export function BacktestCard() {
               disabledReason: advancedReason,
             }))}
           />
+        </label>
+        <label className="field">
+          TP bersih bot (%) · opsional
+          <input value={takeProfitPct} onChange={(e) => setTakeProfitPct(e.target.value)} placeholder="kosong = profil dasar" inputMode="decimal" />
+        </label>
+        <label className="field">
+          SL kotor bot (%) · opsional
+          <input value={stopLossPct} onChange={(e) => setStopLossPct(e.target.value)} placeholder="kosong = profil dasar" inputMode="decimal" />
         </label>
         <label className="field">
           Modal simulasi (Rp)
@@ -185,6 +207,10 @@ export function BacktestCard() {
             {result.pair} • {result.candleCount} candle {result.interval} •{" "}
             {result.from?.slice(0, 10)} s.d. {result.to?.slice(0, 10)} • {result.sourceLabel ?? result.source}
             {result.fallbackReason ? ` • fallback: ${result.fallbackReason}` : ""}
+            {result.timescale ? <> • {result.timescale.label}</> : null}
+            {result.takeProfitPct != null && result.stopLossPct != null
+              ? <> • TP/SL beku {result.takeProfitPct}% / {result.stopLossPct}% ({result.tpSlSource === "parameter" ? "parameter" : "profil dasar"})</>
+              : null}
           </p>
           {result.edge && <p className="notice" role="status">Bukti edge: <strong>{result.edge.status.replaceAll("_", " ")}</strong> — {result.edge.reasons.join(" ")}</p>}
           {result.closedTrades < 30 && <p className="notice err" role="status">Belum cukup data: trade tertutup kurang dari 30, angka di bawah belum layak dijadikan bukti.</p>}

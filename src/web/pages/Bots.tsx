@@ -8,11 +8,74 @@ import Backtest from "./Backtest";
 import { MoneyInput } from "../components/MoneyInput";
 import { ConfirmDialog, CustomSelect, NumberField, SearchField } from "../components/controls";
 import { strategyExitLevels } from "../../shared/strategy";
+import { rewardRiskNet, tpSlFloorError } from "../../shared/execution";
+import { sizedOrderPct } from "../../shared/risk";
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, LockIcon, PieIcon, PlayIcon, PlusIcon, SearchIcon, SlidersIcon, StopIcon, TargetIcon, TrendDownIcon, TrendUpIcon } from "../components/icons";
 import { QuotaSplit } from "../components/entitlement";
 import { pairsFromAssetConfig, readSelectedAssets } from "../asset-config";
 
 
+
+
+/**
+ * Ringkasan risiko bersih form Atur & Detail: rasio reward/risk
+ * bersih, win-rate impas, ukuran order sizing target kerugian, dan
+ * risiko maks per trade (% modal + Rp). Angka dari fungsi shared
+ * yang sama dengan engine (estimasi biaya keluar baseline).
+ */
+function RiskSummary({
+  strategy, risk, capitalIdr, takeProfitPct, stopLossPct,
+}: {
+  strategy: Strategy;
+  risk: Risk;
+  capitalIdr: number;
+  takeProfitPct: number;
+  stopLossPct: number;
+}) {
+  const valid = Number.isFinite(takeProfitPct) && takeProfitPct > 0
+    && Number.isFinite(stopLossPct) && stopLossPct > 0;
+  if (!valid) {
+    return (
+      <p className="muted small field-wide" role="status">
+        Isi TP bersih dan SL kotor untuk melihat rasio reward/risk bersih dan risiko maks per trade.
+      </p>
+    );
+  }
+  const rr = rewardRiskNet(takeProfitPct, stopLossPct);
+  const sizing = sizedOrderPct({
+    strategy, risk, stopLossPct,
+    capitalIdr: Number.isFinite(capitalIdr) && capitalIdr > 0 ? capitalIdr : undefined,
+  });
+  const fmtPct = (v: number, d = 2) =>
+    `${v.toLocaleString("id-ID", { maximumFractionDigits: d })}%`;
+  const weak = rr.ratio !== null && rr.ratio < 1.2;
+  return (
+    <section className="risk-summary field-wide" aria-label="Ringkasan risiko bersih">
+      <p>
+        Rasio reward/risk bersih{" "}
+        <strong>{rr.ratio === null ? "—" : `${rr.ratio.toLocaleString("id-ID", { maximumFractionDigits: 2 })} : 1`}</strong>
+        {" "}(TP bersih +{fmtPct(rr.netRewardPct)} vs rugi bersih estimasi −{fmtPct(rr.netRiskPct)} saat SL)
+        {rr.breakevenWinRatePct !== null && (
+          <> · win-rate impas ±{fmtPct(rr.breakevenWinRatePct, 0)}</>
+        )}
+      </p>
+      <p>
+        Ukuran order maks {fmtPct(sizing.sizePct)} modal
+        {sizing.orderAmountIdr !== null && <> ({rp(sizing.orderAmountIdr)})</>}
+        {" "}· risiko maks per trade {fmtPct(sizing.maxLossPctOfCapital, 3)} modal
+        {sizing.maxLossIdr !== null && <> ({rp(sizing.maxLossIdr)})</>}
+        {" "}bila SL tersentuh. SL melebar = ukuran otomatis mengecil.
+      </p>
+      {weak && (
+        <p className="notice err" role="alert">
+          Peringatan: rasio bersih di bawah 1,2 : 1 — target profit bersih terlalu
+          dekat dibanding rugi bersih saat SL; win-rate impas tinggi dan biaya
+          transaksi mudah menghabiskan hasil. Pertimbangkan TP lebih jauh atau SL lebih rapat (tetap ≥ 0,25%).
+        </p>
+      )}
+    </section>
+  );
+}
 
 /**
  * Rekomendasi cerdas berbasis indikator aset (aturan/indikator dari
@@ -131,9 +194,12 @@ function StrategySection({
             <p>
               Mengikuti tren yang terkonfirmasi indikator (SMA, RSI, momentum,
               volatilitas): tren naik membuka Long, tren turun membuka Short
-              paper. Cocok saat pasar bergerak searah; target dasar profit
-              0,6% dan stop-loss 0,3%, disesuaikan volatilitas aset dan risiko,
-              dengan kunci profit bertahap serta jeda antartransaksi.
+              paper. Cocok saat pasar bergerak searah; target dasar TP
+              bersih 0,6% (setelah fee + spread/slippage keluar) dan SL
+              kotor 0,3% (rugi bersih estimasi ±0,43%), disesuaikan
+              volatilitas aset dan risiko, dengan kunci profit bersih
+              bertahap, ukuran order berbasis target kerugian, serta
+              cooldown waktu (5 menit setelah TP, 15 menit setelah SL).
             </p>
           </div>
           <div className="strategy-learn-item">
@@ -142,20 +208,23 @@ function StrategySection({
               Memanfaatkan harga yang bergerak menyamping dalam rentang:
               membuka Long di bawah harga tengah saat penurunan berhenti, atau
               Short paper di atas harga tengah saat kenaikan berhenti. Cocok
-              untuk pasar sideways; target dasar profit 0,9% dan stop-loss
-              0,45%, disesuaikan volatilitas aset dan risiko. Risikonya harga
-              menembus rentang dan terus bergerak melawan posisi.
+              untuk pasar sideways; target dasar TP bersih 0,9% dan SL
+              kotor 0,45%, disesuaikan volatilitas aset dan risiko. Level
+              berikutnya hanya pada kelipatan band berikutnya, exit band
+              hanya bila tranche untung bersih minimum 0,05%. Risikonya
+              harga menembus rentang dan terus bergerak melawan posisi.
             </p>
           </div>
           <div className="strategy-learn-item">
             <h4>DCA</h4>
             <p>
-              Akumulasi Long bertahap mengikuti jadwal, dengan ukuran lebih
-              besar saat harga turun di bawah rata-rata. Cocok untuk rencana
-              lebih panjang atau pasar sangat volatil, bukan mengejar gerakan
-              cepat; target dasar profit 10% dan stop-loss 8%, diskalakan oleh
-              risiko. Modal bisa tertahan lebih lama dan pembelian bertahap
-              tidak menjamin harga akan pulih.
+              Akumulasi Long bertahap tiap 5 menit, maks 5 tranche per
+              episode, averaging ditunda saat downtrend terkonfirmasi dan
+              berhenti setelah partial take-profit. Ukuran berbasis target
+              kerugian (dasar ±4,9% modal per beli pada SL 8%, dip bisa
+              1,5x dalam cap). Target dasar TP bersih 10% dan SL kotor 8%,
+              diskalakan oleh risiko. Modal bisa tertahan lebih lama dan
+              pembelian bertahap tidak menjamin harga akan pulih.
             </p>
           </div>
           <div className="strategy-learn-item strategy-risk-learn">
@@ -210,6 +279,9 @@ export default function Bots({
   const [showBotSearch, setShowBotSearch] = useState(false);
   const [showBotFilter, setShowBotFilter] = useState(false);
   const [confirmKillSwitch, setConfirmKillSwitch] = useState(false);
+  const [cancelTargetBot, setCancelTargetBot] = useState<Bot | null>(null);
+  const [pendingResolve, setPendingResolve] = useState<{ bot: Bot; orderId: number } | null>(null);
+  const [confirmNotExecuted, setConfirmNotExecuted] = useState(false);
   const [killBusy, setKillBusy] = useState(false);
   const [showBacktestPage, setShowBacktestPage] = useState(false);
   // Satu blok gabungan pengaturan + detail per bot.
@@ -303,7 +375,7 @@ export default function Bots({
       onKillSwitchChange(res.killSwitch);
       setNotice(
         res.killSwitch
-          ? "Stop global aktif: tick berikutnya tidak mengambil keputusan trading baru. Tekan Jalankan Semua Bot untuk mengizinkannya lagi."
+          ? "Stop global aktif: tick otomatis beku (entry dan exit otomatis tidak jalan). Stop Darurat dan tutup manual per bot tetap bisa tanpa menjalankan semua bot. Tekan Jalankan Semua Bot untuk mengizinkan tick lagi."
           : "Stop global dimatikan. Tick berikutnya kembali mengikuti status dan aturan tiap bot.",
       );
     } catch (e) {
@@ -495,7 +567,9 @@ export default function Bots({
         setNotice(
           updated.status === "aktif"
             ? `Bot ${updated.pair} diaktifkan.`
-            : `Bot ${updated.pair} dijeda.`,
+            : updated.openPosition
+              ? `Bot ${updated.pair} jeda — entry berhenti, exit posisi tetap dikawal TP/SL/trailing${killSwitch ? " (tetapi exit otomatis beku selama Stop global aktif)" : ""}.`
+              : `Bot ${updated.pair} jeda — entry berhenti, tidak ada posisi terbuka.`,
         );
       } finally {
         setBusy(null);
@@ -514,25 +588,38 @@ export default function Bots({
       try {
         const { bot: updated, emergencyClose, closeOnTarget } = await api.post<{
           bot: Bot;
-          emergencyClose: { realizedPnlIdr: number } | null;
+          emergencyClose: {
+            realizedPnlIdr: number;
+            remainingQuantity?: number;
+            exitOnly?: boolean;
+          } | null;
           closeOnTarget: { takeProfitPct: number; stopLossPct: number } | null;
         }>(`/api/bots/${bot.id}/emergency-stop`, { mode });
         replaceBot(updated);
         setEmergencyBotId(null);
         setNotice(
           closeOnTarget
-            ? `Bot ${updated.pair} tidak membuka posisi baru. Posisi ditutup saat TP +${closeOnTarget.takeProfitPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}% atau SL -${closeOnTarget.stopLossPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%, lalu bot terkunci.`
-            : emergencyClose
-              ? `Bot ${updated.pair} stop darurat: posisi ditutup (${rpSigned(emergencyClose.realizedPnlIdr)}) dan bot terkunci.`
-              : `Bot ${updated.pair} kena stop darurat dan terkunci.`,
+            ? `Bot ${updated.pair} tidak membuka posisi baru. Posisi ditutup saat TP bersih +${closeOnTarget.takeProfitPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}% atau SL kotor -${closeOnTarget.stopLossPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%, lalu bot terkunci.`
+            : emergencyClose && (emergencyClose.remainingQuantity ?? 0) > 0
+              ? `Bot ${updated.pair} stop darurat sebagian: sisa posisi ${emergencyClose.remainingQuantity!.toLocaleString("id-ID", { maximumFractionDigits: 8 })} ${updated.pair.split("/")[0]} masih terbuka dan dikawal exit-only (TP/SL/trailing) sampai flat (${rpSigned(emergencyClose.realizedPnlIdr)} terealisasi). Bot belum terkunci penuh.`
+              : emergencyClose
+                ? `Bot ${updated.pair} stop darurat: posisi ditutup (${rpSigned(emergencyClose.realizedPnlIdr)}) dan bot terkunci.`
+                : `Bot ${updated.pair} kena stop darurat dan terkunci.`,
         );
       } finally {
         setBusy(null);
       }
     });
 
-  const botAction = (bot: Bot, action: "reactivate") =>
-    run(async () => {
+  const botAction = (bot: Bot, action: "reactivate") => {
+    // Tutup saat target: mengaktifkan lagi = membatalkan mode target
+    // dan bot bisa membuka posisi baru. Wajib konfirmasi eksplisit,
+    // bukan diam-diam resume entry.
+    if (bot.closeOnTarget && !bot.emergencyStopped) {
+      setCancelTargetBot(bot);
+      return;
+    }
+    return run(async () => {
       setBusy(bot.id);
       try {
         const { bot: updated } = await api.post<{ bot: Bot }>(
@@ -544,15 +631,60 @@ export default function Bots({
         setBusy(null);
       }
     });
+  };
+
+  const confirmCancelTarget = (bot: Bot) =>
+    run(async () => {
+      setBusy(bot.id);
+      try {
+        const { bot: updated } = await api.post<{ bot: Bot }>(
+          `/api/bots/${bot.id}/reactivate`,
+          { confirmCancelCloseOnTarget: true },
+        );
+        replaceBot(updated);
+        setCancelTargetBot(null);
+        setNotice(`Mode tutup saat target bot ${updated.pair} dibatalkan; bot aktif dan bisa membuka posisi baru lagi.`);
+      } finally {
+        setBusy(null);
+      }
+    });
+
+  const resolvePending = (
+    bot: Bot, orderId: number,
+    action: "retry" | "mark-not-executed",
+  ) =>
+    run(async () => {
+      setBusy(bot.id);
+      try {
+        const result = await api.post<{ resolved: boolean; message: string }>(
+          `/api/bots/${bot.id}/pending-orders/${orderId}/resolve`,
+          action === "mark-not-executed"
+            ? { action, confirmNotExecuted }
+            : { action },
+        );
+        setPendingResolve(null);
+        setConfirmNotExecuted(false);
+        setNotice(result.message);
+        await reload();
+      } finally {
+        setBusy(null);
+      }
+    });
 
 
   const closePartial = (bot: Bot, pctClose: number) => run(async () => {
     setBusy(bot.id);
     try {
-      const { bot: updated, closedPosition } = await api.post<{ bot: Bot; closedPosition: { realizedPnlIdr: number } | null }>(
-        `/api/bots/${bot.id}/close-position`, { pct: pctClose });
+      const { bot: updated, closedPosition } = await api.post<{
+        bot: Bot;
+        closedPosition: { realizedPnlIdr: number; remainingQuantity?: number } | null;
+      }>(`/api/bots/${bot.id}/close-position`, { pct: pctClose });
       replaceBot(updated);
-      setNotice(`Posisi ${updated.pair} ditutup ${pctClose}%${closedPosition ? ` (${rpSigned(closedPosition.realizedPnlIdr)})` : ""}. Bot tidak terkunci.`);
+      setNotice(
+        closedPosition && (closedPosition.remainingQuantity ?? 0) > 0
+          ? `Posisi ${updated.pair} ditutup sebagian (${rpSigned(closedPosition.realizedPnlIdr)}), sisa ${closedPosition.remainingQuantity!.toLocaleString("id-ID", { maximumFractionDigits: 8 })} ${updated.pair.split("/")[0]} masih terbuka.${updated.emergencyExitOnly ? " Sisa dikawal exit-only sampai flat, bot belum terkunci penuh." : " Bot tidak terkunci."}`
+          : `Posisi ${updated.pair} ditutup ${pctClose}%${closedPosition ? ` (${rpSigned(closedPosition.realizedPnlIdr)})` : ""}.${updated.emergencyStopped ? " Sisa Stop Darurat flat, bot kini terkunci." : " Bot tidak terkunci."}`,
+      );
     } finally { setBusy(null); }
   });
 
@@ -587,12 +719,14 @@ export default function Bots({
         throw new Error("Modal harus lebih dari Rp0.");
       const takeProfitPct = Number(editTakeProfit.replace(",", "."));
       const stopLossPct = Number(editStopLoss.replace(",", "."));
-      if (!Number.isFinite(takeProfitPct) || takeProfitPct < 0.01 || takeProfitPct > 100)
-        throw new Error("Take Profit (TP) harus antara 0,01–100%.");
-      if (!Number.isFinite(stopLossPct) || stopLossPct < 0.01 || stopLossPct > 100)
-        throw new Error("Stop Loss (SL) harus antara 0,01–100%.");
+      if (!Number.isFinite(takeProfitPct) || takeProfitPct <= 0 || takeProfitPct > 100)
+        throw new Error("Take Profit (TP) bersih harus antara 0,25–100% (lantai biaya roundtrip).");
+      if (!Number.isFinite(stopLossPct) || stopLossPct <= 0 || stopLossPct > 100)
+        throw new Error("Stop Loss (SL) kotor harus antara 0,25–100% (lantai biaya roundtrip).");
       if (!(takeProfitPct > stopLossPct))
-        throw new Error("Take Profit (TP) harus lebih besar dari Stop Loss (SL).");
+        throw new Error("Take Profit (TP) bersih harus lebih besar dari Stop Loss (SL) kotor.");
+      const floorError = tpSlFloorError(takeProfitPct, stopLossPct);
+      if (floorError) throw new Error(floorError);
       setBusy(bot.id);
       try {
         const { bot: updated } = await api.patch<{ bot: Bot }>(`/api/bots/${bot.id}`, {
@@ -667,7 +801,7 @@ export default function Bots({
           </div>
           <div className="kv">
             <dt>Aktif</dt>
-            <dd className="kpi-value pos">{num(killSwitch ? 0 : data.summary.active)}</dd>
+            <dd className="kpi-value pos">{num(data.summary.active)}{killSwitch ? <span className="kv-sub kv-sub-muted">stop global aktif</span> : null}</dd>
           </div>
           <div className="kv">
             <dt>Total Profit/Loss</dt>
@@ -679,6 +813,63 @@ export default function Bots({
       </section>
 
 
+      {data.marketData && (
+        <p className="muted small" aria-label="Umur data kurs">
+          Kurs USD/IDR {data.marketData.usdIdrRate !== null
+            ? `Rp${num(Math.round(data.marketData.usdIdrRate))}`
+            : "tidak tersedia"}
+          {data.marketData.fxDate ? ` · referensi ${data.marketData.fxDate}` : ""}
+          {data.marketData.fxReferenceAgeMs !== null
+            ? ` · umur referensi ${Math.floor(data.marketData.fxReferenceAgeMs / 3_600_000)} jam`
+            : data.marketData.fxSource === "env" ? " · override operator, umur tidak diketahui" : ""}
+          {data.marketData.fxAgeMs !== null && data.marketData.fxSource === "frankfurter"
+            ? ` · diambil ${Math.floor(data.marketData.fxAgeMs / 60_000)} menit lalu`
+            : ""}
+          . Harga/kurs basi membuat tick dilewati, bukan memakai angka lama.
+        </p>
+      )}
+
+      {data.bots.some((b) => (b.pendingOrders?.length ?? 0) > 0) && (
+        <section className="card" aria-label="Order pending belum tuntas">
+          <h2 className="card-title">Order pending — rekonsiliasi</h2>
+          <p className="muted small">
+            Order testnet berikut belum tuntas di Binance. Bot ditahan dari
+            order baru dan tidak bisa dihapus sampai tuntas, supaya fill
+            tidak yatim. Rekonsiliasi otomatis jalan tiap tick bila
+            kredensial tersedia dan tidak butuh harga/kurs.
+          </p>
+          {data.bots.flatMap((bot) => (bot.pendingOrders ?? []).map((order) => (
+            <div key={order.id} className="pending-order-row">
+              <p>
+                <strong>{bot.pair}</strong> {order.side} · status {order.status}
+                {" · "}umur {Math.floor(order.ageMs / 60_000)} menit
+                {order.appliedExecutedQuantity > 0
+                  ? ` · sudah terisi sebagian ${order.appliedExecutedQuantity}`
+                  : " · belum ada fill diterapkan"}
+              </p>
+              <div className="pending-order-actions">
+                <button
+                  type="button" className="btn btn-primary"
+                  disabled={busy === bot.id}
+                  onClick={() => void resolvePending(bot, order.id, "retry")}
+                >
+                  Coba rekonsiliasi lagi
+                </button>
+                {order.appliedExecutedQuantity <= 0 && (
+                  <button
+                    type="button" className="btn btn-ghost"
+                    disabled={busy === bot.id}
+                    onClick={() => { setPendingResolve({ bot, orderId: order.id }); setConfirmNotExecuted(false); }}
+                  >
+                    Tandai tidak masuk Binance
+                  </button>
+                )}
+              </div>
+            </div>
+          )))}
+        </section>
+      )}
+
       <section className="card capital-card" aria-label="Modal terpakai dan posisi terbuka">
         <div className="capital-head">
           <span className="capital-head-icon" aria-hidden><PieIcon /></span>
@@ -686,9 +877,9 @@ export default function Bots({
           <span className="capital-open-count">{num(openBots.length)} posisi</span>
         </div>
         <dl className="kv-grid kv-grid-3 capital-summary">
-          <div className="kv"><dt>Saldo hasil transaksi</dt><dd>{data.summary.accountEquityIdr == null ? "—" : rp(data.summary.accountEquityIdr)}</dd></div>
+          <div className="kv"><dt>Ekuitas mark-to-market{data.summary.equityPnlRealtime === false ? " (harga basi)" : ""}</dt><dd>{data.summary.accountEquityIdr == null ? "—" : rp(data.summary.accountEquityIdr)}</dd></div>
           <div className="kv"><dt>Modal dipakai bot</dt><dd>{data.summary.reservedCapitalIdr == null ? "—" : rp(data.summary.reservedCapitalIdr)}</dd></div>
-          <div className="kv"><dt>Sisa modal tersedia</dt><dd className={(data.summary.availableCapitalIdr ?? 0) < 0 ? "neg" : "pos"}>{data.summary.availableCapitalIdr == null ? "—" : rp(data.summary.availableCapitalIdr)}</dd></div>
+          <div className="kv"><dt>Sisa modal tersedia (MTM)</dt><dd className={(data.summary.availableCapitalIdr ?? 0) < 0 ? "neg" : "pos"}>{data.summary.availableCapitalIdr == null ? "—" : rp(data.summary.availableCapitalIdr)}</dd></div>
         </dl>
         {data.summary.accountEquityIdr != null && data.summary.accountEquityIdr > 0 && data.summary.reservedCapitalIdr != null && (() => {
           const usedPct = Math.min(100, Math.max(0, (data.summary.reservedCapitalIdr / data.summary.accountEquityIdr) * 100));
@@ -701,6 +892,11 @@ export default function Bots({
             </div>
           );
         })()}
+        <p className="muted small">
+          Ekuitas mark-to-market = modal disetor + hasil terealisasi + belum terealisasi harga kini; unrealized loss mengurangi sisa modal.
+          {data.summary.exposureIdr != null && <> Eksposur posisi terbuka {rp(data.summary.exposureIdr)}{data.summary.exposurePctOfEquity != null ? ` (${pctPlain(data.summary.exposurePctOfEquity)} ekuitas, cap ${data.summary.maxExposurePct ?? 80}%; short dihitung biaya buyback kini)` : ""}. Order yang melewati sisa cap dipotong ke sisa cap, bukan ditolak utuh.</>}
+          {data.summary.equityPnlRealtime === false && <> Harga posisi terbuka sedang basi/tidak tersedia: pembuatan bot &amp; kenaikan modal ditahan sampai harga realtime kembali.</>}
+        </p>
         {entitlement ? (
           <>
             <p className="muted small">Paket {entitlement.tier.label} · kuota bot terpisah per environment:</p>
@@ -971,7 +1167,7 @@ export default function Bots({
                           {bot.openPosition.unrealizedPnlIdr == null ? "—" : rpSigned(bot.openPosition.unrealizedPnlIdr)}
                         </span>
                       </p>
-                      <p className="muted small">Pilih persentase posisi yang ingin ditutup sekarang. Tutup sebagian tidak mengunci bot.</p>
+                      <p className="muted small">Pilih persentase posisi yang ingin ditutup sekarang. Tutup manual (sebagian maupun 100%) tidak mengunci bot{bot.emergencyExitOnly ? ", kecuali sisa Stop Darurat yang flat memang mengunci bot" : ""} dan tetap bisa saat Stop global aktif tanpa menjalankan semua bot.</p>
                       <div className="manual-close-actions" role="group" aria-label="Pilih persentase tutup posisi manual">
                         {[25, 50, 100].map((pctClose) => (
                           <button
@@ -1001,6 +1197,11 @@ export default function Bots({
                       data={editRecommendation}
                       onApply={applyEditRecommendation}
                     />
+                    {bot.openPosition && (
+                      <p className="notice err field-wide" role="status">
+                        Posisi {bot.openPosition.direction} terbuka: strategi, risiko, dan TP/SL terkunci selama episode (exit protektif &amp; tutup manual tetap bisa dengan nilai beku). Modal tidak bisa diturunkan di bawah nilai posisi terpakai{bot.riskState ? ` (${rp(Math.max(bot.riskState.deployedCostIdr, bot.riskState.exposureIdr ?? 0))})` : ""}; ubah pengaturan lain setelah posisi flat.
+                      </p>
+                    )}
                     <label className="field">
                       <span>Modal (Rp)</span>
                       <MoneyInput value={editCapital} onChange={setEditCapital} placeholder="1.000.000" />
@@ -1009,6 +1210,7 @@ export default function Bots({
                       <span>Strategi</span>
                       <CustomSelect
                         ariaLabel="Strategi"
+                        disabled={Boolean(bot.openPosition)}
                         value={editStrategy}
                         options={[
                           { value: "scalping", label: "Scalping" },
@@ -1022,6 +1224,7 @@ export default function Bots({
                       <span>Risiko</span>
                       <CustomSelect
                         ariaLabel="Risiko"
+                        disabled={Boolean(bot.openPosition)}
                         value={editRisk}
                         options={[
                           { value: "rendah", label: "Rendah" },
@@ -1040,9 +1243,10 @@ export default function Bots({
                       />
                     </label>
                     <label className="field">
-                      <span>Take Profit / TP (%)</span>
+                      <span>Take Profit / TP bersih (%)</span>
                       <NumberField
-                        ariaLabel="Take Profit TP persen"
+                        ariaLabel="Take Profit TP bersih persen"
+                        disabled={Boolean(bot.openPosition)}
                         min={0}
                         max={100}
                         step={0.1}
@@ -1051,9 +1255,10 @@ export default function Bots({
                       />
                     </label>
                     <label className="field">
-                      <span>Stop Loss / SL (%)</span>
+                      <span>Stop Loss / SL kotor (%)</span>
                       <NumberField
-                        ariaLabel="Stop Loss SL persen"
+                        ariaLabel="Stop Loss SL kotor persen"
+                        disabled={Boolean(bot.openPosition)}
                         min={0}
                         max={100}
                         step={0.1}
@@ -1062,8 +1267,15 @@ export default function Bots({
                       />
                     </label>
                     <p className="muted small field-wide">
-                      TP/SL terisi otomatis saat risiko dipilih dan bisa diedit manual; edit manual tidak ditimpa kecuali risiko diganti lagi.
+                      TP = target profit bersih setelah fee + spread/slippage keluar. SL = jarak harga kotor dari harga pokok (protektif, tidak digeser biaya); rugi bersih estimasi = SL + biaya keluar ±0,13%. TP/SL terisi otomatis saat risiko dipilih dan bisa diedit manual (minimal 0,25%, lantai biaya roundtrip); edit manual tidak ditimpa kecuali risiko diganti lagi.
                     </p>
+                    <RiskSummary
+                      strategy={editStrategy}
+                      risk={editRisk}
+                      capitalIdr={editCapital}
+                      takeProfitPct={Number(editTakeProfit.replace(",", "."))}
+                      stopLossPct={Number(editStopLoss.replace(",", "."))}
+                    />
                     <div className="bot-settings-actions">
                       <button
                         type="button"
@@ -1083,7 +1295,7 @@ export default function Bots({
                 </div>
               ) : undefined}
             >
-              <BotActionChart key={`${bot.id}-${bot.pair}`} botId={bot.id} pair={bot.pair} botStatus={bot.status} emergencyStopped={bot.emergencyStopped} globalStopped={killSwitch === true} />
+              <BotActionChart key={`${bot.id}-${bot.pair}`} botId={bot.id} pair={bot.pair} botStatus={bot.status} emergencyStopped={bot.emergencyStopped} emergencyExitOnly={bot.emergencyExitOnly} globalStopped={killSwitch === true} />
             </BotCard>
             </div>
           ))}
@@ -1132,6 +1344,64 @@ export default function Bots({
         )}
         </>
       )}
+      {cancelTargetBot && (
+        <div className="asset-modal-backdrop" role="presentation">
+          <div className="asset-modal live-modal" role="dialog" aria-modal="true" aria-label="Batalkan tutup saat target">
+            <h2>Batalkan tutup saat target?</h2>
+            <p>
+              Bot {cancelTargetBot.pair} sedang menunggu TP/SL untuk menutup
+              posisi lalu terkunci. Membatalkannya membuat bot aktif lagi dan
+              bisa membuka posisi baru. Posisi terbuka tidak ditutup oleh
+              pembatalan ini.
+            </p>
+            <div className="live-modal-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => setCancelTargetBot(null)}>Tidak jadi</button>
+              <button
+                type="button" className="btn btn-primary"
+                disabled={busy === cancelTargetBot.id}
+                onClick={() => void confirmCancelTarget(cancelTargetBot)}
+              >
+                Ya, batalkan mode target
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingResolve && (
+        <div className="asset-modal-backdrop" role="presentation">
+          <div className="asset-modal live-modal" role="dialog" aria-modal="true" aria-label="Tandai order tidak masuk Binance">
+            <h2>Tandai tidak masuk Binance?</h2>
+            <p>
+              Hanya lakukan ini bila kamu sudah memeriksa Binance Testnet dan
+              order {pendingResolve.bot.pair} ini memang tidak pernah masuk.
+              Fill tidak dikarang; order ditandai gagal dan bot bebas dari
+              tahan pending. Bila order ternyata masuk, posisi bisa tidak
+              tercatat — rekonsiliasi dengan kredensial yang dipulihkan
+              adalah jalur yang aman.
+            </p>
+            <button
+              type="button"
+              className={`btn ${confirmNotExecuted ? "btn-primary" : "btn-ghost"}`}
+              aria-pressed={confirmNotExecuted}
+              onClick={() => setConfirmNotExecuted((v) => !v)}
+            >
+              {confirmNotExecuted ? "✓ " : ""}Saya sudah memeriksa: order tidak pernah masuk Binance
+            </button>
+            <div className="live-modal-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => setPendingResolve(null)}>Batal</button>
+              <button
+                type="button" className="btn btn-danger"
+                disabled={!confirmNotExecuted || busy === pendingResolve.bot.id}
+                onClick={() => void resolvePending(pendingResolve.bot, pendingResolve.orderId, "mark-not-executed")}
+              >
+                Tandai gagal manual
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {emergencyBot && (
         <div
           className="asset-modal-backdrop live-modal-backdrop"
@@ -1206,6 +1476,15 @@ export default function Bots({
             <p className="emergency-choice">
               Pilih: batal, tutup saat target, atau {emergencyBot.openPosition ? "tutup" : "stop"} sekarang?
             </p>
+            {killSwitch && (
+              <p className="muted small" role="status">
+                Stop global sedang aktif dan tetap aktif: Stop Darurat bot ini
+                bisa dijalankan sekarang tanpa menekan Jalankan Semua Bot.
+                “Tutup sekarang” langsung menutup; “Tutup saat target” baru
+                mengeksekusi exit otomatis setelah Stop global dimatikan,
+                karena tick otomatis sedang beku.
+              </p>
+            )}
             <div className="live-modal-actions emergency-actions">
               <button
                 type="button"
@@ -1262,7 +1541,8 @@ export default function Bots({
             <li>Mulai tick berikutnya, engine tidak mengambil keputusan trading baru untuk akun ini: tidak membuka/menambah posisi dan tidak menjalankan exit otomatis (TP/SL, trailing, tutup sebagian, pembalikan tren, atau Tutup saat target).</li>
             <li>Tombol ini tidak menutup posisi yang sudah terbuka.</li>
             <li>Pengecualian: order Testnet yang sudah terkirim sebelum stop dan masih pending/unknown tetap dicek saat tick berjalan bila harga, kurs, dan kredensial tersedia. Fill yang terbukti diterapkan sekali, jadi posisi masih bisa berubah; rekonsiliasi tidak mengirim order baru.</li>
-            <li>Tutup manual lewat Atur &amp; Detail tetap tersedia.</li>
+            <li>Tutup manual lewat Atur &amp; Detail tetap tersedia dan tidak mengunci bot.</li>
+            <li>Stop Darurat per bot juga tetap bisa dijalankan saat stop global aktif, tanpa menekan Jalankan Semua Bot dulu.</li>
             <li>Mengaktifkan stop ini hanya mengubah pengaturan global, bukan status aktif/jeda/terkunci tiap bot. Jalankan Semua Bot mengizinkan tick berikutnya mengikuti status tiap bot lagi.</li>
           </ul>
         )}

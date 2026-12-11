@@ -43,6 +43,7 @@ export const SNAPSHOT_TABLES = [
   "register_attempts",
   "engine_state",
   "ops_heartbeats",
+  "ops_worker_lease",
   "ops_events",
   "recovery_codes",
   "login_history",
@@ -71,22 +72,144 @@ export type Snapshot = Record<string, Record<string, unknown>[]>;
  */
 export const MAX_DECISION_AUDIT_ROWS = 1_500;
 const PRUNED_AUDIT_ACTIONS = new Set(["bot.decision", "price_unavailable"]);
+/**
+ * Retensi snapshot (tahap 5). Snapshot JSONB satu baris dimuat/
+ * dihidrasi/disimpan utuh tiap request, jadi tabel yang tumbuh
+ * tanpa batas harus dipangkas di serializeDb — dengan batas aman:
+ * - orders: order pending/unknown/partially_filled TIDAK pernah
+ *   dipangkas (rekonsiliasi membutuhkannya); order terminal hanya
+ *   disimpan MAX_TERMINAL_ORDERS_PER_BOT terbaru per bot.
+ * - transactions: baris tertutup (SELL/STOP_LOSS/COVER*) adalah
+ *   buku besar Profit/Loss terealisasi (semua total menjumlahkannya)
+ *   sehingga TIDAK dipangkas; baris buka (BUY/SHORT) tertua di atas
+ *   MAX_OPEN_SIDE_TX_PER_USER per akun dipangkas (tidak ikut total
+ *   terealisasi). Batas jujur: ledger tertutup tetap tumbuh; skala
+ *   besar wajib PostgreSQL relasional per baris (lihat README).
+ * - audit_log: keputusan/harga dipangkas seperti sebelumnya; audit
+ *   keamanan (auth/ctrl/trial/payment/security/recovery/totp) tidak
+ *   pernah dipangkas; audit lain dibatasi MAX_OTHER_AUDIT_ROWS.
+ * - notifications: maks 200 terbaru per akun (sama retensi DB).
+ */
+export const MAX_TERMINAL_ORDERS_PER_BOT = 500;
+export const MAX_OPEN_SIDE_TX_PER_USER = 5_000;
+export const MAX_OTHER_AUDIT_ROWS = 5_000;
+export const MAX_NOTIFICATIONS_PER_USER_SNAPSHOT = 200;
+const SECURITY_AUDIT_PREFIXES = [
+  "auth.", "ctrl.", "trial.", "payment.", "security", "recovery", "totp",
+  "account.delete", "kill_switch", "testnet_order_unknown",
+  "pending_order_alert", "pending_order_manual_resolution",
+];
+const isSecurityAudit = (action: string): boolean =>
+  SECURITY_AUDIT_PREFIXES.some((prefix) => action.startsWith(prefix));
+const CLOSED_TX_SIDES = new Set(["SELL", "STOP_LOSS", "COVER", "COVER_STOP_LOSS"]);
+const UNRESOLVED_ORDER_STATUSES = new Set(["pending", "unknown", "partially_filled"]);
 
 export function pruneSnapshotAudit(snapshot: Snapshot): Snapshot {
-  const rows = snapshot.audit_log;
-  if (!Array.isArray(rows) || rows.length <= MAX_DECISION_AUDIT_ROWS) return snapshot;
-  let keptDecisions = 0;
-  const keptReversed: Record<string, unknown>[] = [];
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const row = rows[i];
-    if (PRUNED_AUDIT_ACTIONS.has(String(row.action))) {
-      keptDecisions += 1;
-      if (keptDecisions > MAX_DECISION_AUDIT_ROWS) continue;
+  let out = snapshot;
+  const rows = out.audit_log;
+  if (Array.isArray(rows) && rows.length > MAX_DECISION_AUDIT_ROWS) {
+    let keptDecisions = 0;
+    let keptOther = 0;
+    const keptReversed: Record<string, unknown>[] = [];
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      const action = String(row.action);
+      if (PRUNED_AUDIT_ACTIONS.has(action)) {
+        keptDecisions += 1;
+        if (keptDecisions > MAX_DECISION_AUDIT_ROWS) continue;
+      } else if (!isSecurityAudit(action)) {
+        keptOther += 1;
+        if (keptOther > MAX_OTHER_AUDIT_ROWS) continue;
+      }
+      keptReversed.push(row);
     }
-    keptReversed.push(row);
+    if (keptReversed.length !== rows.length) {
+      out = { ...out, audit_log: keptReversed.reverse() };
+    }
   }
-  if (keptReversed.length === rows.length) return snapshot;
-  return { ...snapshot, audit_log: keptReversed.reverse() };
+  const orders = out.orders;
+  if (Array.isArray(orders) && orders.length > MAX_TERMINAL_ORDERS_PER_BOT) {
+    const terminalByBot = new Map<string, number>();
+    const keptReversed: Record<string, unknown>[] = [];
+    for (let i = orders.length - 1; i >= 0; i--) {
+      const row = orders[i];
+      if (!UNRESOLVED_ORDER_STATUSES.has(String(row.status))) {
+        const botKey = String(row.bot_id ?? "null");
+        const kept = (terminalByBot.get(botKey) ?? 0) + 1;
+        terminalByBot.set(botKey, kept);
+        if (kept > MAX_TERMINAL_ORDERS_PER_BOT) continue;
+      }
+      keptReversed.push(row);
+    }
+    if (keptReversed.length !== orders.length) {
+      out = { ...out, orders: keptReversed.reverse() };
+    }
+  }
+  const txs = out.transactions;
+  if (Array.isArray(txs) && txs.length > MAX_OPEN_SIDE_TX_PER_USER) {
+    const openByUser = new Map<string, number>();
+    const keptReversed: Record<string, unknown>[] = [];
+    for (let i = txs.length - 1; i >= 0; i--) {
+      const row = txs[i];
+      if (!CLOSED_TX_SIDES.has(String(row.side))) {
+        const userKey = String(row.user_id ?? "null");
+        const kept = (openByUser.get(userKey) ?? 0) + 1;
+        openByUser.set(userKey, kept);
+        if (kept > MAX_OPEN_SIDE_TX_PER_USER) continue;
+      }
+      keptReversed.push(row);
+    }
+    if (keptReversed.length !== txs.length) {
+      out = { ...out, transactions: keptReversed.reverse() };
+    }
+  }
+  const notifs = out.notifications;
+  if (Array.isArray(notifs) && notifs.length > MAX_NOTIFICATIONS_PER_USER_SNAPSHOT) {
+    const byUser = new Map<string, number>();
+    const keptReversed: Record<string, unknown>[] = [];
+    for (let i = notifs.length - 1; i >= 0; i--) {
+      const row = notifs[i];
+      const userKey = String(row.user_id ?? "null");
+      const kept = (byUser.get(userKey) ?? 0) + 1;
+      byUser.set(userKey, kept);
+      if (kept > MAX_NOTIFICATIONS_PER_USER_SNAPSHOT) continue;
+      keptReversed.push(row);
+    }
+    if (keptReversed.length !== notifs.length) {
+      out = { ...out, notifications: keptReversed.reverse() };
+    }
+  }
+  return out;
+}
+
+/**
+ * Versi skema snapshot. Worker biner lama yang tidak mengenal skema
+ * lebih baru WAJIB menolak tick (bukan menghidrasi lalu menimpa dan
+ * membuang kolom/tabel yang tidak dikenalnya). Penanda hidup di
+ * settings user_id=0 agar ikut snapshot tanpa tabel baru. Biner
+ * sebelum penanda ini ada tidak bisa mendeteksi dirinya lama —
+ * operator wajib memperbarui worker bersamaan deploy (README).
+ */
+export const SNAPSHOT_SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION_KEY = "tuyulSchemaVersion";
+export function snapshotSchemaVersion(snapshot: Snapshot | null): number {
+  const settings = snapshot?.settings;
+  if (!Array.isArray(settings)) return 0;
+  const row = settings.find(
+    (r) => Number(r.user_id) === 0 && r.key === SCHEMA_VERSION_KEY,
+  );
+  const version = Number(row?.value);
+  return Number.isFinite(version) && version > 0 ? Math.floor(version) : 0;
+}
+export function assertSnapshotSchemaSupported(snapshot: Snapshot | null): void {
+  const version = snapshotSchemaVersion(snapshot);
+  if (version > SNAPSHOT_SCHEMA_VERSION) {
+    throw new Error(
+      `Skema snapshot versi ${version} lebih baru dari yang didukung biner ini ` +
+      `(maks ${SNAPSHOT_SCHEMA_VERSION}). Perbarui worker/server dulu; tick ditolak ` +
+      `agar state tidak ditimpa biner lama.`,
+    );
+  }
 }
 
 export function serializeDb(db: DatabaseSync): Snapshot {
@@ -100,7 +223,18 @@ export function serializeDb(db: DatabaseSync): Snapshot {
       snapshot[table] = []; // tabel belum ada di DB lama
     }
   }
-  return pruneSnapshotAudit(snapshot);
+  const pruned = pruneSnapshotAudit(snapshot);
+  if (Array.isArray(pruned.settings)) {
+    const settings = pruned.settings.filter(
+      (r) => !(Number(r.user_id) === 0 && r.key === SCHEMA_VERSION_KEY),
+    );
+    settings.push({
+      user_id: 0, key: SCHEMA_VERSION_KEY,
+      value: String(SNAPSHOT_SCHEMA_VERSION),
+    });
+    return { ...pruned, settings };
+  }
+  return pruned;
 }
 
 const SAFE_IDENT = /^[a-z_][a-z0-9_]*$/;
@@ -277,7 +411,25 @@ export async function saveSnapshotConditionalVersioned(
   expectedVersion: string | null,
 ): Promise<string | null> {
   if (!expectedVersion) {
-    return saveSnapshot(cfg, snapshot);
+    // Snapshot pertama: insert-if-absent, BUKAN upsert tanpa syarat.
+    // Dua deploy/request pertama bersamaan tidak saling menimpa;
+    // yang kalah konflik dan mengulang dari snapshot pemenang.
+    const updatedAt = new Date().toISOString();
+    const res = await fetch(`${cfg.url}/rest/v1/tuyul_state?select=updated_at`, {
+      method: "POST",
+      headers: {
+        ...supabaseHeaders(cfg),
+        Prefer: "resolution=ignore-duplicates,return=representation",
+      },
+      body: JSON.stringify({ id: 1, data: snapshot, updated_at: updatedAt }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      throw new Error(`Gagal menyimpan state Supabase (HTTP ${res.status}).`);
+    }
+    const rows = (await res.json().catch(() => [])) as { updated_at?: string }[];
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    return rows[0]?.updated_at ?? updatedAt;
   }
   let next = Date.now();
   const prev = new Date(expectedVersion).getTime();
@@ -350,10 +502,36 @@ export type SnapshotPersister = (db: DatabaseSync) => Promise<boolean>;
  * setelah request lain selesai), sehingga niat order/fill bisa
  * gagal tersimpan atau snapshot request lain yang tersimpan.
  */
-const persisterContext = new AsyncLocalStorage<{ fn: SnapshotPersister | null }>();
+export interface ExternalOrderOutcome {
+  idempotencyKey: string;
+  status: "unknown" | "failed";
+  failureReason: string;
+  auditAction: string;
+  auditDetail: string;
+  userId: number;
+}
+
+interface PersisterContextState {
+  fn: SnapshotPersister | null;
+  /** Order eksternal (Binance testnet) sudah dicoba di request/siklus ini. */
+  externalOrderAttempted: boolean;
+  externalOrderKeys: Set<string>;
+  outcomes: Map<string, ExternalOrderOutcome>;
+}
+
+const persisterContext = new AsyncLocalStorage<PersisterContextState>();
 let fallbackPersister: SnapshotPersister | null = null;
+let fallbackExternal: PersisterContextState | null = null;
+function newPersisterState(): PersisterContextState {
+  return {
+    fn: null,
+    externalOrderAttempted: false,
+    externalOrderKeys: new Set(),
+    outcomes: new Map(),
+  };
+}
 export function runWithSnapshotPersisterContext<T>(callback: () => T): T {
-  return persisterContext.run({ fn: null }, callback);
+  return persisterContext.run(newPersisterState(), callback);
 }
 export function setSnapshotPersister(fn: SnapshotPersister | null): void {
   const store = persisterContext.getStore();
@@ -366,6 +544,100 @@ export async function persistSnapshotNow(db: DatabaseSync): Promise<boolean> {
   return fn(db);
 }
 
+/**
+ * Tandai SEBELUM order eksternal dikirim. Pemanggil snapshot
+ * (server/worker) memakai ini untuk TIDAK mengulang handler/tick
+ * saat simpan akhir konflik — pengulangan bisa mengirim order kedua.
+ * Intent pending sudah dipersist sebelum titik ini, jadi hasil order
+ * direkonsiliasi lewat origClientOrderId, bukan order ulang.
+ */
+export function markExternalOrderAttempted(idempotencyKey: string): void {
+  let store = persisterContext.getStore();
+  if (!store) {
+    fallbackExternal ??= newPersisterState();
+    store = fallbackExternal;
+  }
+  store.externalOrderAttempted = true;
+  store.externalOrderKeys.add(idempotencyKey);
+}
+
+/** Catat hasil unknown/failed agar bisa digabung ke snapshot terbaru
+ *  bila simpan akhir konflik (catatan tidak ikut terbuang). */
+export function recordExternalOrderOutcome(outcome: ExternalOrderOutcome): void {
+  let store = persisterContext.getStore();
+  if (!store) {
+    fallbackExternal ??= newPersisterState();
+    store = fallbackExternal;
+  }
+  store.outcomes.set(outcome.idempotencyKey, outcome);
+}
+
+export function externalOrderState(): {
+  attempted: boolean;
+  keys: string[];
+  outcomes: ExternalOrderOutcome[];
+} {
+  const store = persisterContext.getStore() ?? fallbackExternal;
+  if (!store) return { attempted: false, keys: [], outcomes: [] };
+  return {
+    attempted: store.externalOrderAttempted,
+    keys: [...store.externalOrderKeys],
+    outcomes: [...store.outcomes.values()],
+  };
+}
+
+/** Untuk tes lokal tanpa konteks request: bersihkan penanda fallback. */
+export function resetExternalOrderState(): void {
+  fallbackExternal = null;
+  const store = persisterContext.getStore();
+  if (store) {
+    store.externalOrderAttempted = false;
+    store.externalOrderKeys.clear();
+    store.outcomes.clear();
+  }
+}
+
+/**
+ * Gabungkan catatan unknown/failed ke DB snapshot TERBARU (yang
+ * menang konflik): status order pending -> unknown/failed + baris
+ * audit, tanpa menimpa perubahan lain di snapshot itu. Order yang
+ * sudah applied/filled tidak disentuh.
+ */
+export function mergeExternalOrderOutcomes(
+  db: DatabaseSync,
+  outcomes: ExternalOrderOutcome[],
+): void {
+  if (outcomes.length === 0) return;
+  const auditCols = new Set(
+    (db.prepare("PRAGMA table_info(audit_log)").all() as { name: string }[]).map((c) => c.name),
+  );
+  for (const outcome of outcomes) {
+    try {
+      db.prepare(
+        `UPDATE orders SET status = ?, failure_reason = ?
+         WHERE idempotency_key = ? AND status IN ('pending', 'unknown')
+           AND applied_at IS NULL`,
+      ).run(outcome.status, outcome.failureReason, outcome.idempotencyKey);
+    } catch { /* kolom applied_at belum ada di skema sangat lama */ }
+    try {
+      const exists = db.prepare(
+        "SELECT id FROM audit_log WHERE action = ? AND detail = ? LIMIT 1",
+      ).get(outcome.auditAction, outcome.auditDetail);
+      if (!exists) {
+        if (auditCols.has("user_id")) {
+          db.prepare(
+            "INSERT INTO audit_log (user_id, action, detail, created_at) VALUES (?, ?, ?, ?)",
+          ).run(outcome.userId, outcome.auditAction, outcome.auditDetail, new Date().toISOString());
+        } else {
+          db.prepare(
+            "INSERT INTO audit_log (action, detail, created_at) VALUES (?, ?, ?)",
+          ).run(outcome.auditAction, outcome.auditDetail, new Date().toISOString());
+        }
+      }
+    } catch { /* audit best-effort, status order yang utama */ }
+  }
+}
+
 // ------------------------------------------------- gambar terpisah (deploy)
 // Data gambar tidak ikut snapshot: di deploy hidup di tabel privat
 // tuyul_images (migrasi 0002), dimuat ke stored_images in-memory per
@@ -374,7 +646,7 @@ export async function persistSnapshotNow(db: DatabaseSync): Promise<boolean> {
 
 import { ensureImageSchema } from "./images.js";
 
-function referencedImagePaths(db: DatabaseSync): string[] {
+export function referencedImagePaths(db: DatabaseSync): string[] {
   const paths = new Set<string>();
   const collect = (sql: string) => {
     try {
@@ -417,33 +689,56 @@ export async function loadStoredImages(cfg: SupabaseConfig, db: DatabaseSync): P
   }
 }
 
-export async function syncStoredImages(cfg: SupabaseConfig, db: DatabaseSync): Promise<void> {
+/**
+ * Unggah gambar aditif SEBELUM snapshot disimpan: path content-
+ * addressed (sha256) + ignore-duplicates, jadi tidak pernah menimpa
+ * gambar snapshot pemenang dan tidak menghapus apa pun. Snapshot
+ * yang menang selalu menemukan gambarnya sudah ada.
+ */
+export async function uploadStoredImages(cfg: SupabaseConfig, db: DatabaseSync): Promise<void> {
   ensureImageSchema(db);
   const rows = db.prepare("SELECT * FROM stored_images").all() as Record<string, unknown>[];
-  if (rows.length > 0) {
-    const res = await fetch(`${cfg.url}/rest/v1/tuyul_images`, {
-      method: "POST",
-      headers: { ...supabaseHeaders(cfg), Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify(rows),
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) {
-      throw new Error(
-        `Gagal menyimpan gambar Supabase (HTTP ${res.status}). Pastikan migrasi supabase/migrations/0002_tuyul_images.sql sudah dijalankan.`,
-      );
-    }
+  if (rows.length === 0) return;
+  const res = await fetch(`${cfg.url}/rest/v1/tuyul_images`, {
+    method: "POST",
+    headers: { ...supabaseHeaders(cfg), Prefer: "resolution=ignore-duplicates,return=minimal" },
+    body: JSON.stringify(rows),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) {
+    throw new Error(
+      `Gagal menyimpan gambar Supabase (HTTP ${res.status}). Pastikan migrasi supabase/migrations/0002_tuyul_images.sql sudah dijalankan.`,
+    );
   }
-  // Hapus gambar yatim yang tidak lagi dirujuk snapshot.
+}
+
+/**
+ * Pangkas gambar yatim HANYA setelah snapshot sukses tersimpan dan
+ * hanya yang cukup tua (grace): gambar yang baru diunggah request
+ * lain yang snapshot-nya belum tersimpan tidak ikut terhapus.
+ */
+export const IMAGE_ORPHAN_GRACE_MS = 60 * 60_000;
+export async function pruneStoredImages(
+  cfg: SupabaseConfig, db: DatabaseSync, nowMs: number = Date.now(),
+): Promise<void> {
+  ensureImageSchema(db);
   const keep = new Set(referencedImagePaths(db));
-  const listRes = await fetch(`${cfg.url}/rest/v1/tuyul_images?select=path`, {
+  const listRes = await fetch(`${cfg.url}/rest/v1/tuyul_images?select=path,updated_at`, {
     headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(10_000),
   });
   if (!listRes.ok) return;
-  const existing = (await listRes.json()) as { path: string }[];
+  const existing = (await listRes.json()) as { path: string; updated_at?: string }[];
   for (const row of existing) {
     if (keep.has(row.path)) continue;
+    const updatedMs = Date.parse(row.updated_at ?? "");
+    if (!Number.isFinite(updatedMs) || nowMs - updatedMs < IMAGE_ORPHAN_GRACE_MS) continue;
     await fetch(`${cfg.url}/rest/v1/tuyul_images?path=eq.${encodeURIComponent(row.path)}`, {
       method: "DELETE", headers: supabaseHeaders(cfg), signal: AbortSignal.timeout(10_000),
     }).catch(() => undefined);
   }
+}
+
+export async function syncStoredImages(cfg: SupabaseConfig, db: DatabaseSync): Promise<void> {
+  await uploadStoredImages(cfg, db);
+  await pruneStoredImages(cfg, db);
 }

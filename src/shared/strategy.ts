@@ -10,39 +10,90 @@
 // terhadap SMA pendek, dan keluar posisi tidak lagi hanya karena
 // noise kecil (hanya TP/SL atau pembalikan tren yang terkonfirmasi).
 
+import {
+  estimateExitCostPct,
+  MIN_STOP_LOSS_PCT,
+  MIN_TAKE_PROFIT_NET_PCT,
+  netPnlPct,
+} from "./execution.js";
+import { sizedOrderPct } from "./risk.js";
+import { EVAL_INTERVAL_MS, volatilityPerMinutePct } from "./timescale.js";
+
 export type StrategyKind = "scalping" | "dca" | "grid";
 export type Action = "buy" | "sell" | "hold";
 export type Direction = "long" | "short";
+
+/** Satu tranche nyata posisi (grid per level / DCA per beli). */
+export interface PositionTranche {
+  qty: number;
+  /** Harga pokok rata-rata tranche ini (sudah memuat biaya masuk). */
+  avgPrice: number;
+}
 
 export interface Position {
   qty: number;
   avgPrice: number;
   /** Arah posisi; data lama tanpa field ini dianggap long. */
   direction?: Direction;
-  /** Level grid terisi (1..gridLevels); data lama dianggap 1. */
+  /**
+   * Level grid terisi (1..gridLevels); data lama dianggap 1.
+   * Bila tranches ada, level = jumlah tranche (sumber kebenaran),
+   * field ini hanya fallback data lama.
+   */
   level?: number;
+  /** Tranche nyata per level/beli; qty+harga masing-masing. */
+  tranches?: PositionTranche[];
   /** Partial take-profit posisi ini sudah pernah diambil. */
   partialTpDone?: boolean;
-  /** Profit % tertinggi yang pernah dicapai posisi ini (untuk trailing). */
+  /**
+   * Profit KOTOR % tertinggi vs harga pokok rata-rata episode ini
+   * (untuk trailing; dibandingkan dalam bentuk bersih). Di-rebase
+   * ke Profit/Loss kini setiap averaging/partial agar puncak episode lama
+   * tidak memicu trailing sisa posisi.
+   */
   peakPnlPct?: number;
 }
 
 export interface StrategyConfig {
+  /**
+   * Target profit BERSIH (%): tutup bila Profit/Loss bersih estimasi
+   * (setelah fee + spread/slippage keluar) mencapai nilai ini.
+   */
   takeProfitPct?: number;
+  /**
+   * Stop-loss KOTOR (%): jarak harga dari harga pokok rata-rata
+   * (biaya masuk sudah di harga pokok). Trigger protektif tidak
+   * menunggu bersih; kerugian bersih estimasi = SL + biaya keluar.
+   */
   stopLossPct?: number;
+  /** Cap ukuran order eksplisit (% modal); sizing target-rugi tetap berlaku. */
   buySizePct?: number;
   dcaEveryTicks?: number;
   /** Interval DCA berbasis waktu (ms); dipakai bila nowMs diberikan. */
   dcaIntervalMs?: number;
+  /** Maks tranche beli per episode DCA (beli pertama + averaging). */
+  dcaMaxTranches?: number;
   gridBandPct?: number;
   /** Jumlah level grid maksimum (multi-level). */
   gridLevels?: number;
+  /** Profit/Loss bersih minimum tranche agar exit band grid dieksekusi (%). */
+  gridExitMinNetPct?: number;
   /** Ambang momentum minimum membuka posisi (%). */
   entryThresholdPct?: number;
-  /** Profit % minimum agar trailing kunci profit aktif. */
+  /** Profit BERSIH % minimum agar trailing kunci profit aktif. */
   trailingArmPct?: number;
-  /** Mundur % dari puncak profit yang memicu tutup trailing. */
+  /** Mundur % bersih dari puncak profit yang memicu tutup trailing. */
   trailingGivebackPct?: number;
+  /** Level risiko bot untuk sizing target kerugian. */
+  risk?: string;
+  /** Modal bot (Rp) untuk batas notional minimum sizing. */
+  capitalIdr?: number;
+  /** Modal sudah terpakai posisi ini (% modal bot). */
+  deployedPctOfCapital?: number;
+  /** Estimasi biaya keluar (%); default dari volatilitas terukur. */
+  exitCostPct?: number;
+  /** Interval sampel history (ms); default candle 1m tertutup. */
+  sampleIntervalMs?: number;
 }
 
 export interface StrategyInput {
@@ -51,8 +102,10 @@ export interface StrategyInput {
   history: number[];
   position: Position | null;
   config?: StrategyConfig;
-  /** Sisa tick cooldown setelah trade terakhir; >0 = belum boleh membuka posisi. */
+  /** Sisa tick cooldown (legacy); >0 = belum boleh membuka/menambah posisi. */
   cooldownTicksRemaining?: number;
+  /** Sisa cooldown berbasis waktu (ms); >0 = belum boleh membuka/menambah. Exit tidak pernah diblokir cooldown. */
+  cooldownRemainingMs?: number;
   /** Waktu kini (epoch ms) untuk jadwal DCA berbasis waktu. */
   nowMs?: number;
   /** Waktu beli DCA terakhir (epoch ms); null = belum pernah. */
@@ -68,13 +121,34 @@ export interface StrategyDecision {
   intent: "open" | "close" | null;
   /** True bila close hanya sebagian posisi (partial TP / exit per level). */
   partial?: boolean;
+  /** Indeks tranche yang ditutup (exit grid per tranche nyata). */
+  trancheIndex?: number;
+  /** Profit/Loss kotor vs harga pokok (%) saat keputusan dibuat, bila berposisi. */
+  grossPnlPct?: number;
+  /** Profit/Loss bersih estimasi setelah biaya keluar (%) saat keputusan. */
+  netPnlPct?: number;
+  /** Estimasi biaya keluar yang dipakai keputusan (%). */
+  exitCostPct?: number;
+  /** Kerugian bersih maks estimasi order buka ini (% modal bot). */
+  maxLossPctOfCapital?: number;
 }
 
-const DEFAULTS: Record<StrategyKind, Required<StrategyConfig>> = {
-  // Risk/reward sehat: target profit 2x stop-loss.
-  scalping: { takeProfitPct: 0.6, stopLossPct: 0.3, buySizePct: 25, dcaEveryTicks: 4, dcaIntervalMs: 300_000, gridLevels: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 0.24, trailingGivebackPct: 0.12 },
-  dca: { takeProfitPct: 10, stopLossPct: 8, buySizePct: 10, dcaEveryTicks: 4, dcaIntervalMs: 300_000, gridLevels: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 4, trailingGivebackPct: 1.5 },
-  grid: { takeProfitPct: 0.9, stopLossPct: 0.45, buySizePct: 20, dcaEveryTicks: 4, dcaIntervalMs: 300_000, gridLevels: 4, gridBandPct: 0.45, entryThresholdPct: 0.2, trailingArmPct: 0.36, trailingGivebackPct: 0.18 },
+/** Cooldown berbasis waktu setelah fill (ms). Exit tidak diblokir. */
+export const COOLDOWN_AFTER_TRADE_MS = 60_000;
+export const COOLDOWN_AFTER_TAKE_PROFIT_MS = 5 * 60_000;
+export const COOLDOWN_AFTER_STOP_LOSS_MS = 15 * 60_000;
+
+type StrategyDefaults = Required<Pick<StrategyConfig,
+  "takeProfitPct" | "stopLossPct" | "dcaEveryTicks" | "dcaIntervalMs"
+  | "dcaMaxTranches" | "gridLevels" | "gridBandPct" | "gridExitMinNetPct"
+  | "entryThresholdPct" | "trailingArmPct" | "trailingGivebackPct">>;
+const DEFAULTS: Record<StrategyKind, StrategyDefaults> = {
+  // TP = target BERSIH, SL = jarak kotor. Scalping dasar: TP bersih
+  // 0,6 vs rugi bersih saat SL ~0,425 (0,3+biaya keluar 0,125)
+  // -> rasio bersih ~1,41, impas ~41% win-rate.
+  scalping: { takeProfitPct: 0.6, stopLossPct: 0.3, dcaEveryTicks: 4, dcaIntervalMs: 300_000, dcaMaxTranches: 5, gridLevels: 4, gridBandPct: 0.45, gridExitMinNetPct: 0.05, entryThresholdPct: 0.2, trailingArmPct: 0.24, trailingGivebackPct: 0.12 },
+  dca: { takeProfitPct: 10, stopLossPct: 8, dcaEveryTicks: 4, dcaIntervalMs: 300_000, dcaMaxTranches: 5, gridLevels: 4, gridBandPct: 0.45, gridExitMinNetPct: 0.05, entryThresholdPct: 0.2, trailingArmPct: 4, trailingGivebackPct: 1.5 },
+  grid: { takeProfitPct: 0.9, stopLossPct: 0.45, dcaEveryTicks: 4, dcaIntervalMs: 300_000, dcaMaxTranches: 5, gridLevels: 4, gridBandPct: 0.45, gridExitMinNetPct: 0.05, entryThresholdPct: 0.2, trailingArmPct: 0.36, trailingGivebackPct: 0.18 },
 };
 
 export type AssetProfileLabel = "belum terukur" | "tenang" | "normal" | "volatil" | "sangat volatil";
@@ -89,6 +163,10 @@ export interface AssetProfile {
   trailingArmPct: number;
   trailingGivebackPct: number;
   gridBandPct: number;
+  /** Interval sampel volatilitas profil ini (ms); 60.000 = candle 1m live. */
+  intervalMs: number;
+  /** Volatilitas ternormalisasi per menit (%) untuk label/banding antar-timescale. */
+  volatilityPerMinutePct: number | null;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -100,7 +178,7 @@ const r4 = (v: number) => Number(v.toFixed(4));
  * nama aset. Aset tenang (mis. BTC/ETH saat pasar sepi) mendapat
  * ambang masuk + TP/SL lebih rapat sehingga target tidak kejauhan;
  * aset volatil mendapat ruang lebih lebar agar tidak kena noise.
- * Faktor diskalakan akar volatilitas terhadap acuan 0,05%/tick dan
+ * Faktor diskalakan akar volatilitas terhadap acuan 0,05%/menit dan
  * dibatasi 0,6x–1,8x; TP selalu 2x SL untuk scalping/grid.
  * Tanpa riwayat cukup: profil dasar strategi (label belum terukur).
  */
@@ -108,20 +186,36 @@ export function assetProfile(
   strategy: StrategyKind,
   risk: string,
   volatilityPct?: number | null,
+  intervalMs: number = EVAL_INTERVAL_MS,
 ): AssetProfile {
   const riskScale = risk.toLowerCase() === "rendah" ? 0.8 : risk.toLowerCase() === "tinggi" ? 1.25 : 1;
   const base = DEFAULTS[strategy];
+  const safeIntervalMs = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : EVAL_INTERVAL_MS;
   const vol = volatilityPct !== null && volatilityPct !== undefined && Number.isFinite(volatilityPct) && volatilityPct > 0
     ? volatilityPct
     : null;
-  const volFactor = vol === null ? 1 : clamp(Math.sqrt(vol / 0.05), 0.6, 1.8);
-  const label: AssetProfileLabel = vol === null
+  // Label & faktor profil dari volatilitas PER MENIT agar candle
+  // 15m/1d tidak otomatis "sangat volatil" hanya karena intervalnya
+  // panjang. Ambang gerak (entry/grid) tetap dalam % yang sama
+  // karena TP/SL beku juga % yang sama; yang berubah antar-
+  // timescale adalah durasi jendela & frekuensi sinyal, dan itu
+  // dilabeli eksplisit (intervalMs), bukan disembunyikan.
+  const volPerMinute = volatilityPerMinutePct(vol, safeIntervalMs);
+  const volFactor = volPerMinute === null ? 1 : clamp(Math.sqrt(volPerMinute / 0.05), 0.6, 1.8);
+  const label: AssetProfileLabel = volPerMinute === null
     ? "belum terukur"
-    : vol < 0.035 ? "tenang" : vol < 0.09 ? "normal" : vol < 0.2 ? "volatil" : "sangat volatil";
+    : volPerMinute < 0.035 ? "tenang" : volPerMinute < 0.09 ? "normal" : volPerMinute < 0.2 ? "volatil" : "sangat volatil";
   // DCA jangka panjang: TP/SL tidak dirapatkan mengikuti tick.
   const exitFactor = strategy === "dca" ? riskScale : clamp(volFactor * riskScale, 0.5, 2.1);
-  const takeProfitPct = r4(base.takeProfitPct * exitFactor);
-  const stopLossPct = r4(base.stopLossPct * exitFactor);
+  // Lantai biaya roundtrip: profil rapat tidak boleh mengusulkan
+  // TP bersih/SL di bawah gesekan transaksi (TP minimal 2x lantai
+  // SL agar rasio bersih tetap sehat pada profil paling rapat).
+  const stopLossPct = r4(Math.max(MIN_STOP_LOSS_PCT, base.stopLossPct * exitFactor));
+  const takeProfitPct = r4(Math.max(
+    MIN_TAKE_PROFIT_NET_PCT,
+    strategy === "dca" ? 0 : stopLossPct * 2,
+    base.takeProfitPct * exitFactor,
+  ));
   return {
     label,
     volatilityPct: vol === null ? null : r4(vol),
@@ -133,6 +227,8 @@ export function assetProfile(
     trailingArmPct: r4(takeProfitPct * 0.4),
     trailingGivebackPct: r4(Math.max(0.05, takeProfitPct * 0.2)),
     gridBandPct: r4(clamp(base.gridBandPct * volFactor, 0.25, 0.9)),
+    intervalMs: safeIntervalMs,
+    volatilityPerMinutePct: volPerMinute === null ? null : r4(volPerMinute),
   };
 }
 
@@ -141,8 +237,9 @@ export function strategyExitLevels(
   strategy: StrategyKind,
   risk: string,
   volatilityPct?: number | null,
+  intervalMs: number = EVAL_INTERVAL_MS,
 ): { takeProfitPct: number; stopLossPct: number } {
-  const profile = assetProfile(strategy, risk, volatilityPct);
+  const profile = assetProfile(strategy, risk, volatilityPct, intervalMs);
   return { takeProfitPct: profile.takeProfitPct, stopLossPct: profile.stopLossPct };
 }
 
@@ -171,7 +268,7 @@ export interface MarketIndicators {
   trend: "naik" | "turun" | "sideways";
 }
 
-/** Indikator nyata dari riwayat harga: SMA 5/20, RSI 14, momentum 5 tick, volatilitas return 14 tick. */
+/** Indikator nyata dari riwayat harga: SMA5/20, RSI14, momentum 5 sampel, volatilitas return 14 sampel. Sampel live = close candle 1m tertutup; backtest = close candle intervalnya. */
 export function computeIndicators(seriesInput: number[]): MarketIndicators | null {
   const series = seriesInput.filter((v) => Number.isFinite(v) && v > 0);
   if (series.length < 6) return null;
@@ -328,7 +425,7 @@ function trendSignal(series: number[], thresholdPct: number): { direction: Direc
 export function decide(input: StrategyInput): StrategyDecision {
   const { strategy, price, history, position } = input;
   const measuredVol = computeIndicators([...history.filter((h) => Number.isFinite(h) && h > 0), price])?.volatilityPct ?? null;
-  const profile = assetProfile(strategy, "sedang", measuredVol);
+  const profile = assetProfile(strategy, input.config?.risk ?? "sedang", measuredVol, input.config?.sampleIntervalMs ?? EVAL_INTERVAL_MS);
   const cfg = {
     ...DEFAULTS[strategy],
     entryThresholdPct: profile.entryThresholdPct,
@@ -345,38 +442,104 @@ export function decide(input: StrategyInput): StrategyDecision {
 
   const clean = history.filter((h) => Number.isFinite(h) && h > 0);
   const series = [...clean, price];
-  const cooldown = Math.max(0, Math.floor(input.cooldownTicksRemaining ?? 0));
-  const cooled = cooldown === 0;
-  const level = Math.max(1, Math.floor(position?.level ?? 1));
+  const cooldownTicks = Math.max(0, Math.floor(input.cooldownTicksRemaining ?? 0));
+  const cooldownMs = Math.max(0, Math.floor(input.cooldownRemainingMs ?? 0));
+  const cooled = cooldownTicks === 0 && cooldownMs === 0;
+  const cooldownText = cooldownMs > 0
+    ? `cooldown ±${Math.max(1, Math.ceil(cooldownMs / 1000))} detik lagi`
+    : `cooldown ${cooldownTicks} tick lagi`;
+  // Tranche nyata adalah sumber kebenaran level/jumlah beli episode;
+  // counter level lama hanya fallback bila tranche belum tercatat.
+  const tranches = (position?.tranches ?? []).filter(
+    (t) => Number.isFinite(t.qty) && t.qty > 0 && Number.isFinite(t.avgPrice) && t.avgPrice > 0,
+  );
+  const level = tranches.length > 0
+    ? tranches.length
+    : Math.max(1, Math.floor(position?.level ?? 1));
+  const deployedRatio = cfg.deployedPctOfCapital !== undefined
+    ? Math.min(1, Math.max(0.05, cfg.deployedPctOfCapital / 100))
+    : 0.25;
+  const exitCostPct = cfg.exitCostPct !== undefined && Number.isFinite(cfg.exitCostPct) && cfg.exitCostPct >= 0
+    ? cfg.exitCostPct
+    : estimateExitCostPct(measuredVol, deployedRatio);
+  const fmt = (v: number) => v.toFixed(2).replace(".", ",");
+
+  // Sizing target kerugian: SL melebar -> ukuran mengecil.
+  const sizing = (targetMultiplier = 1) => sizedOrderPct({
+    strategy,
+    risk: cfg.risk ?? "sedang",
+    stopLossPct: cfg.stopLossPct,
+    exitCostPct,
+    capitalIdr: cfg.capitalIdr,
+    deployedPctOfCapital: cfg.deployedPctOfCapital,
+    maxSizePctOverride: cfg.buySizePct,
+    targetMultiplier,
+  });
+  const openSized = (
+    dir: Direction, reason: string, targetMultiplier = 1,
+  ): StrategyDecision => {
+    const sized = sizing(targetMultiplier);
+    if (!(sized.sizePct > 0)) return hold(`${strategy}: sinyal ${dir} ada tetapi ${sized.reason}`);
+    return {
+      ...open(dir, `${reason}; ${sized.reason}`, sized.sizePct),
+      exitCostPct,
+      maxLossPctOfCapital: sized.maxLossPctOfCapital,
+    };
+  };
 
   if (hasPosition) {
     const rawPct = ((price - position!.avgPrice) / position!.avgPrice) * 100;
-    const pnlPct = direction === "long" ? rawPct : -rawPct;
-    if (pnlPct <= -cfg.stopLossPct) {
-      return close(direction, `stop-loss ${direction}: posisi ${pnlPct.toFixed(2)}% <= -${cfg.stopLossPct}%`);
+    const grossPct = direction === "long" ? rawPct : -rawPct;
+    const netPct = netPnlPct(grossPct, direction, exitCostPct);
+    const withPnl = (d: StrategyDecision): StrategyDecision => ({
+      ...d, grossPnlPct: grossPct, netPnlPct: netPct, exitCostPct,
+    });
+    // SL protektif KOTOR: trigger tepat pada jarak SL dari harga
+    // pokok, tidak digeser biaya keluar (menggesernya ke bersih
+    // membuat jarak harga menyempit sebesar biaya dan tersentuh
+    // noise sejak entry). Kerugian bersihnya SL + biaya keluar.
+    if (grossPct <= -cfg.stopLossPct) {
+      return withPnl(close(
+        direction,
+        `stop-loss ${direction}: posisi kotor ${fmt(grossPct)}% <= -${cfg.stopLossPct}% (bersih estimasi ${fmt(netPct)}% setelah biaya keluar ${fmt(exitCostPct)}%)`,
+      ));
     }
-    if (pnlPct >= cfg.takeProfitPct) {
+    // TP BERSIH: hanya tutup bila hasil setelah biaya keluar
+    // mencapai target, bukan sekadar harga referensi menyentuhnya.
+    if (netPct >= cfg.takeProfitPct) {
       if (strategy === "dca" && !position!.partialTpDone) {
-        return close(direction, `partial take-profit dca: tutup 50% posisi +${pnlPct.toFixed(2)}% >= ${cfg.takeProfitPct}%, sisanya lanjut`, 50);
+        return withPnl(close(direction, `partial take-profit dca: tutup 50% posisi, bersih estimasi +${fmt(netPct)}% >= TP bersih ${cfg.takeProfitPct}% (kotor +${fmt(grossPct)}%), sisanya lanjut tanpa beli lagi episode ini`, 50));
       }
       if (strategy === "grid" && level > 1) {
-        const pct = Math.round((100 / level) * 100) / 100;
-        return close(direction, `grid: take-profit level ${level}, tutup ${pct}% posisi +${pnlPct.toFixed(2)}%`, pct);
+        const tranche = bestTranche(tranches, position!.qty, price, direction, exitCostPct);
+        const pct = tranche
+          ? Math.round((tranche.qty / position!.qty) * 10_000) / 100
+          : Math.round((100 / level) * 100) / 100;
+        return withPnl({
+          ...close(direction, `grid: take-profit bersih +${fmt(netPct)}% >= ${cfg.takeProfitPct}%, tutup satu tranche nyata ${fmt(pct)}% posisi (level ${level})`, pct),
+          trancheIndex: tranche?.index,
+        });
       }
-      return close(direction, `take-profit ${direction}: posisi +${pnlPct.toFixed(2)}% >= ${cfg.takeProfitPct}%`);
+      return withPnl(close(direction, `take-profit ${direction}: bersih estimasi +${fmt(netPct)}% >= TP bersih ${cfg.takeProfitPct}% (kotor +${fmt(grossPct)}%, biaya keluar ${fmt(exitCostPct)}%)`));
     }
-    // Trailing kunci profit: pernah untung >= ambang aktif, lalu
-    // mundur sejauh giveback dari puncak -> tutup, kunci sisanya.
-    const peakPnlPct = Math.max(position!.peakPnlPct ?? pnlPct, pnlPct);
+    // Trailing kunci profit BERSIH: puncak bersih pernah mencapai
+    // ambang aktif, lalu mundur sejauh giveback -> tutup. Kunci
+    // minimum = arm - giveback > 0 pada profil bawaan, jadi
+    // trailing tidak lagi mengunci hasil bersih negatif; bila harga
+    // gap melewati kunci sampai negatif, tetap tutup membatasi
+    // rugi dan labelnya jujur (bukan "kunci profit").
+    const peakGrossPct = Math.max(position!.peakPnlPct ?? grossPct, grossPct);
+    const peakNetPct = netPnlPct(peakGrossPct, direction, exitCostPct);
     if (
-      peakPnlPct >= cfg.trailingArmPct &&
-      pnlPct > 0 &&
-      pnlPct <= peakPnlPct - cfg.trailingGivebackPct
+      peakNetPct >= cfg.trailingArmPct &&
+      netPct <= peakNetPct - cfg.trailingGivebackPct
     ) {
-      return close(
+      return withPnl(close(
         direction,
-        `trailing ${direction}: kunci profit +${pnlPct.toFixed(2)}% (puncak +${peakPnlPct.toFixed(2)}%, mundur >= ${cfg.trailingGivebackPct}%)`,
-      );
+        netPct > 0
+          ? `trailing ${direction}: kunci profit bersih +${fmt(netPct)}% (puncak bersih +${fmt(peakNetPct)}%, mundur >= ${cfg.trailingGivebackPct}%)`
+          : `trailing ${direction}: puncak bersih +${fmt(peakNetPct)}% hilang, tutup batasi rugi bersih ${fmt(netPct)}% (bukan kunci profit)`,
+      ));
     }
     // Pembalikan tren harus lebih kuat dari ambang masuk (hysteresis),
     // bukan noise turun/naik kecil seperti aturan lama.
@@ -385,42 +548,71 @@ export function decide(input: StrategyInput): StrategyDecision {
       const reversalThreshold = Math.max(cfg.entryThresholdPct * 1.4, Math.min(0.8, (ind?.volatilityPct ?? 0) * 0.45));
       const reversal = trendSignal(series, reversalThreshold);
       if (reversal && reversal.direction !== direction) {
-        return close(direction, `scalping: tren berbalik terkonfirmasi ${reversal.momentumPct.toFixed(3)}%, tutup ${direction}`);
+        return withPnl(close(direction, `scalping: tren berbalik terkonfirmasi ${reversal.momentumPct.toFixed(3)}%, tutup ${direction} (bersih estimasi ${fmt(netPct)}%)`));
       }
     }
+    let gridNote = "";
     if (strategy === "grid" && clean.length >= 5) {
       const mid = sma(series.slice(-20));
       const devPct = ((price - mid) / mid) * 100;
-      const exitPct = Math.round((100 / level) * 100) / 100;
-      if (direction === "long" && devPct >= cfg.gridBandPct) {
-        return close(direction, `grid: harga +${devPct.toFixed(2)}% di atas mid, tutup ${exitPct}% long (level ${level}) di band atas`, exitPct);
+      const atExitBand = direction === "long"
+        ? devPct >= cfg.gridBandPct
+        : devPct <= -cfg.gridBandPct;
+      if (atExitBand) {
+        // Exit band hanya bila tranche yang ditutup benar-benar
+        // untung bersih minimum; band tercapai tetapi bersih masih
+        // negatif/kecil = tahan berlabel jujur, SL/TP tetap mengawal.
+        const tranche = bestTranche(tranches, position!.qty, price, direction, exitCostPct);
+        const trancheNetPct = tranche ? tranche.netPct : netPct;
+        if (trancheNetPct >= cfg.gridExitMinNetPct) {
+          const pct = tranche
+            ? Math.round((tranche.qty / position!.qty) * 10_000) / 100
+            : Math.round((100 / level) * 100) / 100;
+          return withPnl({
+            ...close(
+              direction,
+              `grid: harga ${devPct >= 0 ? "+" : ""}${fmt(devPct)}% dari mid di band keluar, tutup satu tranche nyata ${fmt(pct)}% ${direction} (level ${level}, bersih tranche +${fmt(trancheNetPct)}% >= minimum ${cfg.gridExitMinNetPct}%)`,
+              pct,
+            ),
+            trancheIndex: tranche?.index,
+          });
+        }
+        gridNote = `; band keluar tercapai tetapi bersih tranche ${fmt(trancheNetPct)}% < minimum ${cfg.gridExitMinNetPct}%, exit band ditahan (risiko: posisi tetap terbuka dikawal TP bersih/SL)`;
       }
-      if (direction === "short" && devPct <= -cfg.gridBandPct) {
-        return close(direction, `grid: harga ${devPct.toFixed(2)}% di bawah mid, tutup ${exitPct}% short (level ${level}) di band bawah`, exitPct);
-      }
-      // Multi-level: harga menembus band lebih dalam (level berikutnya
-      // = kelipatan band) dan mulai berhenti -> tambah satu level,
-      // maks gridLevels. Tanpa konfirmasi berhenti tidak menambah.
+      // Multi-level: level berikutnya hanya pada kelipatan band
+      // berikutnya dari mid (level 2 = 2 band, level 3 = 3 band)
+      // DAN harga sudah bergerak minimal satu band dari harga pokok
+      // tranche terakhir. Tanpa konfirmasi berhenti tidak menambah.
       const maxLevels = Math.max(1, Math.floor(cfg.gridLevels));
       const lastPrice = clean[clean.length - 1];
-      if (level < maxLevels && cooled) {
-        const nextBand = cfg.gridBandPct * level;
-        if (direction === "long" && devPct <= -nextBand && price >= lastPrice) {
-          return open("long", `grid: level ${level + 1}/${maxLevels}, harga ${devPct.toFixed(2)}% di bawah mid dan berhenti turun, tambah long`, cfg.buySizePct);
-        }
-        if (direction === "short" && devPct >= nextBand && price <= lastPrice) {
-          return open("short", `grid: level ${level + 1}/${maxLevels}, harga +${devPct.toFixed(2)}% di atas mid dan berhenti naik, tambah short`, cfg.buySizePct);
+      if (!atExitBand && level < maxLevels) {
+        const nextBand = cfg.gridBandPct * (level + 1);
+        const lastTranche = tranches[tranches.length - 1];
+        const spacedFromLast = !lastTranche || (direction === "long"
+          ? price <= lastTranche.avgPrice * (1 - cfg.gridBandPct / 100)
+          : price >= lastTranche.avgPrice * (1 + cfg.gridBandPct / 100));
+        const deepEnough = direction === "long" ? devPct <= -nextBand : devPct >= nextBand;
+        const stopped = direction === "long" ? price >= lastPrice : price <= lastPrice;
+        if (deepEnough && spacedFromLast && stopped) {
+          if (!cooled) {
+            return withPnl(hold(`grid: level ${level + 1}/${maxLevels} terpicu tetapi ${cooldownText}`));
+          }
+          return withPnl(openSized(
+            direction,
+            `grid: level ${level + 1}/${maxLevels}, harga ${fmt(devPct)}% dari mid (target ${fmt(nextBand)}% = ${level + 1} band) dan berhenti ${direction === "long" ? "turun" : "naik"}, tambah ${direction}`,
+          ));
         }
       }
     }
     // DCA boleh menambah long sesuai jadwal di bawah; strategi lain
-    // menahan posisi sampai TP/SL/pembalikan terkonfirmasi.
+    // menahan posisi sampai TP bersih/SL/pembalikan terkonfirmasi.
     if (strategy !== "dca") {
-      const peak = Math.max(position!.peakPnlPct ?? pnlPct, pnlPct);
-      const trailNote = peak >= cfg.trailingArmPct
-        ? `, trailing aktif kunci >= +${Math.max(0, peak - cfg.trailingGivebackPct).toFixed(2)}%`
+      const trailNote = peakNetPct >= cfg.trailingArmPct
+        ? `, trailing aktif kunci bersih >= +${fmt(Math.max(0, peakNetPct - cfg.trailingGivebackPct))}%`
         : "";
-      return hold(`${strategy}: posisi ${direction} ${pnlPct.toFixed(2)}%, menunggu TP ${cfg.takeProfitPct}% / SL -${cfg.stopLossPct}%${trailNote}`);
+      return withPnl(hold(
+        `${strategy}: posisi ${direction} kotor ${fmt(grossPct)}% / bersih estimasi ${fmt(netPct)}%, menunggu TP bersih ${cfg.takeProfitPct}% / SL kotor -${cfg.stopLossPct}%${trailNote}${gridNote}`,
+      ));
     }
   }
 
@@ -430,16 +622,26 @@ export function decide(input: StrategyInput): StrategyDecision {
     const effectiveThreshold = Math.max(cfg.entryThresholdPct, Math.min(0.6, (ind?.volatilityPct ?? 0) * 0.35));
     const signal = trendSignal(series, effectiveThreshold);
     if (!signal) return hold("scalping: tren belum terkonfirmasi (momentum/SMA/arah tick), tahan");
-    if (!cooled) return hold(`scalping: sinyal ${signal.direction} ada, cooldown ${cooldown} tick lagi`);
-    return open(
+    if (!cooled) return hold(`scalping: sinyal ${signal.direction} ada, ${cooldownText}`);
+    return openSized(
       signal.direction,
       `scalping: tren ${signal.direction === "long" ? "naik" : "turun"} terkonfirmasi ${signal.momentumPct.toFixed(3)}%, buka ${signal.direction}`,
-      cfg.buySizePct,
     );
   }
 
   if (strategy === "dca") {
     if (direction === "short" && hasPosition) return hold("dca: posisi short terbuka, tidak menambah");
+    // Cooldown berlaku juga berposisi (averaging) dan setelah
+    // partial TP; exit di atas tidak pernah diblokir cooldown.
+    if (!cooled) return hold(`dca: ${cooldownText}, tidak ${hasPosition ? "menambah" : "membuka"} posisi`);
+    if (hasPosition && position!.partialTpDone) {
+      return hold("dca: partial take-profit episode ini sudah diambil, tidak beli lagi sampai posisi flat (sisa dikawal TP bersih/trailing/SL)");
+    }
+    const episodeTranches = hasPosition ? Math.max(1, tranches.length || 1) : 0;
+    const maxTranches = Math.max(1, Math.floor(cfg.dcaMaxTranches));
+    if (hasPosition && episodeTranches >= maxTranches) {
+      return hold(`dca: batas averaging episode tercapai (${episodeTranches}/${maxTranches} tranche), tidak menambah sampai posisi flat`);
+    }
     if (input.nowMs !== undefined) {
       const intervalMs = Math.max(1_000, cfg.dcaIntervalMs);
       const lastAt = input.lastDcaAtMs ?? null;
@@ -453,16 +655,34 @@ export function decide(input: StrategyInput): StrategyDecision {
         return hold(`dca: menunggu jadwal beli berikutnya (tick ${tick})`);
       }
     }
-    if (!cooled && !hasPosition) return hold(`dca: cooldown ${cooldown} tick lagi`);
+    // Filter tren/RSI (hanya bila riwayat cukup untuk SMA20):
+    // averaging dilarang saat downtrend terkonfirmasi (SMA5<SMA20,
+    // momentum <= -0,3%, RSI < 35) agar tidak menghabiskan episode
+    // menangkap pisau jatuh; beli pertama dilarang saat jenuh beli.
+    const ind = clean.length >= 20 ? computeIndicators(series) : null;
+    if (ind && !hasPosition && ind.rsi >= 75) {
+      return hold(`dca: RSI ${fmt(ind.rsi)} jenuh beli, beli pertama ditunda`);
+    }
+    if (ind && hasPosition && ind.smaFast < ind.smaSlow && ind.momentumPct <= -0.3 && ind.rsi < 35) {
+      return hold(
+        `dca: downtrend terkonfirmasi (SMA5 di bawah SMA20, momentum ${fmt(ind.momentumPct)}%, RSI ${fmt(ind.rsi)}), averaging ditunda episode ${episodeTranches}/${maxTranches} tranche`,
+      );
+    }
+    if (hasPosition) {
+      const grossPct = ((price - position!.avgPrice) / position!.avgPrice) * 100;
+      if (grossPct >= cfg.takeProfitPct / 2) {
+        return hold(`dca: posisi sudah +${fmt(grossPct)}% kotor (≥ separuh TP), tidak menambah mendekati target`);
+      }
+    }
     const avg = clean.length ? sma(clean.slice(-20)) : price;
     const dipPct = ((avg - price) / avg) * 100;
-    const sizePct = dipPct >= 0.2 ? Math.min(cfg.buySizePct * 1.5, 100) : cfg.buySizePct;
-    return open(
+    const dipBoost = dipPct >= 0.2 && !(ind && ind.trend === "turun");
+    return openSized(
       "long",
-      dipPct >= 0.2
-        ? `dca: jadwal beli + harga ${dipPct.toFixed(2)}% di bawah rata-rata, ukuran dinaikkan`
-        : "dca: jadwal beli berkala",
-      sizePct,
+      dipBoost
+        ? `dca: jadwal beli tranche ${episodeTranches + 1}/${maxTranches} + harga ${fmt(dipPct)}% di bawah rata-rata, target risiko dinaikkan 1,5x dalam cap`
+        : `dca: jadwal beli berkala tranche ${episodeTranches + 1}/${maxTranches}`,
+      dipBoost ? 1.5 : 1,
     );
   }
 
@@ -477,14 +697,33 @@ export function decide(input: StrategyInput): StrategyDecision {
   if (devPct <= -cfg.gridBandPct) {
     if (gridInd && gridInd.rsi > 68) return hold("grid: band bawah tapi RSI masih tinggi, menunggu");
     if (price < last) return hold("grid: di band bawah tapi masih turun, menunggu berhenti");
-    if (!cooled) return hold(`grid: cooldown ${cooldown} tick lagi`);
-    return open("long", `grid: harga ${devPct.toFixed(2)}% di bawah mid dan berhenti turun, buka long`, cfg.buySizePct);
+    if (!cooled) return hold(`grid: ${cooldownText}`);
+    return openSized("long", `grid: harga ${fmt(devPct)}% di bawah mid dan berhenti turun, buka long level 1`);
   }
   if (devPct >= cfg.gridBandPct) {
     if (gridInd && gridInd.rsi < 32) return hold("grid: band atas tapi RSI masih rendah, menunggu");
     if (price > last) return hold("grid: di band atas tapi masih naik, menunggu berhenti");
-    if (!cooled) return hold(`grid: cooldown ${cooldown} tick lagi`);
-    return open("short", `grid: harga +${devPct.toFixed(2)}% di atas mid dan berhenti naik, buka short`, cfg.buySizePct);
+    if (!cooled) return hold(`grid: ${cooldownText}`);
+    return openSized("short", `grid: harga +${fmt(devPct)}% di atas mid dan berhenti naik, buka short level 1`);
   }
-  return hold(`grid: harga ${devPct.toFixed(2)}% dari mid, di dalam band`);
+  return hold(`grid: harga ${fmt(devPct)}% dari mid, di dalam band`);
+}
+
+/** Tranche dengan Profit/Loss bersih terbaik (yang layak keluar duluan). */
+function bestTranche(
+  tranches: PositionTranche[],
+  totalQty: number,
+  price: number,
+  direction: Direction,
+  exitCostPct: number,
+): { index: number; qty: number; netPct: number } | null {
+  if (tranches.length === 0 || !(totalQty > 0)) return null;
+  let best: { index: number; qty: number; netPct: number } | null = null;
+  tranches.forEach((t, index) => {
+    const raw = ((price - t.avgPrice) / t.avgPrice) * 100;
+    const gross = direction === "long" ? raw : -raw;
+    const net = netPnlPct(gross, direction, exitCostPct);
+    if (!best || net > best.netPct) best = { index, qty: Math.min(t.qty, totalQty), netPct: net };
+  });
+  return best;
 }

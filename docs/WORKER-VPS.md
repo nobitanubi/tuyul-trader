@@ -21,7 +21,13 @@ siklus muat snapshot → tick → simpan **bersyarat versi**. Bila
 dashboard/cron/pengguna menyimpan duluan, hasil tick dibuang
 (tidak menimpa state baru, tick tidak diulang agar order testnet
 tidak dobel) dan kejadian konflik dicatat untuk alert. Dua worker
-sekaligus dicegah lease heartbeat: instance kedua masuk standby.
+sekaligus dicegah lease singleton + fencing token: klaim atomik
+(SQLite BEGIN IMMEDIATE / CAS snapshot Supabase) sebelum tick,
+instance kedua standby dan tidak menulis snapshot, heartbeat
+berkala memperpanjang lease selama tick panjang, dan worker lama
+yang lease-nya diambil alih gagal fencing sebelum order berikutnya.
+Heartbeat standby tidak dihitung hidup (dua standby tidak deadlock
+dan health tidak sehat hanya karena standby).
 
 ## Prasyarat
 
@@ -103,8 +109,9 @@ journalctl -u tuyul-worker -f
 curl -s http://127.0.0.1:8788/healthz
 ```
 
-`/healthz` menjawab 200 bila tick terakhir ok dan segar (atau
-standby), 503 bila basi/error. Bind hanya localhost; jangan
+`/healthz` menjawab 200 bila tick terakhir ok dan segar, atau
+standby dengan lease leader yang terbukti segar; 503 bila
+basi/error/standby tanpa leader segar. Bind hanya localhost; jangan
 ekspos ke internet tanpa reverse proxy + autentikasi sendiri.
 
 Alternatif PM2: `pm2 start dist-server/worker/index.js --name
@@ -133,12 +140,13 @@ aman (mis. SSH tunnel / jaringan privat).
   → `sudo systemctl restart tuyul-worker`. Shutdown rapi menunggu
   tick berjalan (maks `TUYUL_WORKER_SHUTDOWN_TIMEOUT_MS`).
 - **Dua VPS:** beri `TUYUL_WORKER_ID` berbeda; satu jadi leader,
-  lain standby otomatis dan mengambil alih bila leader mati
-  melewati `TUYUL_WORKER_LEASE_STALE_MS`.
+  lain standby otomatis (tanpa menulis snapshot di mode supabase)
+  dan mengambil alih bila lease leader kedaluwarsa melewati
+  `TUYUL_WORKER_LEASE_STALE_MS`; fencing token naik saat takeover.
 - **Backup:** mode supabase mengikuti backup Supabase; mode sqlite
   backup file `DB_PATH` (+ `-wal`/`-shm`) saat worker berhenti.
 - **Rollback:** kembali ke kode sebelumnya, build ulang, restart.
-  Skema ops (`ops_heartbeats`, `ops_events`) aditif dan ikut
+  Skema ops (`ops_heartbeats`, `ops_worker_lease`, `ops_events`) aditif dan ikut
   snapshot; versi lama mengabaikannya.
 - **Troubleshooting:** `journalctl -u tuyul-worker -n 100`,
   `curl /healthz`, kartu Status Operasional, lalu cek env

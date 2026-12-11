@@ -22,7 +22,7 @@ describe("tutup posisi manual: subkartu aksi", () => {
     assert.match(bots, /Tutup Posisi Manual/);
     assert.match(bots, /Posisi \{bot\.openPosition\.direction\} terbuka/);
     assert.match(bots, /Profit\/Loss berjalan/);
-    assert.match(bots, /Pilih persentase posisi yang ingin ditutup sekarang\. Tutup sebagian tidak mengunci bot\./);
+    assert.match(bots, /Pilih persentase posisi yang ingin ditutup sekarang\. Tutup manual \(sebagian maupun 100%\) tidak mengunci bot/);
   });
 
   it("3 tombol sejajar berikon, label lengkap, fungsi & disabled sama", () => {

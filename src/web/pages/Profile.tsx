@@ -361,7 +361,7 @@ export default function Profile({
             <button
               type="button"
               className="btn btn-ghost btn-block"
-              disabled={trialBusy || !(trial?.buttonAvailable ?? (trialPkg?.active && trial?.status === "available"))}
+              disabled={trialBusy || !(trial?.canActivate ?? false)}
               aria-busy={trialBusy}
               aria-describedby={trialReasonId}
               onClick={() => void activateTrial()}

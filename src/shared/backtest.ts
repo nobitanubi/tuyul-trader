@@ -5,8 +5,20 @@
 // - profil per aset dari volatilitas terukur + TP/SL per bot,
 // - validateRisk() risk manager per bot (risk.ts),
 // - paperFill() fee taker 0,10% + spread + slippage (execution.ts),
-// - cooldown 3 tick setelah trade, level grid, partial TP DCA,
-//   trailing, jadwal DCA berbasis waktu candle.
+// - cooldown berbasis waktu candle (60 dtk setelah buka, 5 mnt
+//   setelah TP/trailing, 15 mnt setelah SL), tranche grid/DCA nyata,
+//   partial TP DCA, trailing bersih, jadwal DCA berbasis waktu,
+//   sizing target kerugian + TP bersih/SL kotor yang sama.
+//
+// Timescale (tahap 4): interval 1m = basis entry live (candle
+// tertutup). Interval lain timescale berbeda, profil entry/grid
+// diskalakan akar waktu dan hasil dilabeli tidak sebanding live.
+// TP/SL + entry threshold + grid band DIBEKUKAN sekali di awal
+// run (parameter eksplisit persis bot, atau profil dasar
+// strategi+risiko) — tidak berubah mengikuti volatilitas candle
+// di tengah run seperti versi lama. Volatilitas indikator adalah
+// per candle interval ini; biaya eksekusi memakai konversi
+// aproksimasi per tick ±2 detik (vol candle != vol tick).
 //
 // Batasan jujur (juga dikembalikan API ke UI):
 // - Hanya harga close candle yang dievaluasi (seperti tick engine);
@@ -21,13 +33,18 @@
 //   tanpa optimasi parameter di segmen latih (tidak ada fitting
 //   yang bisa overfit). Konsistensi antar-segmen yang dinilai.
 
-import { paperFill } from "./execution.js";
-import { riskPreset, validateRisk } from "./risk.js";
+import { estimateExitCostPct, paperFill } from "./execution.js";
+import { drawdownPctFromPeak, riskPreset, validateRisk } from "./risk.js";
+import { timescaleInfo, volatilityPerTickPct, type TimescaleInfo } from "./timescale.js";
 import {
   assetProfile,
   computeIndicators,
   decide,
+  COOLDOWN_AFTER_STOP_LOSS_MS,
+  COOLDOWN_AFTER_TAKE_PROFIT_MS,
+  COOLDOWN_AFTER_TRADE_MS,
   type Direction,
+  type PositionTranche,
   type StrategyKind,
 } from "./strategy.js";
 
@@ -67,6 +84,13 @@ export interface BacktestTrade {
 
 export interface BacktestMetrics {
   candleCount: number;
+  /** TP/SL beku yang benar-benar dipakai seluruh run (%). */
+  takeProfitPct: number;
+  stopLossPct: number;
+  tpSlSource: "parameter" | "profil-dasar-strategi-risiko";
+  entryThresholdPct: number;
+  gridBandPct: number;
+  timescale: TimescaleInfo;
   from: string | null;
   to: string | null;
   capitalIdr: number;
@@ -113,6 +137,7 @@ const INTERVAL_MS: Record<string, number> = {
   "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
   "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000,
 };
+export { INTERVAL_MS as BACKTEST_INTERVAL_MS };
 function annualizedRatios(equity: number[], interval?: string): { sharpe: number | null; sortino: number | null } {
   const returns: number[] = [];
   for (let i = 1; i < equity.length; i++) {
@@ -124,7 +149,7 @@ function annualizedRatios(equity: number[], interval?: string): { sharpe: number
   const downside = returns.filter((r) => r < 0);
   const downsideVar = downside.length
     ? downside.reduce((a, b) => a + b ** 2, 0) / returns.length : 0;
-  const periodsPerYear = (365.25 * 86_400_000) / (INTERVAL_MS[interval ?? "15m"] ?? 900_000);
+  const periodsPerYear = (365.25 * 86_400_000) / (INTERVAL_MS[interval ?? "1m"] ?? 60_000);
   const ann = Math.sqrt(periodsPerYear);
   const safe = (v: number) => Number.isFinite(v) ? r2(v) : null;
   return {
@@ -185,12 +210,36 @@ export function runBacktest(
   );
   const rate = config.usdIdrRate;
   const capital = config.capitalIdr;
-  const history: number[] = warmupCloses.filter((v) => Number.isFinite(v) && v > 0).slice(-100);
+  let history: number[] = warmupCloses.filter((v) => Number.isFinite(v) && v > 0).slice(-100);
+  const inferredInterval = config.interval ?? (() => {
+    if (candles.length < 2) return undefined;
+    const spacing = Date.parse(candles[1].ts) - Date.parse(candles[0].ts);
+    return Object.entries(INTERVAL_MS).find(([, ms]) => ms === spacing)?.[0];
+  })();
+  const timescale = timescaleInfo(inferredInterval);
+  // Profil BEKU sekali di awal: TP/SL parameter eksplisit persis
+  // (mis. nilai bot), selain itu profil dasar strategi+risiko pada
+  // timescale interval ini. Tidak ada penyesuaian vol per candle.
+  const frozenProfile = assetProfile(config.strategy, config.risk, null, timescale.intervalMs);
+  const frozenTakeProfitPct =
+    config.takeProfitPct !== undefined && config.takeProfitPct > 0
+      ? config.takeProfitPct : frozenProfile.takeProfitPct;
+  const frozenStopLossPct =
+    config.stopLossPct !== undefined && config.stopLossPct > 0
+      ? config.stopLossPct : frozenProfile.stopLossPct;
+  const tpSlSource: BacktestMetrics["tpSlSource"] =
+    (config.takeProfitPct !== undefined && config.takeProfitPct > 0)
+    || (config.stopLossPct !== undefined && config.stopLossPct > 0)
+      ? "parameter" : "profil-dasar-strategi-risiko";
+  let prevCandleMs: number | null = null;
+  let equityPeakIdr = capital;
 
   let qty = 0;
   let avgPriceIdr = 0;
   let direction: Direction = "long";
   let level = 0;
+  let tranches: PositionTranche[] = [];
+  let cooldownUntilMs = 0;
   let partialTpDone = false;
   let peakPnlPct = 0;
   let realizedPnlIdr = 0;
@@ -215,16 +264,16 @@ export function runBacktest(
     const nowMs = Date.parse(candle.ts);
     tickCount += 1;
     const cooldownTicksRemaining = Math.max(0, 3 - (tickCount - lastTradeTick));
+    const cooldownRemainingMs = Math.max(0, cooldownUntilMs - nowMs);
+    // Gap candle > 1 interval: riwayat indikator reset, sampel
+    // sebelum gap tidak disambung seolah berurutan (momentum semu).
+    if (prevCandleMs !== null && nowMs - prevCandleMs > timescale.intervalMs) {
+      history = [];
+    }
+    prevCandleMs = nowMs;
     const indicators = computeIndicators([...history, price]);
-    const profile = assetProfile(config.strategy, config.risk, indicators?.volatilityPct ?? null);
-    const takeProfitPct =
-      config.takeProfitPct !== undefined && config.takeProfitPct > 0
-        ? config.takeProfitPct
-        : profile.takeProfitPct;
-    const stopLossPct =
-      config.stopLossPct !== undefined && config.stopLossPct > 0
-        ? config.stopLossPct
-        : profile.stopLossPct;
+    const takeProfitPct = frozenTakeProfitPct;
+    const stopLossPct = frozenStopLossPct;
     if (qty > 0 && avgPriceIdr > 0) {
       const rawPct = ((priceIdr - avgPriceIdr) / avgPriceIdr) * 100;
       peakPnlPct = Math.max(peakPnlPct, direction === "long" ? rawPct : -rawPct);
@@ -237,19 +286,32 @@ export function runBacktest(
       history,
       position:
         qty > 0
-          ? { qty, avgPrice: avgPriceIdr / rate, direction, peakPnlPct, level, partialTpDone }
+          ? {
+              qty, avgPrice: avgPriceIdr / rate, direction, peakPnlPct, level,
+              partialTpDone,
+              tranches: tranches.map((t) => ({ qty: t.qty, avgPrice: t.avgPrice / rate })),
+            }
           : null,
       nowMs,
       lastDcaAtMs,
       config: {
         takeProfitPct,
         stopLossPct,
-        entryThresholdPct: profile.entryThresholdPct,
+        entryThresholdPct: frozenProfile.entryThresholdPct,
         trailingArmPct: Number((takeProfitPct * 0.4).toFixed(4)),
         trailingGivebackPct: Number(Math.max(0.05, takeProfitPct * 0.2).toFixed(4)),
-        gridBandPct: profile.gridBandPct,
+        gridBandPct: frozenProfile.gridBandPct,
+        risk: config.risk,
+        capitalIdr: capital,
+        deployedPctOfCapital: capital > 0 ? ((qty * avgPriceIdr) / capital) * 100 : 0,
+        sampleIntervalMs: timescale.intervalMs,
+        exitCostPct: estimateExitCostPct(
+          volatilityPerTickPct(indicators?.volatilityPct ?? null, timescale.intervalMs),
+          capital > 0 ? Math.min(1, Math.max(0.05, (qty * avgPriceIdr) / capital)) : 0.25,
+        ),
       },
       cooldownTicksRemaining,
+      cooldownRemainingMs,
     });
     history.push(price);
     if (history.length > 100) history.shift();
@@ -257,8 +319,8 @@ export function runBacktest(
     if (decision.action !== "hold" && decision.direction && decision.intent) {
       const isOpen = decision.intent === "open";
       const deployedIdr = qty * avgPriceIdr;
-      const orderAmountIdr = isOpen
-        ? Math.min((capital * decision.sizePct) / 100, Math.max(0, capital - deployedIdr))
+      let orderAmountIdr = isOpen
+        ? (capital * decision.sizePct) / 100
         : qty * priceIdr * (decision.sizePct / 100);
       const rawPnlPct = qty > 0 ? ((priceIdr - avgPriceIdr) / avgPriceIdr) * 100 : null;
       const verdict = validateRisk({
@@ -268,6 +330,9 @@ export function runBacktest(
         deployedIdr,
         orderAmountIdr,
         botPnlPct: capital > 0 ? ((realizedPnlIdr + unrealizedAt(priceIdr)) / capital) * 100 : 0,
+        drawdownPct: drawdownPctFromPeak(
+          equityPeakIdr, capital + realizedPnlIdr + unrealizedAt(priceIdr),
+        ),
         positionPnlPct: rawPnlPct === null ? null : direction === "long" ? rawPnlPct : -rawPnlPct,
         config: {
           maxCapitalPerBotIdr: capital,
@@ -275,13 +340,16 @@ export function runBacktest(
           stopLossPct,
         },
       });
+      if (isOpen && verdict.clippedOrderAmountIdr !== undefined) {
+        orderAmountIdr = verdict.clippedOrderAmountIdr;
+      }
       if (verdict.allowed && orderAmountIdr > 0) {
         const side = decision.action === "buy" ? "BUY" : "SELL";
         const fill = paperFill({
           side,
           referencePriceIdr: priceIdr,
           notionalIdr: orderAmountIdr,
-          volatilityPct: indicators?.volatilityPct ?? null,
+          volatilityPct: volatilityPerTickPct(indicators?.volatilityPct ?? null, timescale.intervalMs),
           capitalIdr: capital,
         });
         totalFeesIdr += fill.feeIdr;
@@ -300,9 +368,18 @@ export function runBacktest(
             : fill.executionPriceIdr;
           qty = newQty;
           direction = decision.direction;
-          if (wasFlat) { peakPnlPct = 0; level = 1; partialTpDone = false; }
-          else if (config.strategy === "grid") level = Math.min(4, level + 1);
+          const tranche = {
+            qty: fillQty,
+            avgPrice: fillQty > 0 ? openCostBasisIdr / fillQty : fill.executionPriceIdr,
+          };
+          tranches = wasFlat ? [tranche] : [...tranches, tranche];
+          level = tranches.length;
+          if (wasFlat) partialTpDone = false;
+          // Rebase puncak trailing ke Profit/Loss kini setelah averaging.
+          const rawNow = avgPriceIdr > 0 ? ((priceIdr - avgPriceIdr) / avgPriceIdr) * 100 : 0;
+          peakPnlPct = direction === "long" ? rawNow : -rawNow;
           if (config.strategy === "dca") lastDcaAtMs = nowMs;
+          cooldownUntilMs = nowMs + COOLDOWN_AFTER_TRADE_MS;
         } else {
           fillQty = qty * (decision.sizePct / 100);
           const gross = fillQty * fill.executionPriceIdr;
@@ -314,14 +391,31 @@ export function runBacktest(
               : avgPriceIdr * fillQty + closeNetProceedsIdr;
           realizedPnlIdr += realizedDelta;
           closedPnls.push(realizedDelta);
+          const qtyBefore = qty;
           const remaining = qty - fillQty;
           qty = remaining > 1e-12 ? remaining : 0;
           if (qty === 0) {
-            avgPriceIdr = 0; peakPnlPct = 0; level = 0; partialTpDone = false;
+            avgPriceIdr = 0; peakPnlPct = 0; level = 0; tranches = []; partialTpDone = false;
           } else {
             if (decision.partial && config.strategy === "dca") partialTpDone = true;
-            if (config.strategy === "grid") level = Math.max(1, level - 1);
+            if (decision.trancheIndex !== undefined && tranches[decision.trancheIndex]) {
+              const idx = decision.trancheIndex;
+              tranches = tranches
+                .map((t, i) => (i === idx ? { ...t, qty: t.qty - fillQty } : t))
+                .filter((t) => t.qty > 1e-12);
+            } else if (qtyBefore > 0 && tranches.length > 0) {
+              const keepRatio = qty / qtyBefore;
+              tranches = tranches
+                .map((t) => ({ ...t, qty: t.qty * keepRatio }))
+                .filter((t) => t.qty > 1e-12);
+            }
+            level = Math.max(1, tranches.length);
+            const rawNow = avgPriceIdr > 0 ? ((priceIdr - avgPriceIdr) / avgPriceIdr) * 100 : 0;
+            peakPnlPct = direction === "long" ? rawNow : -rawNow;
           }
+          cooldownUntilMs = nowMs + (/stop-loss/i.test(decision.reason)
+            ? COOLDOWN_AFTER_STOP_LOSS_MS
+            : COOLDOWN_AFTER_TAKE_PROFIT_MS);
         }
         lastTradeTick = tickCount;
         trades.push({
@@ -339,6 +433,7 @@ export function runBacktest(
       }
     }
     if (qty > 0) exposureCandles += 1;
+    equityPeakIdr = Math.max(equityPeakIdr, capital + realizedPnlIdr + unrealizedAt(priceIdr));
     equityPoints.push({
       ts: candle.ts,
       equityIdr: capital + realizedPnlIdr + unrealizedAt(priceIdr),
@@ -373,6 +468,12 @@ export function runBacktest(
   const expectancyIdr = closedPnls.length ? realizedPnlIdr / closedPnls.length : null;
   return {
     candleCount: candles.length,
+    takeProfitPct: frozenTakeProfitPct,
+    stopLossPct: frozenStopLossPct,
+    tpSlSource,
+    entryThresholdPct: frozenProfile.entryThresholdPct,
+    gridBandPct: frozenProfile.gridBandPct,
+    timescale,
     from: candles[0]?.ts ?? null,
     to: candles[candles.length - 1]?.ts ?? null,
     capitalIdr: capital,

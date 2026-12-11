@@ -49,8 +49,8 @@ describe("rekomendasi strategi berbasis indikator", () => {
   it("endpoint memakai klines testnet nyata + indikator", () => {
     assert.match(server, /path === '\/api\/strategy-recommendation'/);
     assert.match(server, /getKlines\(pair, '1m', 60\)/);
-    assert.match(server, /computeIndicators\(series\)/);
-    assert.match(server, /recommendStrategy\(indicators, user\.balance_idr, \{/);
+    assert.match(server, /computeIndicators\(closes\)/); // close candle 1m tertutup saja
+    assert.match(server, /recommendStrategy\(indicators, \(await paperEquity\(account\.id\)\)\.balanceIdr, \{/); // basis ekuitas MTM
   });
 
   it("modal menampilkan rekomendasi jujur + tombol pakai", () => {

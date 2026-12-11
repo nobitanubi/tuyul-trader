@@ -487,7 +487,8 @@ describe('proses worker mode supabase (mock PostgREST)', () => {
         child.on('close', (status) => resolvePromise({ status, out }));
       });
       assert.equal(result.status, 0, result.out);
-      assert.equal(patches, 1, 'satu simpan bersyarat');
+      // Tahap 2: klaim lease CAS sebelum tick + simpan akhir tick.
+      assert.equal(patches, 2, 'klaim lease CAS + simpan akhir bersyarat');
       const heartbeats = savedData?.ops_heartbeats ?? [];
       assert.ok(
         heartbeats.some((h) => h.instance_id === 'tes-vps' && h.status === 'ok'),

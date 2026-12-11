@@ -12,7 +12,7 @@ import { runEngineTick } from '../src/server/engine.js';
 import { serializeDb } from '../src/server/store.js';
 import { sessionAccount, verifyLogin } from '../src/server/auth.js';
 import { testnetCredentialStatus } from '../src/shared/credentials.js';
-import { getKlines, getPrice } from '../src/shared/binance.js';
+import { clearPriceCachesForTest, getKlines, getPrice } from '../src/shared/binance.js';
 
 const realFetch = globalThis.fetch;
 after(() => {
@@ -79,6 +79,7 @@ describe('engine + harga realtime', () => {
   it('engine melewati bot stop darurat walau status aktif di DB', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ price: '100000' }), { status: 200 })) as typeof fetch;
+    clearPriceCachesForTest(); // negative cache kegagalan harga tahap 5
     const ok = await getPrice('BTC/USDT');
     assert.equal(ok.source, 'binance-testnet');
     assert.equal(ok.price, 100000);

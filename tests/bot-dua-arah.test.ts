@@ -31,7 +31,7 @@ describe('bot dua arah + indikator', () => {
 
   it('TP/SL short: profit saat harga turun, stop saat harga naik', () => {
     const tp = decide({
-      strategy: 'scalping', price: 98.9, history: down,
+      strategy: 'scalping', price: 98.4, history: down, // gross 1,6% -> bersih > TP bersih profil volatil
       position: { qty: 1, avgPrice: 100, direction: 'short' },
     });
     assert.deepEqual([tp.action, tp.direction, tp.intent], ['buy', 'short', 'close']);

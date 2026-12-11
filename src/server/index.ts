@@ -90,10 +90,15 @@ import {
   loadSnapshotVersion,
   loadSnapshotVersioned,
   loadStoredImages,
-  syncStoredImages,
+  pruneStoredImages,
+  referencedImagePaths,
+  SCHEMA_VERSION_KEY,
+  uploadStoredImages,
   saveSnapshotConditional,
   saveSnapshotConditionalVersioned,
   runWithSnapshotPersisterContext,
+  externalOrderState,
+  mergeExternalOrderOutcomes,
   serializeDb,
   setSnapshotPersister,
   supabaseConfig,
@@ -115,8 +120,9 @@ import {
 } from './entitlement.js';
 import { deleteImage, getImageDataUrl, migrateLegacyImages, putImage } from './images.js';
 import { createHash } from 'node:crypto';
-import { EmergencyStopError, emergencyStopBot, ensureBotEmergencyStopColumn, ensureBotTpSlColumns, ensureEngineTable, ensureExecutionColumns, ensureTransactionSides, manualCloseBotPosition, runEngineTick } from './engine.js';
-import { validateCapitalReservation } from '../shared/risk.js';
+import { EmergencyStopError, emergencyStopBot, ensureBotEmergencyStopColumn, ensureBotTpSlColumns, ensureEngineTable, ensureExecutionColumns, ensureTransactionSides, manualCloseBotPosition, pendingOrdersForBot, resolvePendingOrderManually, runEngineTick, claimEngineTickThrottle, type PendingOrderInfo } from './engine.js';
+import { drawdownPctFromPeak, riskPreset, validateCapitalReservation } from '../shared/risk.js';
+import { contiguousSamples, EVAL_INTERVAL_LABEL, EVAL_INTERVAL_MS, parsePriceSamples, timescaleInfo, volatilityPerTickPct } from '../shared/timescale.js';
 import {
   createNotification,
   deletePushSubscription,
@@ -140,6 +146,7 @@ import { ensureEdgeEvaluationSchema, forwardTests, latestEdgeEvaluations, saveEd
 import { advancedAnalytics, benchmarkForAccount, benchmarkMarket, csvEscape, equityCurve, type BenchmarkMarket } from './analytics.js';
 import { ensureOpsTables, getOpsStatus, recordHeartbeat, recordOpsEvent } from './monitoring.js';
 import { assetProfile, computeIndicators, recommendStrategy, strategyExitLevels, type AssetProfile, type MarketIndicators, type StrategyKind } from '../shared/strategy.js';
+import { estimateExitCostPct, netPnlPct, tpSlFloorError } from '../shared/execution.js';
 import {
   PaymentError,
   cancelPayment,
@@ -258,6 +265,7 @@ function createSchema(): void {
     risk        TEXT    NOT NULL CHECK (risk IN ('rendah','sedang','tinggi')),
     status      TEXT    NOT NULL DEFAULT 'aktif' CHECK (status IN ('aktif','jeda')),
     emergency_stopped INTEGER NOT NULL DEFAULT 0,
+    emergency_exit_only INTEGER NOT NULL DEFAULT 0,
     close_on_target INTEGER NOT NULL DEFAULT 0,
     close_target_tp_pct REAL,
     close_target_sl_pct REAL,
@@ -509,8 +517,12 @@ function migrateLegacyState(): void {
     `);
   }
   // Baris hasil hidrasi snapshot lama (user_id default 0) -> legacy.
-  db.prepare('UPDATE settings SET user_id = ? WHERE (user_id IS NULL OR user_id = 0) AND key <> ?')
-    .run(legacyId, LEGACY_INITIALIZED_KEY);
+  // Penanda sistem user_id=0 (legacy-init + versi skema) tidak
+  // dipindah ke akun legacy.
+  db.prepare('DELETE FROM settings WHERE user_id = ? AND key = ?')
+    .run(legacyId, SCHEMA_VERSION_KEY);
+  db.prepare('UPDATE settings SET user_id = ? WHERE (user_id IS NULL OR user_id = 0) AND key NOT IN (?, ?)')
+    .run(legacyId, LEGACY_INITIALIZED_KEY, SCHEMA_VERSION_KEY);
   migrateCredentialsTable(db, legacyId);
   db.prepare('UPDATE sessions SET user_id = ? WHERE user_id IS NULL OR user_id = 0').run(legacyId);
   db.prepare('UPDATE audit_log SET user_id = ? WHERE user_id IS NULL').run(legacyId);
@@ -614,6 +626,21 @@ function sendFeatureLocked(
 }
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
+/** Umur kurs untuk UI: tanggal referensi ECB + umur fetch apa adanya. */
+async function marketDataInfo(): Promise<{
+  usdIdrRate: number | null; fxSource: string | null; fxDate: string | null;
+  fxTs: string | null; fxAgeMs: number | null; fxReferenceAgeMs: number | null;
+}> {
+  const fx = await getUsdIdrRate();
+  if (!fx) {
+    return { usdIdrRate: null, fxSource: null, fxDate: null, fxTs: null, fxAgeMs: null, fxReferenceAgeMs: null };
+  }
+  return {
+    usdIdrRate: fx.rate, fxSource: fx.source, fxDate: fx.date, fxTs: fx.ts,
+    fxAgeMs: Math.max(0, Date.now() - Date.parse(fx.ts)),
+    fxReferenceAgeMs: fx.referenceAgeMs,
+  };
+}
 const round1 = (n: number): number => Math.round(n * 10) / 10;
 
 interface UserRow {
@@ -640,6 +667,7 @@ interface BotRow {
   risk: string;
   status: string;
   emergency_stopped: number;
+  emergency_exit_only?: number;
   close_on_target?: number;
   close_target_tp_pct?: number | null;
   close_target_sl_pct?: number | null;
@@ -658,6 +686,8 @@ interface Bot {
   risk: string;
   status: string;
   emergencyStopped: boolean;
+  /** Sisa posisi Stop Darurat partial-fill dikawal exit-only. */
+  emergencyExitOnly: boolean;
   takeProfitPct: number;
   stopLossPct: number;
   closeOnTarget: { takeProfitPct: number; stopLossPct: number } | null;
@@ -674,9 +704,27 @@ interface Bot {
     unrealizedPnlIdr: number | null;
     unrealizedPnlPct: number | null;
   } | null;
-  marketIndicators: MarketIndicators | null;
+  marketIndicators: (MarketIndicators & {
+    intervalMs: number; timescaleLabel: string; sampleCount: number;
+    lastClosedAt: string | null;
+  }) | null;
   assetProfile: AssetProfile | null;
+  /** Angka risiko selaras engine: ekuitas/puncak/DD peak-to-trough MTM. */
+  riskState: {
+    equityIdr: number;
+    peakEquityIdr: number;
+    drawdownPct: number;
+    maxDrawdownPct: number;
+    drawdownBlockedSince: string | null;
+    exposureIdr: number | null;
+    deployedCostIdr: number;
+    priceStale: boolean;
+  } | null;
   trailing: { active: boolean; peakPnlPct: number; lockPct: number | null } | null;
+  /** Order testnet belum tuntas: bot ditahan dari order baru/hapus. */
+  pendingOrders: PendingOrderInfo[];
+  /** Alasan entry terblokir (over-kuota/trial/worker Gratis), bila ada. */
+  exitOnlyReason: string | null;
   edge: { status: string; reasons: string[]; evaluatedAt: string } | null;
 }
 const toBot = (r: BotRow): Bot => ({
@@ -688,6 +736,7 @@ const toBot = (r: BotRow): Bot => ({
   risk: r.risk,
   status: r.status,
   emergencyStopped: Boolean(r.emergency_stopped),
+  emergencyExitOnly: Boolean(r.emergency_exit_only),
   takeProfitPct: r.take_profit_pct !== null && r.take_profit_pct !== undefined && r.take_profit_pct > 0
     ? r.take_profit_pct
     : strategyExitLevels((['scalping', 'dca', 'grid'].includes(r.strategy) ? r.strategy : 'scalping') as StrategyKind, r.risk).takeProfitPct,
@@ -703,36 +752,45 @@ const toBot = (r: BotRow): Bot => ({
   positionDirection: null,
   openPosition: null,
   marketIndicators: null,
+  riskState: null,
   edge: null,
   assetProfile: null,
   trailing: null,
+  pendingOrders: [],
+  exitOnlyReason: null,
 });
 const BOT_COLS =
-  'id, environment, pair, strategy, capital_idr, risk, status, emergency_stopped, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct, pnl_idr, pnl_pct, ' +
+  'id, environment, pair, strategy, capital_idr, risk, status, emergency_stopped, emergency_exit_only, close_on_target, close_target_tp_pct, close_target_sl_pct, take_profit_pct, stop_loss_pct, pnl_idr, pnl_pct, ' +
   "(SELECT CASE WHEN COUNT(*) = 0 THEN 0 ELSE 100.0 * SUM(amount_idr > 0) / COUNT(*) END " +
   "FROM transactions WHERE bot_id = bots.id AND side IN ('SELL', 'STOP_LOSS', 'COVER', 'COVER_STOP_LOSS')) AS win_rate";
 /**
- * Reservasi modal akun: ekuitas tersedia = saldo disetor + Profit/Loss
- * terealisasi; total capital semua bot tidak boleh melewatinya.
- * Bot lama yang sudah melewati batas tidak dihapus/dipaksa turun,
- * tetapi bot baru / kenaikan modal ditolak sampai cukup saldo.
+ * Reservasi modal akun terhadap ekuitas MARK-TO-MARKET (disetor +
+ * terealisasi + belum terealisasi harga kini): unrealized loss
+ * posisi terbuka mengurangi ruang modal bot baru/kenaikan modal.
+ * Harga posisi terbuka tidak tersedia = pnlRealtime false dan
+ * pembuatan/kenaikan modal ditolak jujur (bukan memakai angka basi).
  */
-function capitalReservation(userId: number, excludeBotId?: number): {
+async function capitalReservation(userId: number, excludeBotId?: number): Promise<{
   equityIdr: number; reservedIdr: number; availableIdr: number;
-} {
-  const user = getUser(userId);
-  const realized = (db.prepare(
-    `SELECT COALESCE(SUM(amount_idr), 0) AS total FROM transactions
-     WHERE user_id = ? AND side IN ('SELL','STOP_LOSS','COVER','COVER_STOP_LOSS')`,
-  ).get(userId) as { total: number }).total;
+  unrealizedIdr: number; pnlRealtime: boolean;
+}> {
+  const equity = await paperEquity(userId);
   const reserved = (db.prepare(
     'SELECT COALESCE(SUM(capital_idr), 0) AS total FROM bots WHERE user_id = ? AND id != ?',
   ).get(userId, excludeBotId ?? -1) as { total: number }).total;
-  const equityIdr = user.balance_idr + realized;
-  return { equityIdr, reservedIdr: reserved, availableIdr: equityIdr - reserved };
+  return {
+    equityIdr: equity.balanceIdr,
+    reservedIdr: reserved,
+    availableIdr: equity.balanceIdr - reserved,
+    unrealizedIdr: equity.unrealizedIdr,
+    pnlRealtime: equity.pnlRealtime,
+  };
 }
-function assertCapitalReservation(userId: number, requestedCapitalIdr: number, excludeBotId?: number): void {
-  const r = capitalReservation(userId, excludeBotId);
+async function assertCapitalReservation(userId: number, requestedCapitalIdr: number, excludeBotId?: number): Promise<void> {
+  const r = await capitalReservation(userId, excludeBotId);
+  if (!r.pnlRealtime) {
+    throw new HttpError(409, 'Harga mark-to-market posisi terbuka tidak tersedia/basi, jadi ekuitas akun belum bisa dinilai. Coba lagi saat harga realtime tersedia; bot yang ada tetap dikawal exit-nya.');
+  }
   const verdict = validateCapitalReservation({
     accountEquityIdr: r.equityIdr,
     reservedByOtherBotsIdr: r.reservedIdr,
@@ -743,14 +801,33 @@ function assertCapitalReservation(userId: number, requestedCapitalIdr: number, e
 
 function listBots(userId: number): Bot[] {
   const evaluations = latestEdgeEvaluations(db, userId);
+  const entitlement = accountEntitlement(db, userId);
+  const rankByEnv = new Map<string, number>();
   return (
     db
       .prepare(`SELECT ${BOT_COLS} FROM bots WHERE user_id = ? ORDER BY id`)
       .all(userId) as unknown as BotRow[]
   ).map((row) => {
     const bot = toBot(row);
+    const rank = (rankByEnv.get(bot.environment) ?? 0) + 1;
+    rankByEnv.set(bot.environment, rank);
+    const quota = entitlement.quotas[bot.environment];
+    let exitOnlyReason: string | null = null;
+    if (bot.environment === 'live' && entitlement.trial.status === 'expired' && quota.max <= 0) {
+      exitOnlyReason = 'Exit-only — trial habis';
+    } else if (rank > quota.max) {
+      exitOnlyReason = `Exit-only — di luar kuota (${quota.used}/${quota.max})`;
+    } else if (
+      bot.environment === 'testnet'
+      && entitlement.tier.key === 'gratis'
+      && !entitlement.features.worker24.allowed
+    ) {
+      exitOnlyReason = 'Worker exit-only — paket Gratis';
+    }
     const evaluation = evaluations.find((e) => e.pair === bot.pair && e.strategy === bot.strategy);
-    return { ...bot, edge: evaluation
+    let pendingOrders: PendingOrderInfo[] = [];
+    try { pendingOrders = pendingOrdersForBot(db, bot.id); } catch { /* orders lama */ }
+    return { ...bot, pendingOrders, exitOnlyReason, edge: evaluation
       ? { status: evaluation.status, reasons: evaluation.reasons, evaluatedAt: evaluation.evaluatedAt }
       : null };
   });
@@ -789,16 +866,28 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
   const pairs = [...new Set(bots.map((b) => b.pair))];
   const prices = new Map(await Promise.all(pairs.map(async (pair) => [pair, await getPrice(pair)] as const)));
   const fx = positions.length ? await getUsdIdrRate() : null;
-  const histories = new Map<number, number[]>();
+  const histories = new Map<number, { price: number; tsMs: number }[]>();
   const peaks = new Map<number, number>();
+  const equityPeaks = new Map<number, number | null>();
+  const ddBlockedSince = new Map<number, string | null>();
   try {
+    ensureEngineTable(db);
     for (const row of db.prepare(
-      `SELECT e.bot_id, e.history_json, COALESCE(e.peak_pnl_pct, 0) AS peak_pnl_pct FROM engine_state e JOIN bots b ON b.id = e.bot_id WHERE b.user_id = ?`,
-    ).all(userId) as { bot_id: number; history_json: string; peak_pnl_pct: number }[]) {
+      `SELECT e.bot_id, e.history_json, e.updated_at, COALESCE(e.peak_pnl_pct, 0) AS peak_pnl_pct,
+              e.equity_peak_idr, e.drawdown_blocked_since
+       FROM engine_state e JOIN bots b ON b.id = e.bot_id WHERE b.user_id = ?`,
+    ).all(userId) as { bot_id: number; history_json: string; updated_at: string; peak_pnl_pct: number; equity_peak_idr: number | null; drawdown_blocked_since: string | null }[]) {
       try {
-        const parsed = JSON.parse(row.history_json) as unknown;
-        if (Array.isArray(parsed)) histories.set(row.bot_id, parsed.filter((v): v is number => typeof v === 'number' && v > 0));
+        const samples = contiguousSamples(
+          parsePriceSamples(JSON.parse(row.history_json) as unknown, Date.parse(row.updated_at)),
+          Date.now(),
+        );
+        // Indikator hanya dari close tertutup (bucket berjalan dibuang).
+        const currentBucket = Math.floor(Date.now() / EVAL_INTERVAL_MS) * EVAL_INTERVAL_MS;
+        histories.set(row.bot_id, samples.filter((x) => x.tsMs < currentBucket));
         peaks.set(row.bot_id, row.peak_pnl_pct ?? 0);
+        equityPeaks.set(row.bot_id, row.equity_peak_idr ?? null);
+        ddBlockedSince.set(row.bot_id, row.drawdown_blocked_since ?? null);
       } catch { /* riwayat rusak = indikator null */ }
     }
   } catch { /* engine_state belum ada */ }
@@ -823,11 +912,19 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
       ? (pos.side === 'SHORT' ? pos.entry_price - openCurrentIdr : openCurrentIdr - pos.entry_price) * pos.quantity
       : null;
     const openNotional = pos ? pos.entry_price * pos.quantity : 0;
-    const currentPrice = prices.get(bot.pair)?.price ?? null;
-    const history = histories.get(bot.id) ?? [];
-    const indicators = currentPrice !== null ? computeIndicators([...history, currentPrice]) : computeIndicators(history);
+    const closedSamples = histories.get(bot.id) ?? [];
+    const indicatorsBase = computeIndicators(closedSamples.map((x) => x.price));
+    const indicators = indicatorsBase ? {
+      ...indicatorsBase,
+      intervalMs: EVAL_INTERVAL_MS,
+      timescaleLabel: EVAL_INTERVAL_LABEL,
+      sampleCount: closedSamples.length,
+      lastClosedAt: closedSamples.length
+        ? new Date(closedSamples[closedSamples.length - 1].tsMs + EVAL_INTERVAL_MS).toISOString()
+        : null,
+    } : null;
     const strategyKind = (['scalping', 'dca', 'grid'].includes(bot.strategy) ? bot.strategy : 'scalping') as StrategyKind;
-    const marketProfile = assetProfile(strategyKind, bot.risk, indicators?.volatilityPct ?? null);
+    const marketProfile = assetProfile(strategyKind, bot.risk, indicators?.volatilityPct ?? null, EVAL_INTERVAL_MS);
     // TP/SL yang ditampilkan = nilai per bot yang dipakai engine.
     const profile = {
       ...marketProfile,
@@ -837,7 +934,12 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
       trailingGivebackPct: Number(Math.max(0.05, bot.takeProfitPct * 0.2).toFixed(4)),
     };
     const peakPnlPct = pos ? Math.max(peaks.get(bot.id) ?? 0, 0) : 0;
-    const trailingActive = Boolean(pos) && peakPnlPct >= profile.trailingArmPct;
+    // Puncak tersimpan kotor; trailing aktif/kunci dalam bersih.
+    const peakNetPct = pos
+      ? netPnlPct(peakPnlPct, pos.side === 'SHORT' ? 'short' : 'long',
+          estimateExitCostPct(volatilityPerTickPct(indicators?.volatilityPct ?? null, EVAL_INTERVAL_MS), 0.25))
+      : 0;
+    const trailingActive = Boolean(pos) && peakNetPct >= profile.trailingArmPct;
     return {
       ...bot,
       pnlIdr: rounded,
@@ -857,11 +959,26 @@ async function realtimeBots(userId: number): Promise<(Bot & { pnlRealtime: boole
       } : null,
       marketIndicators: indicators,
       assetProfile: profile,
+      riskState: (() => {
+        const equityIdr = bot.capitalIdr + rounded;
+        const peakEquityIdr = Math.max(equityPeaks.get(bot.id) ?? equityIdr, equityIdr);
+        return {
+          equityIdr,
+          peakEquityIdr: Math.round(peakEquityIdr),
+          drawdownPct: round2(drawdownPctFromPeak(peakEquityIdr, equityIdr)),
+          maxDrawdownPct: riskPreset(bot.risk).maxDrawdownPct,
+          drawdownBlockedSince: ddBlockedSince.get(bot.id) ?? null,
+          exposureIdr: pos && openCurrentIdr !== null
+            ? Math.round(pos.quantity * openCurrentIdr) : null,
+          deployedCostIdr: Math.round(openNotional),
+          priceStale: Boolean(pos) && !pnlRealtime,
+        };
+      })(),
       trailing: pos
         ? {
             active: trailingActive,
             peakPnlPct: round2(peakPnlPct),
-            lockPct: trailingActive ? round2(Math.max(0, peakPnlPct - profile.trailingGivebackPct)) : null,
+            lockPct: trailingActive ? round2(Math.max(0, peakNetPct - profile.trailingGivebackPct)) : null,
           }
         : null,
     };
@@ -1162,22 +1279,30 @@ function validAmountIdr(value: unknown, field: string): number {
 }
 function validTpSlPct(value: unknown, field: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.01 || value > 100) {
-    throw bad(`${field} harus angka 0,01–100 (%)`);
+    throw bad(`${field} harus angka 0,25–100 (%) — lantai biaya roundtrip estimasi 0,25%`);
   }
   return Number(value.toFixed(4));
 }
 function validTpSlPair(takeProfitPct: number, stopLossPct: number): void {
   if (!(takeProfitPct > stopLossPct)) {
-    throw bad('Take Profit (TP) harus lebih besar dari Stop Loss (SL).');
+    throw bad('Take Profit (TP) bersih harus lebih besar dari Stop Loss (SL) kotor.');
   }
+  // Lantai biaya roundtrip untuk edit manual/buat baru. Bot lama
+  // tersimpan di bawah lantai tetap jalan; validasi ini hanya
+  // berjalan saat TP/SL dikirim/dibuat, bukan pada edit field lain.
+  const floorError = tpSlFloorError(takeProfitPct, stopLossPct);
+  if (floorError) throw bad(floorError);
 }
 /** Volatilitas terukur bot dari riwayat engine (untuk auto-isi TP/SL saat risiko diganti). */
 function botVolatilityPct(botId: number): number | null {
   try {
-    const row = db.prepare('SELECT history_json FROM engine_state WHERE bot_id = ?').get(botId) as { history_json: string } | undefined;
-    const history = row ? JSON.parse(row.history_json) as unknown : null;
-    if (!Array.isArray(history)) return null;
-    return computeIndicators(history.filter((v): v is number => typeof v === 'number' && v > 0))?.volatilityPct ?? null;
+    const row = db.prepare('SELECT history_json, updated_at FROM engine_state WHERE bot_id = ?').get(botId) as { history_json: string; updated_at: string } | undefined;
+    if (!row) return null;
+    const samples = contiguousSamples(
+      parsePriceSamples(JSON.parse(row.history_json) as unknown, Date.parse(row.updated_at)),
+      Date.now(),
+    );
+    return computeIndicators(samples.map((x) => x.price))?.volatilityPct ?? null;
   } catch { return null; }
 }
 
@@ -1596,7 +1721,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         return a.length === b.length && timingSafeEqual(a, b);
       });
     if (!secretOk) throw new HttpError(401, 'Secret cron tidak valid.');
-    const summary = await runEngineTick(db, { bucketMs: 2_000, source: 'cron' });
+    const summary = await runEngineTick(db, { source: 'cron' });
     recordHeartbeat(db, {
       source: 'cron', instanceId: 'vercel-cron', ticked: true, tickOk: true,
       detail: { botsChecked: summary.botsChecked, orders: summary.orders, rejected: summary.rejected },
@@ -2020,18 +2145,20 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       1_000,
       Number(process.env.TUYUL_TICK_MIN_INTERVAL_MS) || 2_000,
     );
-    const last = Number(getSetting(account.id, 'lastEngineTickAt')) || 0;
     const now = Date.now();
-    if (now - last < minIntervalMs) {
+    // Klaim throttle atomik: dua request bersamaan tidak sama-sama
+    // lolos read-then-write. Identitas keputusan berbasis state di
+    // engine tetap pengaman order dobel lintas dashboard/worker/cron.
+    if (!claimEngineTickThrottle(db, account.id, now, minIntervalMs)) {
+      const last = Number(getSetting(account.id, 'lastEngineTickAt')) || now;
       return sendJson(res, 200, {
         ok: true,
         skipped: true,
         reason: 'throttle',
-        nextInMs: minIntervalMs - (now - last),
+        nextInMs: Math.max(0, minIntervalMs - (now - last)),
       });
     }
-    setSetting(account.id, 'lastEngineTickAt', String(now));
-    const summary = await runEngineTick(db, { bucketMs: minIntervalMs, userId: account.id, source: 'dashboard' });
+    const summary = await runEngineTick(db, { userId: account.id, source: 'dashboard' });
     recordHeartbeat(db, {
       source: 'dashboard', instanceId: `user-${account.id}`, ticked: true, tickOk: true,
       detail: { botsChecked: summary.botsChecked, orders: summary.orders },
@@ -2095,6 +2222,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       winRate: s.winRate,
       totalTrades: s.totalTrades,
       activeBots: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped && !b.closeOnTarget).length,
+      killSwitch: killSwitchOn(account.id),
+      marketData: await marketDataInfo(),
       // Beranda: performa 1 hari = profit terealisasi per jam,
       // 24 jam terakhir bergulir (Asia/Jakarta) + ringkasannya.
       ...(() => {
@@ -2208,21 +2337,31 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return sendJson(res, 200, {
       bots,
       entitlement,
+      marketData: await marketDataInfo(),
       summary: {
         entitlement,
         total: bots.length,
         active: bots.filter((b) => b.status === 'aktif' && !b.emergencyStopped && !b.closeOnTarget).length,
         totalPnlIdr: bots.reduce((sum, b) => sum + b.pnlIdr, 0),
         tier: accountTier(db, account.id),
-        // Reservasi modal terhadap saldo akun (ekuitas terealisasi).
-        ...(() => {
-          const r = capitalReservation(account.id);
+        // Reservasi modal terhadap ekuitas mark-to-market akun.
+        ...(await (async () => {
+          const r = await capitalReservation(account.id);
+          const exposureIdr = bots.reduce(
+            (sum, b) => sum + (b.riskState?.exposureIdr ?? 0), 0,
+          );
           return {
             reservedCapitalIdr: r.reservedIdr,
             availableCapitalIdr: r.availableIdr,
             accountEquityIdr: r.equityIdr,
+            unrealizedPnlIdr: r.unrealizedIdr,
+            equityPnlRealtime: r.pnlRealtime,
+            exposureIdr,
+            exposurePctOfEquity: r.equityIdr > 0
+              ? round2((exposureIdr / r.equityIdr) * 100) : null,
+            maxExposurePct: 80,
           };
-        })(),
+        })()),
       },
     });
   }
@@ -2237,9 +2376,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       getPrice(pair),
       getKlines(pair, '1m', 60),
     ]);
-    const closes = (klines?.candles ?? []).map((c) => c.close);
-    const series = current.price !== null ? [...closes, current.price] : closes;
-    const indicators = computeIndicators(series);
+    // Indikator rekomendasi dari close candle 1m tertutup saja
+    // (candle berjalan terakhir dibuang), basis sama entry live.
+    const closes = (klines?.candles ?? []).slice(0, -1).map((c) => c.close);
+    const indicators = computeIndicators(closes);
     if (!indicators) {
       return sendJson(res, 200, {
         available: false,
@@ -2248,7 +2388,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         ts: nowIso(),
       });
     }
-    const user = getUser(account.id);
     const firstClose = closes[0] ?? null;
     const lastPrice = current.price ?? closes[closes.length - 1] ?? null;
     const changePct = firstClose !== null && lastPrice !== null && firstClose > 0
@@ -2262,7 +2401,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       changePct,
       candleCount: closes.length,
       indicators,
-      recommendation: recommendStrategy(indicators, user.balance_idr, {
+      timescale: timescaleInfo('1m'),
+      recommendation: recommendStrategy(indicators, (await paperEquity(account.id)).balanceIdr, {
         pair,
         price: current.price,
         changePct,
@@ -2291,7 +2431,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     validTpSlPair(takeProfitPct, stopLossPct);
     const quotaError = botQuotaError(db, account.id, environment);
     if (quotaError) throw new HttpError(409, quotaError);
-    assertCapitalReservation(account.id, capitalIdr);
+    await assertCapitalReservation(account.id, capitalIdr);
     const user = getUser(account.id);
     const inserted = db
       .prepare(
@@ -2312,8 +2452,31 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // (frontend wajib menampilkan modal peringatan status terakhir +
   // pilihan lanjut/batal dulu), lalu mengunci bot: toggle/pause/
   // resume ditolak 409, hanya reactivate yang membuka kunci. Tanpa
-  // posisi bot tetap stop+terkunci. Pause tidak menutup posisi.
+  // posisi bot tetap stop+terkunci. Pause = jeda entry, exit posisi
+  // terbuka tetap dikawal TP/SL/trailing (tidak menutup posisi).
+  // Stop Darurat/tutup manual per bot tetap diizinkan saat stop
+  // global aktif; tutup manual tidak mengunci bot.
   // Kill switch global akun di Pengaturan tidak berubah.
+  const pendingResolveMatch = path.match(/^\/api\/bots\/(\d+)\/pending-orders\/(\d+)\/resolve$/);
+  if (method === 'POST' && pendingResolveMatch) {
+    const body = await readJsonBody(req);
+    const action = body.action;
+    if (action !== 'retry' && action !== 'mark-not-executed') {
+      throw bad('action harus "retry" atau "mark-not-executed"');
+    }
+    try {
+      const result = await resolvePendingOrderManually(
+        db, Number(pendingResolveMatch[1]), account.id,
+        Number(pendingResolveMatch[2]), action,
+        body.confirmNotExecuted === true,
+      );
+      return sendJson(res, 200, result);
+    } catch (err) {
+      if (err instanceof EmergencyStopError) throw new HttpError(err.status, err.message);
+      throw err;
+    }
+  }
+
   if (botMatch) {
     const id = Number(botMatch[1]);
     const action = botMatch[3] ?? null;
@@ -2356,8 +2519,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           throw err;
         }
       } else if (action === 'reactivate') {
+        if (row.close_on_target && !row.emergency_stopped
+          && actionBody.confirmCancelCloseOnTarget !== true) {
+          throw new HttpError(409,
+            `Bot ${row.pair} sedang "Tutup saat target". Mengaktifkan lagi membatalkan mode itu dan bot bisa membuka posisi baru; konfirmasi pembatalannya dulu.`);
+        }
         db.prepare(
-          'UPDATE bots SET emergency_stopped = 0, close_on_target = 0, status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+          'UPDATE bots SET emergency_stopped = 0, emergency_exit_only = 0, close_on_target = 0, status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
         ).run('aktif', nowIso(), id, account.id);
         audit('bot.reactivate', { id, pair: row.pair }, account.id);
       } else if (action === 'pause' || action === 'resume' || action === 'toggle') {
@@ -2400,7 +2568,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       // strategi (baru bila ikut diganti) + risiko baru + volatilitas
       // bot ini. Edit manual TP/SL yang dikirim bersamaan menang dan
       // tidak ditimpa sampai risiko diganti lagi tanpa TP/SL manual.
-      if (nextRisk !== undefined && nextTakeProfit === undefined && nextStopLoss === undefined) {
+      if (nextRisk !== undefined && nextRisk !== existingBot.risk && nextTakeProfit === undefined && nextStopLoss === undefined) {
         const auto = strategyExitLevels(
           (nextStrategy ?? existingBot.strategy) as StrategyKind,
           nextRisk,
@@ -2412,10 +2580,43 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       if (nextTakeProfit !== undefined || nextStopLoss !== undefined) {
         validTpSlPair(nextTakeProfit ?? existingBot.takeProfitPct, nextStopLoss ?? existingBot.stopLossPct);
       }
+      // Guard posisi terbuka (tahap 4): strategi/risiko/TP-SL tidak
+      // boleh berubah seketika di tengah episode — exit protektif,
+      // tutup manual, dan exit-only tetap jalan dengan nilai beku
+      // episode. Nilai yang sama persis = no-op, tetap boleh.
+      const openPos = db.prepare(
+        `SELECT quantity, entry_price, side FROM positions
+         WHERE bot_id = ? AND status = 'open' AND quantity > 0 ORDER BY id DESC LIMIT 1`,
+      ).get(id) as { quantity: number; entry_price: number; side: string } | undefined;
+      if (openPos) {
+        const changed: string[] = [];
+        if (nextStrategy !== undefined && nextStrategy !== existingBot.strategy) changed.push('strategi');
+        if (nextRisk !== undefined && nextRisk !== existingBot.risk) changed.push('risiko');
+        if (nextTakeProfit !== undefined && nextTakeProfit !== existingBot.takeProfitPct) changed.push('TP');
+        if (nextStopLoss !== undefined && nextStopLoss !== existingBot.stopLossPct) changed.push('SL');
+        if (changed.length > 0) {
+          throw new HttpError(409,
+            `Bot ${existing.pair} masih punya posisi terbuka: ${changed.join('/')} tidak bisa diubah di tengah episode. ` +
+            'Posisi tetap dikawal TP/SL/trailing beku episode dan tutup manual tetap bisa; ubah pengaturan setelah posisi flat.');
+        }
+        if (nextCapital !== undefined && nextCapital < existing.capital_idr) {
+          const deployedCost = openPos.quantity * openPos.entry_price;
+          const realtime = await realtimeBot(account.id, id);
+          const deployedFloor = Math.max(
+            deployedCost, realtime.riskState?.exposureIdr ?? 0,
+          );
+          if (nextCapital < deployedFloor) {
+            throw new HttpError(409,
+              `Modal tidak bisa diturunkan ke Rp${nextCapital.toLocaleString('id-ID')}: posisi terbuka memakai ` +
+              `Rp${Math.round(deployedFloor).toLocaleString('id-ID')} (harga pokok/eksposur mark-to-market terbesar). ` +
+              'Turunkan modal setelah posisi flat, atau tutup posisi dulu.');
+          }
+        }
+      }
       if (nextCapital !== undefined) {
-        // Hanya kenaikan modal yang dicek reservasi: bot lama yang
-        // sudah di atas saldo tetap bisa diedit field lain/diturunkan.
-        if (nextCapital > existing.capital_idr) assertCapitalReservation(account.id, nextCapital, id);
+        // Hanya kenaikan modal yang dicek reservasi MTM: bot lama
+        // yang sudah di atas ekuitas tetap bisa diturunkan/diedit.
+        if (nextCapital > existing.capital_idr) await assertCapitalReservation(account.id, nextCapital, id);
         updates.push('capital_idr = ?'); values.push(nextCapital);
       }
       if (nextRisk !== undefined) { updates.push('risk = ?'); values.push(nextRisk); }
@@ -2432,6 +2633,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       updates.push('updated_at = ?');
       values.push(nowIso(), id, account.id);
       db.prepare(`UPDATE bots SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`).run(...values);
+      if (nextCapital !== undefined && nextCapital !== existing.capital_idr && !openPos) {
+        // Modal berubah saat flat: puncak ekuitas digeser sebesar
+        // delta modal agar drawdown peak-to-trough tidak berubah
+        // hanya karena definisi modal diganti.
+        try {
+          ensureEngineTable(db);
+          db.prepare(
+            'UPDATE engine_state SET equity_peak_idr = equity_peak_idr + ? WHERE bot_id = ? AND equity_peak_idr IS NOT NULL',
+          ).run(nextCapital - existing.capital_idr, id);
+        } catch { /* engine_state belum ada */ }
+      }
       const bot = await realtimeBot(account.id, id);
       audit('bot.update', bot, account.id);
       return sendJson(res, 200, { bot });
@@ -2446,6 +2658,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         throw new HttpError(
           409,
           `Bot ${row.pair} masih punya posisi terbuka. Jeda/stop bot dan tunggu posisi tertutup sebelum menghapus, supaya posisi tidak hilang diam-diam.`,
+        );
+      }
+      const pending = pendingOrdersForBot(db, id);
+      if (pending.length > 0) {
+        throw new HttpError(
+          409,
+          `Bot ${row.pair} masih punya ${pending.length} order testnet pending/unknown yang belum tuntas direkonsiliasi. Bot tidak bisa dihapus (fill-nya akan yatim); pulihkan kredensial dan selesaikan rekonsiliasi, atau selesaikan manual di halaman Bot.`,
         );
       }
       // engine_state/notifikasi tidak punya FK cascade: bersihkan agar
@@ -2498,6 +2717,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           strategy: bot.strategy,
           status: bot.status,
           emergencyStopped: bot.emergencyStopped,
+          emergencyExitOnly: bot.emergencyExitOnly,
           price: price?.price ?? null,
           priceSource: price?.source ?? 'unavailable',
           lastAction: last?.label ?? null,
@@ -3286,7 +3506,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       createNotification(db, {
         userId: account.id, kind: 'stop',
         title: 'Stop global aktif',
-        body: 'Tick berikutnya tidak mengambil keputusan trading baru untuk akun ini. Tombol ini tidak menutup posisi terbuka; order Testnet yang sudah terkirim tetap dapat direkonsiliasi. Tekan Jalankan Semua Bot di halaman Bot untuk mengizinkan tick berikutnya.',
+        body: 'Tick otomatis beku untuk akun ini: entry dan exit otomatis (TP/SL/trailing) tidak jalan. Tombol ini tidak menutup posisi terbuka; order Testnet yang sudah terkirim tetap dapat direkonsiliasi. Stop Darurat dan tutup manual per bot tetap bisa tanpa menjalankan semua bot, dan tutup manual tidak mengunci bot. Tekan Jalankan Semua Bot di halaman Bot untuk mengizinkan tick berikutnya.',
       });
     }
     return sendJson(res, 200, { killSwitch: body.enabled });
@@ -3374,7 +3594,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!['rendah', 'sedang', 'tinggi'].includes(risk)) {
       throw bad('risk harus rendah, sedang, atau tinggi');
     }
-    const interval = (body.interval ?? '15m') as string;
+    const interval = (body.interval ?? '1m') as string; // default basis entry live
     if (!['1m', '5m', '15m', '1h', '4h', '1d'].includes(interval)) {
       throw bad('interval harus 1m, 5m, 15m, 1h, 4h, atau 1d');
     }
@@ -3408,6 +3628,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     ) {
       throw bad('takeProfitPct/stopLossPct harus > 0 dan <= 100');
     }
+    if (takeProfitPct !== undefined || stopLossPct !== undefined) {
+      const defaults = strategyExitLevels(strategy as StrategyKind, risk);
+      validTpSlPair(takeProfitPct ?? defaults.takeProfitPct, stopLossPct ?? defaults.stopLossPct);
+    }
     const fetchCandles = async (source: MarketDataSource) => source === 'mainnet'
       ? getMainnetHistoricalKlines(pair, interval, limit)
       : getHistoricalKlines(pair, interval, limit);
@@ -3439,7 +3663,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const walkForward = premium && body.walkForward !== false
       ? runWalkForward(klines.candles, config, folds)
       : null;
-    const edge = evaluateEdge({ ...result, walkForward }, edgeGateConfigFromEnv());
+    const edge = evaluateEdge({ ...result, walkForward, interval }, edgeGateConfigFromEnv());
     const edgeSummary = saveEdgeEvaluation(db, account.id, {
       pair, strategy, risk, interval, source: dataSource,
       status: edge.status, reasons: edge.reasons, metrics: edge.metrics,
@@ -3476,8 +3700,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         dataSource === 'mainnet'
           ? 'Candle historis Binance mainnet read-only (pasar asli, tanpa order Live); hasil masa lalu bukan janji hasil berikutnya.'
           : 'Candle historis Binance Spot Testnet (data testnet, bukan pasar asli); hasil masa lalu bukan janji hasil berikutnya.',
-        'Strategi, fee taker 0,10%, spread, dan slippage sama dengan engine paper.',
-        'Hanya harga close candle yang dievaluasi; sentuhan TP/SL intrabar high/low tidak disimulasikan.',
+        'Strategi, fee taker 0,10%, spread, dan slippage sama dengan engine paper: TP target bersih setelah biaya keluar, SL jarak kotor protektif, sizing target kerugian, cooldown waktu (60 dtk/5 mnt/15 mnt setelah SL), tranche grid/DCA nyata.',
+        `Timescale: ${result.timescale.label}. Indikator momentum8/SMA5/20/RSI14/vol14 dihitung per candle ${interval}; volatilitas candle dipisah dari aproksimasi volatilitas tick ±2 detik untuk biaya eksekusi.`,
+        `TP/SL beku seluruh run: TP bersih ${result.takeProfitPct}% / SL kotor ${result.stopLossPct}% (${result.tpSlSource === 'parameter' ? 'parameter eksplisit, persis nilai bot bila diisi dari bot' : 'profil dasar strategi+risiko'}); entry threshold ${result.entryThresholdPct}% dan grid band ${result.gridBandPct}% juga beku, tidak berubah mengikuti volatilitas candle.`,
+        'Hanya harga close candle yang dievaluasi; sentuhan TP/SL intrabar high/low tidak disimulasikan. Exit live dikawal tiap tick ±2 detik, jadi hasil backtest bisa berbeda dari live di dalam candle. Gap candle >1 interval me-reset riwayat indikator.',
         'Kurs USD/IDR dianggap konstan selama periode; risiko portofolio multi-bot tidak ikut (satu bot).',
         ...(walkForward ? [walkForward.note] : []),
       ],
@@ -3577,6 +3803,40 @@ async function recordOpsEventInSnapshot(
     work.catch(() => undefined),
     new Promise((r) => setTimeout(r, 2_000)),
   ]);
+}
+
+/**
+ * Gabungkan catatan unknown/failed order eksternal ke snapshot
+ * TERBARU bila simpan akhir handler konflik: intent pending sudah
+ * terpersist sebelum Binance, jadi status+audit-nya tidak boleh
+ * ikut terbuang bersama snapshot handler. Retry terbatas bersyarat
+ * versi, tanpa menimpa perubahan lain dan tanpa order ulang.
+ */
+async function mergeExternalOutcomesIntoLatestSnapshot(
+  cfg: NonNullable<ReturnType<typeof supabaseConfig>>,
+): Promise<void> {
+  const outcomes = externalOrderState().outcomes;
+  if (outcomes.length === 0) return;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const latest = await loadSnapshotVersioned(cfg);
+      const freshDb = new DatabaseSync(':memory:');
+      try {
+        withDbContext(freshDb, () => initDb(freshDb, latest.data));
+        mergeExternalOrderOutcomes(freshDb, outcomes);
+        const serialized = serializeDb(freshDb);
+        const saved = await saveSnapshotConditionalVersioned(cfg, serialized, latest.version);
+        if (saved) {
+          snapshotCache = { version: saved, data: serialized };
+          return;
+        }
+      } finally {
+        freshDb.close();
+      }
+    } catch {
+      return; /* best-effort: intent pending tetap direkonsiliasi */
+    }
+  }
 }
 
 /**
@@ -3703,6 +3963,12 @@ async function handleRequestInternal(
       // bersamaan" hanya karena tick engine menyimpan duluan.
       // Tick tidak diulang & tidak menimpa: siklus berikutnya 2 detik
       // lagi, dan mengulang tick bisa menggandakan order eksternal.
+      // Endpoint penutupan manual/Stop Darurat juga bisa mengirim
+      // order eksternal: begitu order dicoba (intent pending sudah
+      // terpersist sebelum Binance), handler TIDAK diulang saat
+      // simpan akhir konflik — hasil order direkonsiliasi lewat
+      // origClientOrderId, bukan POST kedua. Pengulangan hanya aman
+      // sebelum order eksternal dicoba.
       const maxAttempts = isTickPath ? 1 : 8;
 
       for (let attempt = 1; ; attempt++) {
@@ -3713,6 +3979,7 @@ async function handleRequestInternal(
         try {
           initDb(memoryDb, snapshot);
           await loadStoredImages(cfg, memoryDb);
+          const imageRefsBefore = referencedImagePaths(memoryDb).sort().join('|');
           // Backtest POST menyimpan ringkasan evaluasi edge saja.
           const mutates = requestMutatesSnapshot(method, pathname, snapshot);
           const replay = Readable.from(
@@ -3726,7 +3993,7 @@ async function handleRequestInternal(
           // Engine menyimpan niat order pending sebelum Binance;
           // konflik di titik itu membatalkan order sebelum terkirim.
           setSnapshotPersister(async (db) => {
-            await syncStoredImages(cfg, db);
+            await uploadStoredImages(cfg, db);
             const serialized = serializeDb(db);
             const newVersion = await saveSnapshotConditionalVersioned(cfg, serialized, version);
             if (!newVersion) { snapshotCache = null; return false; }
@@ -3741,17 +4008,26 @@ async function handleRequestInternal(
           } finally {
             setSnapshotPersister(null);
           }
-          // Simpan hanya mutasi sukses, plus percobaan login/daftar
-          // gagal (attempt/audit). Error lain (mis. tick 401 setelah
-          // logout) tidak boleh menyimpan snapshot basi menimpa sesi baru.
+          // Simpan mutasi sukses, percobaan login/daftar gagal
+          // (attempt/audit), dan handler yang sudah mencoba order
+          // eksternal walau berakhir error (unknown/failed): catatan
+          // unknown/audit + intent-nya wajib persist, bukan terbuang.
+          // Error lain (mis. tick 401 setelah logout) tidak boleh
+          // menyimpan snapshot basi menimpa sesi baru.
+          const externalAttempted = externalOrderState().attempted;
           const shouldSave =
             mutates &&
             (handlerError === null ||
+              externalAttempted ||
               pathname === '/api/auth/login' ||
               pathname === '/api/auth/register' ||
               pathname === '/api/auth/reset-password');
           if (shouldSave) {
-            await syncStoredImages(cfg, memoryDb);
+            // Gambar: unggah aditif (content-addressed, tanpa hapus/
+            // timpa) sebelum snapshot; pangkas yatim hanya setelah
+            // snapshot sukses + grace, agar gambar snapshot pemenang
+            // tidak terhapus penulis yang konflik.
+            await uploadStoredImages(cfg, memoryDb);
             const serialized = serializeDb(memoryDb);
             const newVersion = await saveSnapshotConditionalVersioned(
               cfg,
@@ -3760,10 +4036,41 @@ async function handleRequestInternal(
             );
             if (newVersion) {
               snapshotCache = { version: newVersion, data: serialized };
+              // Pangkas yatim hanya bila referensi gambar berubah di
+              // request ini (bukan tiap mutasi: hemat unduhan daftar).
+              if (referencedImagePaths(memoryDb).sort().join('|') !== imageRefsBefore) {
+                await pruneStoredImages(cfg, memoryDb).catch(() => undefined);
+              }
             } else {
               snapshotCache = null;
             }
             if (!newVersion) {
+              if (externalAttempted) {
+                // Order eksternal sudah dicoba: JANGAN ulang handler
+                // (bisa POST kedua). Intent pending terpersist
+                // sebelum Binance; gabungkan catatan unknown/audit
+                // ke snapshot terbaru, lalu laporkan jujur bahwa
+                // hasilnya direkonsiliasi, bukan dianggap gagal total.
+                await mergeExternalOutcomesIntoLatestSnapshot(cfg);
+                await recordOpsEventInSnapshot(cfg, {
+                  kind: 'snapshot_conflict', severity: 'warning', source: pathname,
+                  message: `Simpan akhir ${pathname} konflik setelah order eksternal dicoba; handler tidak diulang, intent pending direkonsiliasi.`,
+                  dedupeKey: `snapshot_conflict:${pathname}`,
+                });
+                if (isTickPath) {
+                  flushResponse(res, {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                    body: JSON.stringify({ ok: true, skipped: true, reason: 'conflict' }),
+                  });
+                  return;
+                }
+                if (handlerError) throw handlerError;
+                throw new HttpError(
+                  409,
+                  'Order penutupan sudah dikirim ke Binance Testnet tetapi penyimpanan akhir berubah bersamaan. Order tidak diulang; statusnya direkonsiliasi otomatis. Periksa status terakhir sebentar lagi sebelum mencoba lagi.',
+                );
+              }
               if (attempt < maxAttempts) {
                 await new Promise((r) =>
                   setTimeout(r, 40 * attempt + Math.random() * 60),

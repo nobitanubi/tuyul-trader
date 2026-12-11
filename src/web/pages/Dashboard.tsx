@@ -599,6 +599,16 @@ export default function Dashboard({
           <RobotIcon className="kpi-icon stat-robot" />
           <p className="kpi-label">Bot Aktif</p>
           <p className="kpi-value">{data.activeBots} Bot</p>
+          {data.killSwitch && <p className="muted small">Stop global aktif — tick beku</p>}
+          {data.marketData && (
+            <p className="muted small">
+              Kurs {data.marketData.usdIdrRate !== null ? `Rp${Math.round(data.marketData.usdIdrRate).toLocaleString("id-ID")}` : "—"}
+              {data.marketData.fxDate ? ` · ref ${data.marketData.fxDate}` : ""}
+              {data.marketData.fxReferenceAgeMs !== null
+                ? ` · umur ${Math.floor(data.marketData.fxReferenceAgeMs / 3_600_000)} jam`
+                : ""}
+            </p>
+          )}
         </article>
       </section>
 
@@ -624,7 +634,7 @@ export default function Dashboard({
           <div className="stack">
             {activeBots.map((bot) => (
               <BotCard key={bot.id} bot={bot} simple globalStopped={globalStopped} onSelect={(b) => goBots(b.id)}>
-                <BotActionChart key={`${bot.id}-${bot.pair}`} botId={bot.id} pair={bot.pair} mini botStatus={bot.status} emergencyStopped={bot.emergencyStopped} globalStopped={globalStopped} />
+                <BotActionChart key={`${bot.id}-${bot.pair}`} botId={bot.id} pair={bot.pair} mini botStatus={bot.status} emergencyStopped={bot.emergencyStopped} emergencyExitOnly={bot.emergencyExitOnly} globalStopped={globalStopped} />
               </BotCard>
             ))}
           </div>

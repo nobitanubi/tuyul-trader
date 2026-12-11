@@ -86,8 +86,17 @@ npx vite preview   # sajikan hasil build (proxy /api tetap ke :8787)
   lewat `.env` tetap jalan sebagai fallback; key dari Pengaturan
   diprioritaskan worker di atas env. Worker mengirim signed order ke
   `https://testnet.binance.vision` (base URL dikunci guard; host live
-  ditolak). Bila order testnet gagal, worker mencatat log dan tetap
-  mencatat order paper — tidak crash.
+  ditolak). Bila order testnet gagal/tidak tereksekusi, posisi TIDAK
+  berubah dan tidak dialihkan ke paper; kegagalan dicatat sebagai
+  order failed. Satu-satunya pengecualian Stop Darurat "tutup
+  sekarang": penutupan paper berlabel jelas paper-testnet-failed.
+  Order yang hasilnya belum diketahui (timeout/NEW/partial terbuka)
+  berstatus pending/unknown dan direkonsiliasi tiap tick lewat
+  origClientOrderId sebelum gate harga/kurs; bot ditahan dari order
+  baru dan tidak bisa dihapus sampai tuntas. Tanpa kredensial/
+  dekripsi gagal ada alert + jalur penyelesaian manual di halaman
+  Bot (retry rekonsiliasi, atau tandai tidak masuk hanya bila belum
+  ada fill + konfirmasi; fill tidak pernah dikarang).
 
 ```bash
 cp .env.example .env
@@ -238,8 +247,12 @@ Akun, keamanan & notifikasi (tahap 3):
   3 hari sekali per akun, dimulai saat pengguna memilih mengaktifkan
   — tetapi mode Live global masih terkunci, jadi aktivasi trial
   sekarang menjawab 423 dan trial tidak terbakar. Setelah trial
-  habis bot tidak membuka transaksi baru; posisi lama tetap dikawal
-  TP/SL/manual. Fitur Premium: worker 24 jam (entry; Gratis Testnet
+  habis bot tidak membuka transaksi baru; posisi lama tidak dipaksa
+  tutup. Exit otomatis hanya berjalan saat tick berjalan
+  (dashboard/cron/worker), harga+kurs segar, dan Stop global tidak
+  aktif; Pause tidak menghentikan exit, tutup manual/Stop Darurat
+  per bot tetap bisa saat Stop global. Kuota/durasi trial mengikuti
+  katalog Paket (seed 1 bot/3 hari), bukan angka statis di tutorial. Fitur Premium: worker 24 jam (entry; Gratis Testnet
   di worker exit-only, entry tetap jalan via dashboard/cron),
   backtest lanjutan/walk-forward, analitik lanjutan + periode
   1m/3m, ekspor JSON/rentang >30 hari, Web Push. Keamanan akun dan
@@ -293,16 +306,19 @@ Batasan deploy yang jujur:
   membuat snapshot basi tidak menimpa yang lebih baru (mutasi
   pengguna diulang otomatis, tick konflik dilewati + dicatat alert).
   Cukup untuk MVP; skala besar perlu PostgreSQL relasional per baris.
-- Monitoring/alert operasional in-app di Analitik → Status
-  Operasional (`GET /api/ops/status`): worker mati/belum jalan,
+- Monitoring/alert operasional in-app di dashboard platform /ctrl
+  (`GET /api/ops/status`, khusus owner/admin + 2FA): worker mati/belum jalan,
   cron gagal/basi, Binance error/rate-limit/geo-block, konflik
   snapshot, bot lama tidak tick. Tanpa email/push eksternal.
-- Backtest di Analitik dari candle historis Binance Testnet
-  (`POST /api/backtest`) memakai strategi/fee/spread/slippage yang
-  sama; hanya close candle, kurs konstan, konfigurasi tetap
-  antar-segmen (tanpa optimasi parameter). Gratis limit maks 500
-  candle tanpa walk-forward; Premium limit 2000 + walk-forward
-  maks 8 folds.
+- Backtest (`POST /api/backtest`) memakai strategi/fee/spread/
+  slippage yang sama; hanya close candle, kurs konstan, konfigurasi
+  tetap antar-segmen (tanpa optimasi parameter). Default interval
+  1m = basis entry live; interval lain dilabeli timescale berbeda
+  dan tidak bisa berstatus bukti edge terbukti. TP/SL + ambang
+  entry + grid band dibekukan selama run (parameter eksplisit
+  persis bot, atau profil dasar strategi+risiko). Gratis limit
+  maks 500 candle tanpa walk-forward; Premium limit 2000 +
+  walk-forward maks 8 folds.
 - Daftar akun terbuka tanpa verifikasi email; reset kata sandi mandiri
   memakai kode pemulihan sekali pakai (bukan email). Rate limit
   daftar/login/reset per IP. Admin terbatas hanya untuk tier manual
@@ -319,8 +335,9 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
 ## Batasan saat ini
 
 - Multi-akun username + kata sandi, data terisolasi per akun; admin
-  terbatas hanya panel tier manual, belum ada verifikasi email atau
-  reset kata sandi mandiri (kode pemulihan tersedia).
+  lewat dashboard platform /ctrl (paket/pembayaran/pengguna/ops,
+  wajib 2FA). Belum ada verifikasi email; reset kata sandi mandiri
+  memakai kode pemulihan sekali pakai.
   Tidak ada seed dummy untuk akun mana pun; semua akun mulai modal
   simulasi bersih Rp10.000.000 tanpa bot/transaksi. Key testnet dari env server hanya
   fallback akun nobi — akun lain wajib key sendiri dari Profil.
@@ -330,17 +347,68 @@ npm run smoke      # smoke test endpoint utama dengan DB sementara
   jaringan mengizinkan — dari VM pengembangan, testnet.binance.vision
   ter-geo-block sehingga tes koneksi melaporkan gagal apa adanya.
 - Konversi USD→IDR memakai kurs Frankfurter (referensi ECB harian,
-  cache 15 menit); `USD_IDR_RATE` hanya override eksplisit operator.
-  Kurs gagal diambil = tick dilewati, tanpa kurs karangan. Angka
+  cache 15 menit, tanggal referensi maks 5 hari, sanity
+  Rp5.000–50.000, negative cache kegagalan 30 detik);
+  `USD_IDR_RATE` override eksplisit operator (sanity sama; isi
+  `USD_IDR_RATE_SET_AT` agar umurnya jujur dan override >7 hari
+  ditolak). Umur kurs tampil di Dashboard/halaman Bot. Harga maks
+  berumur 15 detik untuk keputusan, lompatan >25% dari sampel
+  terakhir ditolak sebagai data tidak waras, dan order MARKET
+  dibatalkan bila harga bergerak melewati batas deviasi sejak
+  keputusan (entry 1%, exit 3%). Kurs/harga gagal/basi = tick
+  dilewati, tanpa angka karangan. Angka
   uang tampil persis (tanpa pembulatan ringkas jt/rb) supaya modal
   kartu/detail/form selalu sama; ekuitas paper = modal disetor +
   profit terealisasi + belum terealisasi posisi terbuka pada harga
   testnet kini.
 - Strategi scalping/DCA/grid versi sederhana untuk paper/testnet; bukan
-  saran keuangan dan belum tentu profit.
-- Lokal: worker dan API berbagi file SQLite yang sama. Deploy: snapshot
-  JSONB Supabase satu baris untuk semua akun. Keduanya cocok untuk MVP;
-  skala banyak user perlu PostgreSQL relasional + queue (Redis/BullMQ).
+  saran keuangan dan belum tentu profit. TP adalah target profit
+  **bersih** setelah fee + spread/slippage keluar, SL jarak harga
+  **kotor** protektif dari harga pokok (rugi bersih estimasi = SL +
+  biaya keluar ±0,13% baseline); TP/SL manual minimal 0,25% (lantai
+  biaya roundtrip), rasio reward/risk bersih + risiko maks per trade
+  (% modal dan Rp) tampil di Atur & Detail. Ukuran order berbasis
+  target kerugian bersih per trade (SL melebar = ukuran mengecil,
+  cap per strategi/risiko + cap modal episode + cap korelasi
+  pair/arah akun). Grid memakai tranche nyata per level dengan
+  spacing kelipatan band dan exit band syarat untung bersih minimum;
+  DCA maks 5 tranche/episode dengan filter downtrend dan berhenti
+  averaging setelah partial TP. Cooldown berbasis waktu: 60 detik
+  setelah buka, 5 menit setelah TP, 15 menit setelah SL (exit tidak
+  pernah diblokir). Live tetap terkunci.
+- Timescale & risk tahap 4: entry/add live hanya dievaluasi saat
+  candle 1 menit tertutup (indikator momentum8/SMA5/20/RSI14/vol14
+  dari close 1m ber-timestamp; gap/basi me-reset riwayat, bukan
+  momentum semu), exit protektif tetap tiap tick ±2 detik.
+  Volatilitas candle dipisah dari aproksimasi volatilitas tick
+  untuk biaya eksekusi. Profil entry/grid dibekukan selama episode
+  posisi terbuka. Ekuitas/eksposur/reservasi modal/batas rugi
+  harian memakai mark-to-market (unrealized loss mengurangi
+  ekuitas; eksposur short = buyback kini; harga basi memblokir
+  entry/buat bot/kenaikan modal secara jujur, exit tetap boleh).
+  Order melewati sisa cap 80/40/60% dipotong (clip) ke sisa cap
+  selama ≥ notional minimum. Drawdown bot = peak-to-trough ekuitas
+  MTM (puncak persisten; reset baseline setelah 24 jam terblokir
+  flat). Saat posisi terbuka strategi/risiko/TP-SL terkunci dan
+  modal tidak bisa di bawah deployed.
+- Lokal: worker dan API berbagi file SQLite yang sama (kunci tick
+  per bot lintas proses + saveState bersyarat versi). Deploy:
+  snapshot JSONB Supabase satu baris untuk semua akun — dimuat/
+  dihidrasi/disimpan utuh tiap request, jadi retensi snapshot
+  memangkas audit keputusan (1.500), audit non-keamanan (5.000),
+  order terminal per bot (500; pending tidak pernah dipangkas),
+  notifikasi per akun (200), dan transaksi sisi-buka tertua per
+  akun (5.000). Transaksi tertutup adalah buku besar Profit/Loss
+  dan tidak dipangkas, jadi snapshot tetap tumbuh seiring ledger;
+  batas jujur arsitektur ini adalah skala MVP — skala banyak user
+  perlu PostgreSQL relasional per baris + queue. Snapshot pertama
+  insert-if-absent (bukan upsert), gambar content-addressed diunggah
+  aditif sebelum snapshot dan yatimnya dipangkas setelah snapshot
+  sukses + grace 1 jam, dan worker menolak skema snapshot lebih
+  baru dari binernya (perbarui worker bersamaan deploy). Tick cron
+  beranggaran 20 detik (fungsi 30 detik) dengan paralel antar-akun
+  terbatas; bot satu akun sekuensial, bot belum mulai ditunda tick
+  berikut.
 
 ## Analitik, ekspor & UX tahap 4
 

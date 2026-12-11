@@ -4,7 +4,7 @@ import type { AuthMe, Health } from "./types";
 import Login from "./pages/Login";
 import { AppHeader } from "./components/ui";
 import { PwaInstallPrompt } from "./components/PwaInstallPrompt";
-import { ChartIcon, HomeIcon, PlayIcon, ProfileIcon, RobotIcon, StopIcon, SwapIcon } from "./components/icons";
+import { ChartIcon, CloseIcon, HomeIcon, PlayIcon, ProfileIcon, RobotIcon, StopIcon, SwapIcon } from "./components/icons";
 import { TradeModeProvider } from "./components/trade-mode";
 import Dashboard from "./pages/Dashboard";
 import Transactions from "./pages/Transactions";
@@ -58,6 +58,10 @@ export default function App() {
   const [consentChecked, setConsentChecked] = useState(false);
   const [consentBusy, setConsentBusy] = useState(false);
   const [consentError, setConsentError] = useState<string | null>(null);
+  // Penutupan banner hanya state sesi halaman ini: reload memunculkannya
+  // lagi, dan perubahan status stop global di bawah mereset penutupan.
+  const [killBannerDismissed, setKillBannerDismissed] = useState(false);
+  const previousKillSwitchRef = useRef<boolean | null>(null);
   const tickedRef = useRef(false);
   // Klik kartu bot beranda menuju kartu terpilih: lewati scroll-to-top sekali.
   const skipScrollTopRef = useRef(false);
@@ -98,6 +102,8 @@ export default function App() {
       tickIntervalRef.current = null;
     }
     tickedRef.current = false;
+    previousKillSwitchRef.current = null;
+    setKillBannerDismissed(false);
     setHealth(null);
     setTab("dashboard");
     setAuthState("login");
@@ -180,6 +186,20 @@ export default function App() {
     // sudah memperbarui state lewat onKillSwitchChange. Fetch health
     // tiap ganti tab hanya menambah beban snapshot server.
   }, [authState]);
+
+  // Banner yang ditutup hanya disembunyikan untuk status saat ini.
+  // Begitu stop global berubah (termasuk diaktifkan ulang), banner
+  // status baru tampil lagi; menutupnya tidak pernah mengubah server.
+  useEffect(() => {
+    if (!health) return;
+    if (
+      previousKillSwitchRef.current !== null &&
+      previousKillSwitchRef.current !== health.killSwitch
+    ) {
+      setKillBannerDismissed(false);
+    }
+    previousKillSwitchRef.current = health.killSwitch;
+  }, [health?.killSwitch]);
 
   // Swipe halaman hanya dari konten utama. Gestur milik swap kartu bot,
   // grafik, modal, input/slider, dan area horizontal lain dikecualikan
@@ -330,16 +350,36 @@ export default function App() {
     <TradeModeProvider accountName={username}>
     <div className="app">
       <AppHeader />
-      {health?.killSwitch ? (
-        <p className="kill-banner is-stopped" role="alert">
-          <StopIcon className="inline-icon" /> Stop global aktif: tick tidak mengambil keputusan trading baru. {tab === "bot"
-            ? "Tekan Jalankan Semua Bot untuk mengizinkan tick berikutnya."
-            : "Buka halaman Bot lalu tekan Jalankan Semua Bot untuk mengizinkan tick berikutnya."}
-        </p>
-      ) : health && tab === "bot" ? (
-        <p className="kill-banner is-running" role="status">
-          <PlayIcon className="inline-icon" /> Stop global tidak aktif; bot mengikuti status dan aturan masing-masing. Tekan Stop Semua Bot untuk menghentikan keputusan trading baru.
-        </p>
+      {!killBannerDismissed && health?.killSwitch ? (
+        <div className="kill-banner is-stopped" role="alert">
+          <p className="kill-banner-text">
+            <StopIcon className="inline-icon" /> Stop global aktif: tick otomatis beku (entry dan exit otomatis tidak jalan). Stop Darurat dan tutup manual per bot tetap bisa tanpa menjalankan semua bot; tutup manual tidak mengunci bot. {tab === "bot"
+              ? "Tekan Jalankan Semua Bot untuk mengizinkan tick berikutnya."
+              : "Buka halaman Bot lalu tekan Jalankan Semua Bot untuk mengizinkan tick berikutnya."}
+          </p>
+          <button
+            type="button"
+            className="kill-banner-close"
+            aria-label="Tutup banner Stop global"
+            onClick={() => setKillBannerDismissed(true)}
+          >
+            <CloseIcon />
+          </button>
+        </div>
+      ) : !killBannerDismissed && health && tab === "bot" ? (
+        <div className="kill-banner is-running" role="status">
+          <p className="kill-banner-text">
+            <PlayIcon className="inline-icon" /> Stop global tidak aktif; bot mengikuti status dan aturan masing-masing. Tekan Stop Semua Bot untuk menghentikan keputusan trading baru.
+          </p>
+          <button
+            type="button"
+            className="kill-banner-close"
+            aria-label="Tutup banner Stop global"
+            onClick={() => setKillBannerDismissed(true)}
+          >
+            <CloseIcon />
+          </button>
+        </div>
       ) : null}
 
       <PwaInstallPrompt />

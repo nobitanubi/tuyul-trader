@@ -45,6 +45,14 @@ export function ensureOpsTables(db: DatabaseSync): void {
       created_at  TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_ops_events_created ON ops_events (created_at);
+    CREATE TABLE IF NOT EXISTS ops_worker_lease (
+      id            INTEGER PRIMARY KEY CHECK (id = 1),
+      instance_id   TEXT NOT NULL,
+      fencing_token INTEGER NOT NULL,
+      acquired_at   TEXT NOT NULL,
+      heartbeat_at  TEXT NOT NULL,
+      expires_at    TEXT NOT NULL
+    );
   `);
 }
 
@@ -236,8 +244,11 @@ function sourceStatus(
 }
 
 /**
- * Instance worker lain yang masih hidup (untuk lease anti dobel):
- * worker kedua harus standby, bukan ikut trading.
+ * Instance worker AKTIF lain yang masih hidup (untuk lease anti
+ * dobel): worker kedua harus standby, bukan ikut trading.
+ * Heartbeat standby TIDAK dihitung hidup — dua standby yang saling
+ * melihat heartbeat standby tidak boleh deadlock seolah ada leader
+ * (dan health tidak boleh sehat hanya karena standby berdenyut).
  */
 export function liveWorkerInstance(
   db: DatabaseSync,
@@ -250,7 +261,8 @@ export function liveWorkerInstance(
     const row = db
       .prepare(
         `SELECT instance_id, last_seen_at FROM ops_heartbeats
-         WHERE source = 'worker' AND instance_id != ? AND status != 'stopped'
+         WHERE source = 'worker' AND instance_id != ?
+           AND status NOT IN ('stopped', 'standby')
            AND last_seen_at >= ?
          ORDER BY last_seen_at DESC LIMIT 1`,
       )
@@ -260,6 +272,208 @@ export function liveWorkerInstance(
     return row ? { instanceId: row.instance_id, lastSeenAt: row.last_seen_at } : null;
   } catch {
     return null;
+  }
+}
+
+// ------------------------------------------------------- lease worker
+// Satu baris singleton ops_worker_lease = pemilik hak trading worker.
+// Klaim di SQLite memakai BEGIN IMMEDIATE (penulis lain menunggu
+// busy_timeout, lalu membaca lease terbaru) sehingga read-then-act
+// dua worker yang start bersamaan tidak sama-sama merasa leader.
+// Di mode snapshot Supabase klaim yang sama dipersist dengan simpan
+// bersyarat versi (CAS) SEBELUM tick; yang kalah CAS memuat ulang
+// dan mengevaluasi ulang, standby tidak menulis snapshot sama sekali.
+// fencing_token naik tiap pengambilalihan: worker lama yang lease-nya
+// diambil alih gagal cek fencing sebelum order berikutnya.
+
+export interface WorkerLease {
+  instanceId: string;
+  fencingToken: number;
+  acquiredAt: string;
+  heartbeatAt: string;
+  expiresAt: string;
+}
+
+export type WorkerLeaseClaim =
+  | { claimed: true; lease: WorkerLease; renewed: boolean }
+  | {
+      claimed: false;
+      leaderInstanceId: string;
+      leaderLastSeenAt: string;
+      leaderExpiresAtMs: number;
+    };
+
+interface LeaseRow {
+  instance_id: string;
+  fencing_token: number;
+  acquired_at: string;
+  heartbeat_at: string;
+  expires_at: string;
+}
+
+function readLeaseRow(db: DatabaseSync): LeaseRow | undefined {
+  return db
+    .prepare(
+      "SELECT instance_id, fencing_token, acquired_at, heartbeat_at, expires_at FROM ops_worker_lease WHERE id = 1",
+    )
+    .get() as LeaseRow | undefined;
+}
+
+export function currentWorkerLease(db: DatabaseSync): WorkerLease | null {
+  try {
+    ensureOpsTables(db);
+    const row = readLeaseRow(db);
+    return row
+      ? {
+          instanceId: row.instance_id,
+          fencingToken: row.fencing_token,
+          acquiredAt: row.acquired_at,
+          heartbeatAt: row.heartbeat_at,
+          expiresAt: row.expires_at,
+        }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Klaim/perpanjang lease worker secara atomik (BEGIN IMMEDIATE).
+ * - Lease segar milik instance lain -> standby (tidak menulis apa pun
+ *   selain transaksi baca; pemanggil standby tidak persist snapshot).
+ * - Lease milik sendiri -> perpanjang, token tetap.
+ * - Lease kedaluwarsa/belum ada -> ambil alih, token naik.
+ * - Belum ada baris lease tetapi heartbeat worker AKTIF lain segar
+ *   (worker versi lama sebelum lease ada): hormati sebagai leader
+ *   sampai heartbeat-nya basi, jangan rebut dari worker lama.
+ * Heartbeat standby tidak pernah memblokir klaim.
+ */
+export function claimWorkerLease(
+  db: DatabaseSync,
+  instanceId: string,
+  staleMs: number,
+  nowMs: number = Date.now(),
+): WorkerLeaseClaim {
+  ensureOpsTables(db);
+  const expiresAt = iso(nowMs + staleMs);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const row = readLeaseRow(db);
+    const rowFresh = row !== undefined && Date.parse(row.expires_at) > nowMs;
+    if (row && rowFresh && row.instance_id !== instanceId) {
+      db.exec("COMMIT");
+      return {
+        claimed: false,
+        leaderInstanceId: row.instance_id,
+        leaderLastSeenAt: row.heartbeat_at,
+        leaderExpiresAtMs: Date.parse(row.expires_at),
+      };
+    }
+    const renewedOwn = Boolean(row && rowFresh && row.instance_id === instanceId);
+    if (!renewedOwn) {
+      // Heartbeat AKTIF segar instance lain (termasuk worker versi
+      // lama tanpa baris lease) memblokir pengambilalihan: leader
+      // terbukti masih tick walau baris lease-nya kedaluwarsa.
+      const legacy = liveWorkerInstance(db, instanceId, staleMs, nowMs);
+      if (legacy) {
+        db.exec("COMMIT");
+        return {
+          claimed: false,
+          leaderInstanceId: legacy.instanceId,
+          leaderLastSeenAt: legacy.lastSeenAt,
+          leaderExpiresAtMs: Date.parse(legacy.lastSeenAt) + staleMs,
+        };
+      }
+    }
+    const renewed = Boolean(row && rowFresh && row.instance_id === instanceId);
+    const token = renewed ? row!.fencing_token : (row?.fencing_token ?? 0) + 1;
+    const acquiredAt = renewed ? row!.acquired_at : iso(nowMs);
+    db.prepare(
+      `INSERT INTO ops_worker_lease (id, instance_id, fencing_token, acquired_at, heartbeat_at, expires_at)
+       VALUES (1, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         instance_id = excluded.instance_id,
+         fencing_token = excluded.fencing_token,
+         acquired_at = excluded.acquired_at,
+         heartbeat_at = excluded.heartbeat_at,
+         expires_at = excluded.expires_at`,
+    ).run(instanceId, token, acquiredAt, iso(nowMs), expiresAt);
+    db.exec("COMMIT");
+    return {
+      claimed: true,
+      renewed,
+      lease: {
+        instanceId,
+        fencingToken: token,
+        acquiredAt,
+        heartbeatAt: iso(nowMs),
+        expiresAt,
+      },
+    };
+  } catch (err) {
+    try { db.exec("ROLLBACK"); } catch { /* transaksi sudah selesai */ }
+    throw err;
+  }
+}
+
+/**
+ * Perpanjang lease hanya bila instance+token masih pemilik (CAS).
+ * Mengembalikan false bila lease sudah diambil alih worker lain —
+ * pemanggil wajib berhenti trading (fencing).
+ */
+export function renewWorkerLease(
+  db: DatabaseSync,
+  instanceId: string,
+  fencingToken: number,
+  staleMs: number,
+  nowMs: number = Date.now(),
+): boolean {
+  try {
+    ensureOpsTables(db);
+    const result = db
+      .prepare(
+        `UPDATE ops_worker_lease SET heartbeat_at = ?, expires_at = ?
+         WHERE id = 1 AND instance_id = ? AND fencing_token = ?`,
+      )
+      .run(iso(nowMs), iso(nowMs + staleMs), instanceId, fencingToken);
+    return Number(result.changes) > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Cek fencing: lease masih milik instance+token ini dan belum kedaluwarsa. */
+export function workerLeaseHeld(
+  db: DatabaseSync,
+  instanceId: string,
+  fencingToken: number,
+  nowMs: number = Date.now(),
+): boolean {
+  const lease = currentWorkerLease(db);
+  return Boolean(
+    lease &&
+      lease.instanceId === instanceId &&
+      lease.fencingToken === fencingToken &&
+      Date.parse(lease.expiresAt) > nowMs,
+  );
+}
+
+/** Lepas lease saat shutdown rapi (hanya pemilik token yang bisa). */
+export function releaseWorkerLease(
+  db: DatabaseSync,
+  instanceId: string,
+  fencingToken: number,
+): boolean {
+  try {
+    ensureOpsTables(db);
+    const result = db
+      .prepare(
+        "DELETE FROM ops_worker_lease WHERE id = 1 AND instance_id = ? AND fencing_token = ?",
+      )
+      .run(instanceId, fencingToken);
+    return Number(result.changes) > 0;
+  } catch {
+    return false;
   }
 }
 

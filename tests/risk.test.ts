@@ -93,10 +93,11 @@ describe('risk: modal', () => {
     assert.equal(await allowed(), true);
   });
 
-  it('order melebihi modal bot -> ditolak', async () => {
+  it('order melebihi modal bot -> dipotong (clip) ke sisa cap, bukan ditolak utuh', async () => {
+    // Tahap 4: clip ke sisa cap modal selama >= notional minimum.
     assert.equal(
       await allowed({ orderAmountIdr: 20_000_000, amountIdr: 20_000_000, positionValueIdr: 20_000_000 }),
-      false,
+      true,
     );
   });
 

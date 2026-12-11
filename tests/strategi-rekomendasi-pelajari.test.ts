@@ -40,7 +40,7 @@ describe("judul Strategi + akordeon Rekomendasi/Pelajari", () => {
       "Rendah:",
       "Sedang:",
       "Tinggi:",
-      "target dasar profit",
+      "target dasar TP bersih",
       "bukan janji profit",
     ]) {
       assert.ok(bots.includes(text), text);

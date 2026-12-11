@@ -18,7 +18,7 @@ const CAPTIONS: Record<TutorialVisualKind, string> = {
   risk: "TP di atas, SL di bawah, risiko menentukan lebar batas.",
   recommendation: "Rekomendasi indikator hanya mengisi form, bukan janji profit.",
   chart: "Grafik 60 menit dengan SMA, RSI, momentum, dan penanda aksi.",
-  controls: "Pause menjeda; Stop Darurat memberi pilihan penutupan.",
+  controls: "Pause menjeda entry, exit dikawal; Stop Darurat memberi pilihan penutupan.",
   transactions: "Cari, saring, urutkan, dan ekspor riwayat transaksi.",
   analytics: "Hasil, penurunan terbesar, alokasi, dan rincian periode.",
   backtest: "Uji strategi pada data lama sebelum memakai pengaturannya.",
@@ -28,7 +28,7 @@ const CAPTIONS: Record<TutorialVisualKind, string> = {
   security: "Kata sandi, kode pemulihan, sesi, dan data pribadi.",
   qr: "Scan QR contoh dengan aplikasi authenticator, lalu konfirmasi 6 digit.",
   package: "Gratis untuk Testnet, Premium untuk fitur lanjutan.",
-  trial: "Trial Live 1 bot 3 hari, belum bisa diaktifkan saat ini.",
+  trial: "Trial Live mengikuti katalog paket, belum bisa diaktifkan saat ini.",
   payment: "QRIS atau transfer, bayar nominal persis, unggah bukti.",
   wallet: "Dana Live tetap di Binance pengguna, bukan ditampung Tuyul.",
   help: "Cari topik atau baca jawaban masalah yang sering terjadi.",
@@ -127,7 +127,7 @@ function Scene({ kind }: { kind: TutorialVisualKind }) {
       return <div className="tutorial-scene tutorial-chart-mock"><ChartSvg /><div className="tutorial-legend"><span>SMA5</span><span>SMA20</span><span>RSI</span><span>Mom</span><span>Vol</span></div></div>;
     case "controls":
       return <div className="tutorial-scene tutorial-controls-mock">
-        <div><PauseIcon /><strong>Pause</strong><small>Posisi tetap</small></div>
+        <div><PauseIcon /><strong>Pause</strong><small>Jeda — exit dikawal</small></div>
         <div><TargetIcon /><strong>Tutup saat target</strong><small>TP/SL dikawal</small></div>
         <div className="is-danger"><StopIcon /><strong>Tutup sekarang</strong><small>Bot terkunci</small></div>
       </div>;
@@ -153,7 +153,7 @@ function Scene({ kind }: { kind: TutorialVisualKind }) {
         <div className="is-premium"><CrownIcon /><strong>Premium</strong><small>20 Live + 5 Testnet</small></div>
       </div>;
     case "trial":
-      return <div className="tutorial-scene tutorial-trial-mock"><LockIcon /><div><strong>Trial Live</strong><span>1 bot · 3 hari · sekali per akun</span><small>Belum bisa diaktifkan</small></div></div>;
+      return <div className="tutorial-scene tutorial-trial-mock"><LockIcon /><div><strong>Trial Live</strong><span>Kuota &amp; durasi mengikuti katalog Paket</span><small>Belum bisa diaktifkan</small></div></div>;
     case "payment":
       return <div className="tutorial-scene tutorial-payment-mock"><FakeQr /><div><strong>QRIS / Transfer bank</strong><span>Total persis + kode unik</span><small>Unggah bukti → verifikasi</small></div></div>;
     case "wallet":

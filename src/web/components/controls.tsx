@@ -16,12 +16,14 @@ export function CustomSelect<T extends string | number>({
   onChange,
   ariaLabel,
   compact = false,
+  disabled = false,
 }: {
   value: T;
   options: CustomSelectOption<T>[];
   onChange: (value: T) => void;
   ariaLabel: string;
   compact?: boolean;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));
@@ -114,6 +116,7 @@ export function CustomSelect<T extends string | number>({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
+        disabled={disabled}
         aria-activedescendant={open ? `${baseId}-option-${activeIndex}` : undefined}
         onClick={() => setOpen((current) => !current)}
       >
@@ -263,6 +266,7 @@ export function NumberField({
   max,
   step = 0.1,
   ariaLabel,
+  disabled = false,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -270,6 +274,7 @@ export function NumberField({
   max: number;
   step?: number;
   ariaLabel: string;
+  disabled?: boolean;
 }) {
   const adjust = (direction: 1 | -1) => {
     const current = Number(value.replace(",", "."));
@@ -285,11 +290,12 @@ export function NumberField({
         autoComplete="off"
         aria-label={ariaLabel}
         value={value}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value.replace(/[^0-9.,]/g, ""))}
       />
       <span className="custom-number-steppers">
-        <button type="button" aria-label={`Tambah ${ariaLabel}`} onClick={() => adjust(1)}><PlusIcon /></button>
-        <button type="button" aria-label={`Kurangi ${ariaLabel}`} onClick={() => adjust(-1)}><MinusIcon /></button>
+        <button type="button" disabled={disabled} aria-label={`Tambah ${ariaLabel}`} onClick={() => adjust(1)}><PlusIcon /></button>
+        <button type="button" disabled={disabled} aria-label={`Kurangi ${ariaLabel}`} onClick={() => adjust(-1)}><MinusIcon /></button>
       </span>
     </span>
   );

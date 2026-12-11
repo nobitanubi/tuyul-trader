@@ -738,7 +738,7 @@ export function entryGateBlock(input: {
         ? {
             code: "trial_expired",
             reason:
-              "Trial Live sudah habis: bot Live tidak membuka transaksi baru. Posisi lama tetap dikawal TP/SL/manual.",
+              "Trial Live sudah habis: bot Live tidak membuka transaksi baru. Posisi lama tidak dipaksa tutup; exit otomatis berjalan saat tick berjalan, harga+kurs segar, dan Stop global tidak aktif (Pause tidak menghentikan exit), tutup manual tetap bisa.",
           }
         : {
             code: "live_no_entitlement",
@@ -755,7 +755,7 @@ export function entryGateBlock(input: {
       reason:
         `Bot ${environment === "live" ? "Live" : "Testnet"} ini di luar kuota paket ` +
         `${entitlement.tier.label} (${q.used}/${q.max} terpakai): tidak membuka transaksi baru, ` +
-        "posisi lama tetap dikawal TP/SL/manual.",
+        "posisi lama tidak dipaksa tutup; exit otomatis berjalan saat tick berjalan, harga+kurs segar, dan Stop global tidak aktif, tutup manual tetap bisa.",
     };
   }
 
@@ -794,7 +794,7 @@ export type TrialActivationResult =
  *
  * Logika masa depan setelah global dibuka (perubahan kode): Premium
  * tidak mengonsumsi trial; trial habis -> 409; key Live terverifikasi
- * wajib; update atomik hanya bila started masih NULL; expiry +72 jam;
+ * wajib; update atomik hanya bila started masih NULL; expiry = aktivasi + durationDays katalog Trial;
  * audit trial.activated. Cabang itu tidak terjangkau selama
  * liveGlobalEnabled() konstanta false.
  */

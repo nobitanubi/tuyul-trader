@@ -117,7 +117,7 @@ describe('kill switch global: klaim modal sesuai perilaku engine', () => {
     db.close();
   });
 
-  it('rekonsiliasi tidak jalan bila harga tidak tersedia: order tetap unknown dan tidak di-query', async () => {
+  it('tahap5: rekonsiliasi jalan sebelum gate harga; query jaringan gagal = tetap unknown', async () => {
     const { db, userId, botId } = setup('XRP/USDT');
     const intent = {
       side: 'BUY', direction: 'long', isOpen: true, requestedQty: 10,
@@ -137,7 +137,7 @@ describe('kill switch global: klaim modal sesuai perilaku engine', () => {
       const summary = await runEngineTick(db, { userId, source: 'cron' });
       assert.equal(summary.orders, 0);
     });
-    assert.equal(queries, 0);
+    assert.equal(queries, 1, 'query rekonsiliasi tidak butuh harga/kurs');
     assert.equal(
       (db.prepare("SELECT status FROM orders WHERE idempotency_key='kill-pending-no-price'").get() as { status: string }).status,
       'unknown',

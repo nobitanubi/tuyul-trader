@@ -402,7 +402,7 @@ function ControlDashboard({ username }: { username: string | null }) {
                         aria-busy={activateBusy}
                         onClick={() => setPendingAction({ username: u.username, kind: "activateTrial" })}
                       >
-                        {activateBusy ? "Memeriksa…" : "Aktifkan paket trial"}
+                        {activateBusy ? "Memeriksa…" : "Periksa kesiapan trial"}
                       </button>
                       <button
                         type="button"
@@ -469,7 +469,7 @@ function ControlDashboard({ username }: { username: string | null }) {
         open={pendingAction !== null && Boolean(pendingUser)}
         heading={
           pendingAction?.kind === "activateTrial"
-            ? "Aktifkan paket trial?"
+            ? "Periksa kesiapan trial?"
             : pendingAction?.kind === "resetTrial"
               ? "Reset Trial Live?"
               : pendingUser?.tierKey === "premium"

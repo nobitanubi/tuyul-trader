@@ -6,6 +6,7 @@ import { CheckIcon, ChevronRightIcon, CloseIcon, LockIcon, PauseIcon, PlayIcon, 
 import { useTradeMode } from "./trade-mode";
 import { CustomCheckbox } from "./controls";
 import { NotificationBell } from "./NotificationBell";
+import { rewardRiskNet } from "../../shared/execution";
 
 export { RobotIcon };
 
@@ -626,7 +627,8 @@ export function BotCard({
   onSelect?: (bot: Bot) => void;
   /** Penanda visual sesaat saat ditunjuk dari beranda. */
   highlighted?: boolean;
-  /** Stop Semua global aktif: status individual tidak diubah, aksi per bot dinonaktifkan. */
+  /** Stop Semua global aktif: tick otomatis beku, status individual
+   *  tidak diubah; Stop Darurat/tutup manual per bot tetap bisa. */
   globalStopped?: boolean;
   /** Membuka satu blok gabungan pengaturan + detail bot. */
   onOpenPanel?: (bot: Bot) => void;
@@ -644,8 +646,12 @@ export function BotCard({
   panel?: React.ReactNode;
 }) {
   const stopped = Boolean(bot.emergencyStopped);
+  const exitOnly = Boolean(bot.emergencyExitOnly) && !stopped;
+  const remainingQty = bot.openPosition?.quantity ?? null;
   const closeOnTarget = Boolean(bot.closeOnTarget);
   const active = bot.status === "aktif" && !stopped && !globalStopped;
+  const paused = bot.status === "jeda" && !stopped && !exitOnly && !closeOnTarget;
+  const hasOpenPosition = Boolean(bot.openPosition) || Boolean(bot.positionDirection);
   const strategy = strategyLabel[bot.strategy] ?? bot.strategy;
   const stale = bot.pnlRealtime === false;
   // Urutan baca kartu lengkap: identitas -> status -> angka kunci ->
@@ -654,12 +660,35 @@ export function BotCard({
   // kartu diklik untuk menuju bot ini di halaman Bot.
   const clickable = simple && Boolean(onSelect);
   const [showTechnical, setShowTechnical] = useState(false);
-  const hasStatusBadge = globalStopped || stopped || closeOnTarget || Boolean(bot.positionDirection);
+  const pendingCount = bot.pendingOrders?.length ?? 0;
+  const hasStatusBadge = globalStopped || stopped || exitOnly || closeOnTarget || paused || pendingCount > 0 || Boolean(bot.exitOnlyReason) || Boolean(bot.positionDirection);
   const statusBadges = (
     <>
       {globalStopped && !stopped && <span className="badge badge-amber badge-stopped">Stop global aktif</span>}
       {stopped && <span className="badge badge-amber badge-stopped">Stop Darurat · Ditutup</span>}
-      {closeOnTarget && !stopped && <span className="badge badge-amber badge-stopped">Tutup saat target</span>}
+      {exitOnly && (
+        <span className="badge badge-amber badge-stopped">
+          Stop Darurat · Sisa{remainingQty !== null ? ` ${remainingQty.toLocaleString("id-ID", { maximumFractionDigits: 8 })} ${bot.pair.split("/")[0]}` : ""} exit-only
+        </span>
+      )}
+      {closeOnTarget && !stopped && !exitOnly && <span className="badge badge-amber badge-stopped">Tutup saat target</span>}
+      {pendingCount > 0 && (
+        <span className="badge badge-amber badge-stopped">
+          Order pending ({pendingCount}) — rekonsiliasi
+        </span>
+      )}
+      {bot.exitOnlyReason && !stopped && !exitOnly && !closeOnTarget && (
+        <span className="badge badge-amber badge-stopped">{bot.exitOnlyReason}</span>
+      )}
+      {paused && (
+        <span className="badge badge-amber badge-stopped">
+          {globalStopped
+            ? "Jeda — exit beku stop global"
+            : hasOpenPosition
+              ? "Jeda — exit dikawal"
+              : "Jeda — entry berhenti"}
+        </span>
+      )}
       {bot.positionDirection && (
         <span className={`badge ${bot.positionDirection === "long" ? "badge-green" : "badge-red"}`}>
           {bot.positionDirection === "long" ? <TrendUpIcon className="inline-icon" /> : <TrendDownIcon className="inline-icon" />}
@@ -671,7 +700,7 @@ export function BotCard({
   return (
     <article
       id={`bot-card-${bot.id}`}
-      className={`bot-card ${simple ? "bot-card-simple" : ""} ${clickable ? "bot-card-clickable" : ""} ${highlighted ? "bot-card-highlight" : ""} ${active ? "active" : ""} ${stopped ? "emergency-stopped" : ""} ${globalStopped ? "global-stopped" : ""}`}
+      className={`bot-card ${simple ? "bot-card-simple" : ""} ${clickable ? "bot-card-clickable" : ""} ${highlighted ? "bot-card-highlight" : ""} ${active ? "active" : ""} ${stopped ? "emergency-stopped" : ""} ${exitOnly ? "emergency-exit-only" : ""} ${globalStopped ? "global-stopped" : ""}`}
       role={clickable ? "button" : undefined}
       tabIndex={clickable ? 0 : undefined}
       aria-label={clickable ? `Lihat bot ${bot.pair} di halaman Bot` : undefined}
@@ -704,20 +733,16 @@ export function BotCard({
             <button type="button" className="bot-icon-btn" aria-label="Atur & Detail" aria-haspopup="dialog" aria-expanded={panelOpen} disabled={busy || !onOpenPanel} onClick={() => onOpenPanel?.(bot)}>
               <SlidersIcon />
             </button>
-            {globalStopped ? (
-              <button type="button" className="bot-icon-btn bot-icon-btn-global-stopped" aria-label="Stop global aktif" disabled>
-                <StopIcon />
-              </button>
-            ) : stopped || closeOnTarget ? (
-              <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label="Aktifkan lagi" disabled={busy} onClick={() => onReactivate?.(bot)}>
+            {stopped || closeOnTarget ? (
+              <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label={stopped ? "Aktifkan lagi" : "Batalkan tutup saat target"} disabled={busy} onClick={() => onReactivate?.(bot)}>
                 <PlayIcon />
               </button>
             ) : (
-              <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label={active ? "Pause" : "Lanjut"} disabled={busy} onClick={() => onToggle?.(bot)}>
-                {active ? <PauseIcon /> : <PlayIcon />}
+              <button type="button" className="bot-icon-btn bot-icon-btn-primary" aria-label={bot.status === "aktif" ? "Pause — jeda entry, exit dikawal" : "Lanjut"} disabled={busy} onClick={() => onToggle?.(bot)}>
+                {bot.status === "aktif" ? <PauseIcon /> : <PlayIcon />}
               </button>
             )}
-            <button type="button" className="bot-icon-btn bot-icon-btn-danger" aria-label={globalStopped ? "Stop Darurat tidak tersedia saat Stop Semua aktif" : "Stop Darurat"} disabled={busy || stopped || globalStopped} onClick={() => onEmergencyStop?.(bot)}>
+            <button type="button" className="bot-icon-btn bot-icon-btn-danger" aria-label={globalStopped ? "Stop Darurat (tetap bisa saat Stop global aktif)" : "Stop Darurat"} disabled={busy || stopped} onClick={() => onEmergencyStop?.(bot)}>
               <StopIcon />
             </button>
           </div>
@@ -769,19 +794,27 @@ export function BotCard({
           </span>
           <span>RSI {bot.marketIndicators.rsi.toLocaleString("id-ID", { maximumFractionDigits: 0 })}</span>
           <span>Momentum {bot.marketIndicators.momentumPct >= 0 ? "+" : ""}{bot.marketIndicators.momentumPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
-          <span>Vol {bot.marketIndicators.volatilityPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+          <span>Vol {bot.marketIndicators.volatilityPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%/1m</span>
+          {!simple && <span className="muted">indikator {bot.marketIndicators.timescaleLabel ?? "candle 1 menit tertutup"}{bot.marketIndicators.sampleCount != null ? ` · ${bot.marketIndicators.sampleCount} close` : ""}; exit dikawal tiap tick</span>}
           {!simple && <span>SMA5/20 {bot.marketIndicators.smaFast.toLocaleString("id-ID", { maximumFractionDigits: 2 })}/{bot.marketIndicators.smaSlow.toLocaleString("id-ID", { maximumFractionDigits: 2 })}</span>}
         </p>
       )}
       {showTechnical && !simple && bot.assetProfile && (
         <p className="bot-indicators bot-profile" aria-label="Profil aset dan target bot">
           <span><TargetIcon className="inline-icon" /> Aset {bot.assetProfile.label}</span>
-          <span>TP +{bot.assetProfile.takeProfitPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
-          <span>SL -{bot.assetProfile.stopLossPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+          <span>TP bersih +{bot.assetProfile.takeProfitPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+          <span>SL kotor -{bot.assetProfile.stopLossPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+          <span>Rasio bersih {(rewardRiskNet(bot.assetProfile.takeProfitPct, bot.assetProfile.stopLossPct).ratio ?? 0).toLocaleString("id-ID", { maximumFractionDigits: 2 })}:1</span>
+          {bot.riskState && (
+            <span className={bot.riskState.drawdownPct >= bot.riskState.maxDrawdownPct ? "neg" : "muted"}>
+              Drawdown puncak-ke-lembah {bot.riskState.drawdownPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}% / batas {bot.riskState.maxDrawdownPct}%
+              {bot.riskState.exposureIdr != null ? ` · eksposur MTM ${rp(bot.riskState.exposureIdr)}` : bot.openPosition ? " · eksposur MTM — (harga basi)" : ""}
+            </span>
+          )}
           {bot.trailing?.active ? (
-            <span className="pos"><ShieldIcon className="inline-icon" /> Trailing kunci ≥ +{(bot.trailing.lockPct ?? 0).toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+            <span className="pos"><ShieldIcon className="inline-icon" /> Trailing kunci bersih ≥ +{(bot.trailing.lockPct ?? 0).toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
           ) : (
-            <span className="muted"><ShieldIcon className="inline-icon" /> Trailing aktif ≥ +{bot.assetProfile.trailingArmPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
+            <span className="muted"><ShieldIcon className="inline-icon" /> Trailing aktif bersih ≥ +{bot.assetProfile.trailingArmPct.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%</span>
           )}
         </p>
       )}

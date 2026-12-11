@@ -82,6 +82,16 @@ export interface Entitlement {
   packages?: EntitlementPackage[];
 }
 
+export interface PendingOrder {
+  id: number; botId: number; pair: string; side: string; status: string;
+  clientOrderId: string | null; requestedQuantity: number | null;
+  appliedExecutedQuantity: number; createdAt: string; ageMs: number;
+  failureReason: string | null;
+}
+export interface MarketDataInfo {
+  usdIdrRate: number | null; fxSource: string | null; fxDate: string | null;
+  fxTs: string | null; fxAgeMs: number | null; fxReferenceAgeMs: number | null;
+}
 export interface Bot {
   id: number | string;
   environment?: BotEnvironment;
@@ -93,9 +103,13 @@ export interface Bot {
   risk: Risk;
   status: BotStatus;
   emergencyStopped: boolean;
+  /** Sisa posisi Stop Darurat partial-fill dikawal exit-only. */
+  emergencyExitOnly?: boolean;
   takeProfitPct: number;
   stopLossPct: number;
   closeOnTarget?: { takeProfitPct: number; stopLossPct: number } | null;
+  pendingOrders?: PendingOrder[];
+  exitOnlyReason?: string | null;
   pnlPct: number;
   pnlIdr: number;
   winRate: number;
@@ -117,6 +131,20 @@ export interface Bot {
     momentumPct: number;
     volatilityPct: number;
     trend: "naik" | "turun" | "sideways";
+    intervalMs?: number;
+    timescaleLabel?: string;
+    sampleCount?: number;
+    lastClosedAt?: string | null;
+  } | null;
+  riskState?: {
+    equityIdr: number;
+    peakEquityIdr: number;
+    drawdownPct: number;
+    maxDrawdownPct: number;
+    drawdownBlockedSince: string | null;
+    exposureIdr: number | null;
+    deployedCostIdr: number;
+    priceStale: boolean;
   } | null;
   edge?: { status: string; reasons: string[]; evaluatedAt: string } | null;
   assetProfile?: {
@@ -128,6 +156,8 @@ export interface Bot {
     trailingArmPct: number;
     trailingGivebackPct: number;
     gridBandPct: number;
+    intervalMs?: number;
+    volatilityPerMinutePct?: number | null;
   } | null;
   trailing?: { active: boolean; peakPnlPct: number; lockPct: number | null } | null;
 }
@@ -225,6 +255,8 @@ export interface DashboardData {
   winRate: number;
   totalTrades: number;
   activeBots: number;
+  killSwitch?: boolean;
+  marketData?: MarketDataInfo;
   /** Profit terealisasi per jam, 24 jam terakhir (label "HH.00" Jakarta). */
   performance: { label: string; valueIdr: number; startAt?: string }[];
   performance24h: {
@@ -269,9 +301,12 @@ export interface TransactionsData {
 export interface BotsData {
   bots: Bot[];
   entitlement?: Entitlement;
+  marketData?: MarketDataInfo;
   summary: {
     total: number; active: number; totalPnlIdr: number;
     reservedCapitalIdr?: number; availableCapitalIdr?: number; accountEquityIdr?: number; tier?: TierInfo;
+    unrealizedPnlIdr?: number; equityPnlRealtime?: boolean;
+    exposureIdr?: number; exposurePctOfEquity?: number | null; maxExposurePct?: number;
     entitlement?: Entitlement;
   };
 }
@@ -407,6 +442,9 @@ export interface BacktestResult {
     meanFoldReturnPct: number | null;
   } | null;
   walkForwardLocked?: boolean | { locked?: boolean; reason?: string | null };
+  takeProfitPct?: number; stopLossPct?: number;
+  tpSlSource?: string; entryThresholdPct?: number; gridBandPct?: number;
+  timescale?: { interval: string; intervalMs: number; comparableToLive: boolean; label: string };
   entitlement?: Entitlement;
   assumptions: string[];
 }
@@ -486,6 +524,7 @@ export interface BotActivityData {
     strategy: Strategy;
     status: BotStatus;
     emergencyStopped: boolean;
+    emergencyExitOnly?: boolean;
     price: number | null;
     priceSource: "binance-testnet" | "unavailable";
     lastAction: string | null;

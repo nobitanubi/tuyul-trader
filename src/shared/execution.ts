@@ -41,22 +41,128 @@ export interface PaperFill {
   adverseRate: number;
 }
 
-/** Harga + biaya eksekusi paper yang merugikan secara realistis. */
-export function paperFill(input: PaperFillInput): PaperFill {
-  const ref = input.referencePriceIdr;
-  const notional = Math.max(0, input.notionalIdr);
-  const vol = input.volatilityPct !== null && input.volatilityPct !== undefined
-    && Number.isFinite(input.volatilityPct) && input.volatilityPct > 0
-    ? input.volatilityPct
+/** Geseran merugikan (setengah spread + slippage) sebagai fraksi harga. */
+export function adverseRateFor(volatilityPct?: number | null, sizeRatio = 0.25): number {
+  const vol = volatilityPct !== null && volatilityPct !== undefined
+    && Number.isFinite(volatilityPct) && volatilityPct > 0
+    ? volatilityPct
     : 0.05;
   // Volatilitas 0,05%/tick = acuan; aset 4x lebih volatil -> slippage
   // ~2x (akar), dibatasi supaya tidak meledak di tick ekstrem.
   const volFactor = Math.min(3, Math.max(0.5, Math.sqrt(vol / 0.05)));
+  const ratio = Number.isFinite(sizeRatio) ? Math.min(1, Math.max(0, sizeRatio)) : 0.25;
+  const slippageRate = BASE_SLIPPAGE_RATE * volFactor * (0.5 + ratio);
+  return Math.min(MAX_ADVERSE_RATE, HALF_SPREAD_RATE + slippageRate);
+}
+
+/**
+ * Estimasi biaya satu arah keluar/masuk (% notional): fee taker
+ * 0,10% + spread/slippage. Asumsi sama untuk paper dan testnet
+ * (fee spot taker Binance 0,10% tanpa diskon; fill testnet nyata
+ * direkonsiliasi apa adanya dan bisa berbeda dari estimasi ini).
+ * Baseline (vol 0,05%/tick, ukuran 25% modal): 0,125%.
+ */
+export function estimateOneWayCostPct(volatilityPct?: number | null, sizeRatio = 0.25): number {
+  return (PAPER_FEE_RATE + adverseRateFor(volatilityPct, sizeRatio)) * 100;
+}
+
+/** Biaya keluar estimasi (% notional keluar). */
+export const estimateExitCostPct = estimateOneWayCostPct;
+
+/** Baseline biaya keluar untuk label/validasi (vol acuan, ukuran 25% modal). */
+export const BASE_EXIT_COST_PCT = estimateOneWayCostPct(null, 0.25); // 0,125
+/** Estimasi biaya roundtrip masuk+keluar baseline (%). */
+export const ROUNDTRIP_COST_PCT = BASE_EXIT_COST_PCT * 2; // 0,25
+/**
+ * Lantai TP/SL manual berbasis biaya roundtrip baseline:
+ * TP adalah target BERSIH (setelah biaya keluar) dan SL jarak harga
+ * KOTOR dari harga pokok rata-rata (biaya masuk sudah di harga pokok).
+ * Keduanya minimal sebesar estimasi roundtrip 0,25% agar target/stop
+ * tidak lebih kecil dari gesekan transaksi itu sendiri. Bot lama yang
+ * sudah tersimpan di bawah lantai tetap jalan (grandfather); lantai
+ * hanya menolak edit manual/buat baru.
+ */
+export const MIN_TAKE_PROFIT_NET_PCT = ROUNDTRIP_COST_PCT;
+export const MIN_STOP_LOSS_PCT = ROUNDTRIP_COST_PCT;
+/** Order paper minimum (Rp); testnet memakai min notional ~5 USDT di engine. */
+export const MIN_ORDER_IDR = 10_000;
+
+/**
+ * Profit/Loss bersih estimasi (%) dari Profit/Loss kotor vs harga pokok rata-rata.
+ * Harga pokok sudah memuat biaya masuk (fee mengurangi qty / kredit
+ * bersih short), jadi yang dikurangkan tinggal biaya keluar:
+ * fee + spread/slippage atas notional keluar. Notional keluar
+ * relatif harga pokok = 1+gross/100 (long) atau 1-gross/100 (short).
+ */
+export function netPnlPct(
+  grossPnlPct: number,
+  direction: "long" | "short",
+  exitCostPct: number = BASE_EXIT_COST_PCT,
+): number {
+  const notionalRatio = direction === "long"
+    ? 1 + grossPnlPct / 100
+    : 1 - grossPnlPct / 100;
+  return grossPnlPct - exitCostPct * Math.max(0, notionalRatio);
+}
+
+/** Kerugian bersih estimasi (%) bila SL kotor tersentuh: SL + biaya keluar. */
+export function netLossAtStopPct(
+  stopLossPct: number,
+  exitCostPct: number = BASE_EXIT_COST_PCT,
+): number {
+  return stopLossPct + exitCostPct * Math.max(0, 1 - stopLossPct / 100);
+}
+
+export interface RewardRiskNet {
+  /** Target profit bersih = TP itu sendiri (%). */
+  netRewardPct: number;
+  /** Kerugian bersih estimasi saat SL tersentuh (%). */
+  netRiskPct: number;
+  /** Rasio reward/risk bersih; null bila risiko <= 0. */
+  ratio: number | null;
+  /** Win-rate minimum agar impas pada rasio ini (%). */
+  breakevenWinRatePct: number | null;
+  exitCostPct: number;
+}
+
+/** Rasio reward/risk BERSIH: TP bersih vs (SL kotor + biaya keluar). */
+export function rewardRiskNet(
+  takeProfitNetPct: number,
+  stopLossPct: number,
+  exitCostPct: number = BASE_EXIT_COST_PCT,
+): RewardRiskNet {
+  const netRiskPct = netLossAtStopPct(stopLossPct, exitCostPct);
+  const valid = takeProfitNetPct > 0 && netRiskPct > 0;
+  return {
+    netRewardPct: takeProfitNetPct,
+    netRiskPct,
+    ratio: valid ? takeProfitNetPct / netRiskPct : null,
+    breakevenWinRatePct: valid
+      ? (netRiskPct / (takeProfitNetPct + netRiskPct)) * 100
+      : null,
+    exitCostPct,
+  };
+}
+
+/** Pesan error lantai TP/SL manual; null bila lolos. */
+export function tpSlFloorError(takeProfitPct: number, stopLossPct: number): string | null {
+  if (!(takeProfitPct >= MIN_TAKE_PROFIT_NET_PCT)) {
+    return `Take Profit (TP) bersih minimal ${MIN_TAKE_PROFIT_NET_PCT.toLocaleString("id-ID")}% (lantai biaya roundtrip estimasi ${ROUNDTRIP_COST_PCT.toLocaleString("id-ID")}%: fee + spread/slippage masuk-keluar). TP di bawah itu habis oleh biaya.`;
+  }
+  if (!(stopLossPct >= MIN_STOP_LOSS_PCT)) {
+    return `Stop Loss (SL) minimal ${MIN_STOP_LOSS_PCT.toLocaleString("id-ID")}% (lantai biaya roundtrip estimasi ${ROUNDTRIP_COST_PCT.toLocaleString("id-ID")}%). SL lebih rapat dari gesekan transaksi akan tersentuh noise/biaya.`;
+  }
+  return null;
+}
+
+/** Harga + biaya eksekusi paper yang merugikan secara realistis. */
+export function paperFill(input: PaperFillInput): PaperFill {
+  const ref = input.referencePriceIdr;
+  const notional = Math.max(0, input.notionalIdr);
   const sizeRatio = input.capitalIdr && input.capitalIdr > 0
     ? Math.min(1, notional / input.capitalIdr)
     : 0.25;
-  const slippageRate = BASE_SLIPPAGE_RATE * volFactor * (0.5 + sizeRatio);
-  const adverseRate = Math.min(MAX_ADVERSE_RATE, HALF_SPREAD_RATE + slippageRate);
+  const adverseRate = adverseRateFor(input.volatilityPct, sizeRatio);
   const executionPriceIdr = input.side === "BUY"
     ? ref * (1 + adverseRate)
     : ref * (1 - adverseRate);
@@ -100,10 +206,22 @@ export interface ReconciledOrder {
   avgFillPrice: number | null;
   /** Fee per aset komisi dari fills (mis. {USDT: 0.01} / {BNB: ...}). */
   feeByAsset: Record<string, number>;
-  /** True hanya bila ada eksekusi nyata (FILLED/PARTIALLY_FILLED, qty > 0). */
+  /** True bila ada eksekusi nyata (executedQty > 0, status apa pun). */
   filled: boolean;
   partial: boolean;
+  /** Status terminal Binance: tidak akan ada fill tambahan. */
+  terminal: boolean;
+  /** Masih bisa bertambah fill (NEW/PENDING_NEW/PARTIALLY_FILLED). */
+  open: boolean;
 }
+
+/** Status terminal Binance Spot: order selesai, sisa tidak terisi. */
+export const TERMINAL_ORDER_STATUSES = new Set([
+  "FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH",
+]);
+export const OPEN_ORDER_STATUSES = new Set([
+  "NEW", "PENDING_NEW", "PARTIALLY_FILLED",
+]);
 
 /**
  * Rekonsiliasi respons order: percaya executedQty/cummulativeQuoteQty/
@@ -139,10 +257,15 @@ export function reconcileTestnetOrder(
   if (!(quoteQty > 0) && fillQuote > 0) quoteQty = fillQuote;
   if (!Number.isFinite(executedQty) || executedQty < 0) executedQty = 0;
   if (!Number.isFinite(quoteQty) || quoteQty < 0) quoteQty = 0;
-  const filled = executedQty > 0
-    && (exchangeStatus === "FILLED" || exchangeStatus === "PARTIALLY_FILLED");
+  // executedQty > 0 adalah bukti fill apa pun status akhirnya:
+  // partial lalu CANCELED/EXPIRED tetap fill parsial terminal,
+  // bukan kegagalan. NEW/PENDING_NEW dengan executedQty > 0 adalah
+  // fill parsial yang masih terbuka (sisa bisa bertambah).
+  const filled = executedQty > 0;
+  const terminal = TERMINAL_ORDER_STATUSES.has(exchangeStatus);
+  const open = OPEN_ORDER_STATUSES.has(exchangeStatus);
   const partial = filled && (
-    exchangeStatus === "PARTIALLY_FILLED"
+    exchangeStatus !== "FILLED"
     || (requestedQty !== undefined && requestedQty > 0 && executedQty < requestedQty * 0.999999)
   );
   return {
@@ -154,5 +277,7 @@ export function reconcileTestnetOrder(
     feeByAsset,
     filled,
     partial,
+    terminal,
+    open,
   };
 }

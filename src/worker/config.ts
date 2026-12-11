@@ -103,8 +103,11 @@ export function nextDelayMs(
   config: Pick<WorkerConfig, "intervalMs" | "maxBackoffMs">,
   consecutiveFailures: number,
   random: () => number = Math.random,
+  elapsedMs = 0,
 ): number {
-  if (consecutiveFailures <= 0) return config.intervalMs;
+  // Interval dihitung dari AWAL siklus: siklus panjang tidak
+  // menambah jeda interval penuh lagi setelahnya.
+  if (consecutiveFailures <= 0) return Math.max(0, config.intervalMs - elapsedMs);
   const backoff = Math.min(
     config.maxBackoffMs,
     config.intervalMs * 2 ** Math.min(consecutiveFailures, 10),

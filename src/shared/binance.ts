@@ -182,6 +182,15 @@ function sign(params: URLSearchParams, apiSecret: string): void {
  * {price:null, source:"unavailable"}. Tidak ada harga mock.
  */
 const priceInFlight = new Map<string, Promise<PriceResult>>();
+/** Umur maksimum harga untuk keputusan/order engine. */
+export const MAX_PRICE_AGE_MS = 15_000;
+/** Negative cache kegagalan harga: tick banyak bot tidak menabrak
+ *  endpoint yang sedang gagal beruntun (timeout sekuensial). */
+export const PRICE_NEGATIVE_CACHE_MS = 3_000;
+const priceFailureCache = new Map<string, { expiresAt: number; value: PriceResult }>();
+export function clearPriceCachesForTest(): void {
+  priceFailureCache.clear(); fxCache = null; fxFailureUntil = 0;
+}
 
 export function getPrice(
   symbol: string,
@@ -193,6 +202,8 @@ export function getPrice(
   // panggilan berikutnya tetap mengambil harga baru.
   const pending = priceInFlight.get(ticker);
   if (pending) return pending;
+  const failure = priceFailureCache.get(ticker);
+  if (failure && failure.expiresAt > now) return Promise.resolve(failure.value);
   const request = fetchPrice(symbol, ticker, now).finally(() => {
     if (priceInFlight.get(ticker) === request) priceInFlight.delete(ticker);
   });
@@ -217,12 +228,16 @@ async function fetchPrice(
     if (!Number.isFinite(price) || price <= 0) {
       throw new Error(`Harga tidak valid: ${String(data.price)}`);
     }
-    return { symbol, price, source: "binance-testnet", ts: new Date(now).toISOString(), error: null };
+    // ts = saat respons selesai diterima, bukan saat fetch mulai:
+    // umur harga yang dihitung pemanggil tidak mengecilkan latensi.
+    return { symbol, price, source: "binance-testnet", ts: new Date().toISOString(), error: null };
   } catch (err) {
-    return {
+    const value: PriceResult = {
       symbol, price: null, source: "unavailable",
-      ts: new Date(now).toISOString(), error: toBinanceErrorInfo(err),
+      ts: new Date().toISOString(), error: toBinanceErrorInfo(err),
     };
+    priceFailureCache.set(ticker, { value, expiresAt: Date.now() + PRICE_NEGATIVE_CACHE_MS });
+    return value;
   }
 }
 
@@ -370,28 +385,87 @@ export async function getHistoricalKlines(
 // dan di-cache 15 menit; env USD_IDR_RATE hanya override eksplisit
 // operator/tes. Gagal ambil kurs = null (tanpa kurs karangan), engine
 // melewati tick dan angka unrealized ditandai tidak realtime.
-export interface UsdIdrRate { rate: number; source: "frankfurter" | "env"; date: string | null; ts: string }
+export interface UsdIdrRate {
+  rate: number; source: "frankfurter" | "env"; date: string | null;
+  /** Saat kurs diambil (fetch selesai) / override ditetapkan. */
+  ts: string;
+  /** Umur tanggal referensi ECB (ms); null untuk override tanpa tanggal. */
+  referenceAgeMs: number | null;
+}
+/** Sanity kurs USD/IDR: di luar rentang ini = data rusak/override salah. */
+export const USD_IDR_SANE_MIN = 5_000;
+export const USD_IDR_SANE_MAX = 50_000;
+/** ECB harian: akhir pekan/libur membuat tanggal referensi menua;
+ *  lebih dari 5 hari = basi, tick dilewati daripada memakai kurs tua. */
+export const MAX_FX_REFERENCE_AGE_MS = 5 * 24 * 3_600_000;
+/** Umur maksimum hasil fetch kurs untuk keputusan engine. */
+export const MAX_FX_FETCH_AGE_MS = 20 * 60_000;
+export const FX_NEGATIVE_CACHE_MS = 30_000;
 let fxCache: { value: UsdIdrRate; expiresAt: number } | null = null;
+let fxFailureUntil = 0;
+let fxInFlight: Promise<UsdIdrRate | null> | null = null;
+const saneRate = (rate: number): boolean =>
+  Number.isFinite(rate) && rate >= USD_IDR_SANE_MIN && rate <= USD_IDR_SANE_MAX;
 export async function getUsdIdrRate(now: number = Date.now()): Promise<UsdIdrRate | null> {
   const override = Number(process.env.USD_IDR_RATE);
-  if (Number.isFinite(override) && override > 0) {
-    return { rate: override, source: "env", date: null, ts: new Date(now).toISOString() };
+  if (process.env.USD_IDR_RATE?.trim()) {
+    if (!saneRate(override)) return null;
+    // Override tidak lagi ber-ts "baru" selamanya: ts = waktu operator
+    // menetapkannya (USD_IDR_RATE_SET_AT, ISO/epoch ms). Tanpa itu
+    // umur tidak diketahui (referenceAgeMs null, ditampilkan apa
+    // adanya); dengan itu, override >7 hari ditolak sebagai basi.
+    const setAtRaw = process.env.USD_IDR_RATE_SET_AT?.trim();
+    const setAtMs = setAtRaw
+      ? (/^\d+$/.test(setAtRaw) ? Number(setAtRaw) : Date.parse(setAtRaw))
+      : NaN;
+    if (setAtRaw && (!Number.isFinite(setAtMs) || now - setAtMs > 7 * 24 * 3_600_000 || setAtMs - now > 3_600_000)) {
+      return null;
+    }
+    return {
+      rate: override, source: "env",
+      date: Number.isFinite(setAtMs) ? new Date(setAtMs).toISOString().slice(0, 10) : null,
+      ts: Number.isFinite(setAtMs) ? new Date(setAtMs).toISOString() : new Date(now).toISOString(),
+      referenceAgeMs: Number.isFinite(setAtMs) ? Math.max(0, now - setAtMs) : null,
+    };
   }
-  if (fxCache && fxCache.expiresAt > now) return fxCache.value;
-  try {
-    const res = await fetch("https://api.frankfurter.dev/v1/latest?base=USD&symbols=IDR", {
-      signal: AbortSignal.timeout(3_000),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as { date?: string; rates?: { IDR?: number } };
-    const rate = Number(data.rates?.IDR);
-    if (!Number.isFinite(rate) || rate <= 0) throw new Error("kurs tidak valid");
-    const value: UsdIdrRate = { rate, source: "frankfurter", date: data.date ?? null, ts: new Date(now).toISOString() };
-    fxCache = { value, expiresAt: now + 15 * 60_000 };
-    return value;
-  } catch {
-    return null;
+  if (fxCache && fxCache.expiresAt > now) {
+    return { ...fxCache.value, referenceAgeMs: fxCache.value.date
+      ? Math.max(0, now - Date.parse(`${fxCache.value.date}T00:00:00Z`)) : null };
   }
+  if (fxFailureUntil > now) return null;
+  if (fxInFlight) return fxInFlight;
+  fxInFlight = (async (): Promise<UsdIdrRate | null> => {
+    try {
+      const res = await fetch("https://api.frankfurter.dev/v1/latest?base=USD&symbols=IDR", {
+        signal: AbortSignal.timeout(3_000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as { date?: string; rates?: { IDR?: number } };
+      const rate = Number(data.rates?.IDR);
+      if (!saneRate(rate)) throw new Error("kurs tidak valid");
+      const date = typeof data.date === "string" ? data.date : null;
+      const refMs = date ? Date.parse(`${date}T00:00:00Z`) : NaN;
+      if (!Number.isFinite(refMs)) throw new Error("tanggal kurs tidak valid");
+      const referenceAgeMs = now - refMs;
+      if (referenceAgeMs > MAX_FX_REFERENCE_AGE_MS || referenceAgeMs < -24 * 3_600_000) {
+        throw new Error("kurs basi: tanggal referensi ECB terlalu tua");
+      }
+      const fetchedAt = Date.now();
+      const value: UsdIdrRate = {
+        rate, source: "frankfurter", date,
+        ts: new Date(fetchedAt).toISOString(),
+        referenceAgeMs: Math.max(0, fetchedAt - refMs),
+      };
+      fxCache = { value, expiresAt: fetchedAt + 15 * 60_000 };
+      return value;
+    } catch {
+      fxFailureUntil = Date.now() + FX_NEGATIVE_CACHE_MS;
+      return null;
+    } finally {
+      fxInFlight = null;
+    }
+  })();
+  return fxInFlight;
 }
 
 // --- Konversi saldo aset (harga semua pair + kurs) ---------------------------
